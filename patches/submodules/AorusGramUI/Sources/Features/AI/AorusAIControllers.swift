@@ -110,9 +110,9 @@ final class AorusAIGlassIconButton: UIView {
     private var isDark = false
     var onPress: (() -> Void)?
 
-    init(symbol: String, accessibilityLabel: String, originalImage: UIImage? = nil) {
+    init(symbol: String, accessibilityLabel: String) {
         super.init(frame: CGRect())
-        icon.image = originalImage?.withRenderingMode(.alwaysOriginal) ?? UIImage(systemName: symbol)?.withConfiguration(UIImage.SymbolConfiguration(pointSize: 17.0, weight: .semibold))
+        icon.image = UIImage(systemName: symbol)?.withConfiguration(UIImage.SymbolConfiguration(pointSize: 17.0, weight: .semibold))
         icon.contentMode = .center
         icon.isUserInteractionEnabled = false
         glass.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(pressed)))
@@ -804,22 +804,29 @@ private func aorusAIChatHistoryLines(
 ) -> Signal<[AorusAIHistoryLine], NoError> {
     let requested = min(AorusAIRequestLimits.chatHistoryMessageCount, max(1, limit))
     let perMessage = AorusAIRequestLimits.chatHistoryMessageCharacters
+    // A period query has to look past the messages it rejects, so its scan window is
+    // wider than the number of lines it may return, but still bounded.
+    let scanLimit = (fromDate != nil || toDate != nil)
+        ? min(AorusAIRequestLimits.chatHistoryMessageCount * 4, max(requested, 400))
+        : requested
     return context.account.postbox.transaction { transaction -> [AorusAIHistoryLine] in
         var lines: [AorusAIHistoryLine] = []
-        let namespace = Namespaces.Message.Cloud
-        let endTime = toDate.map { Int32(clamping: $0) } ?? Int32.max
-        let cursor = MessageIndex.upperBound(peerId: peerId, timestamp: endTime, namespace: namespace)
-        let scanLimit = fromDate != nil || toDate != nil ? max(400, requested) : requested
-        let messages = transaction.aorusWallMessages(peerId: peerId, namespace: namespace, before: cursor, limit: scanLimit)
-        for message in messages {
-            if lines.count == requested { break }
-            if let fromDate, Int64(message.timestamp) < fromDate { break }
+        transaction.scanTopMessages(peerId: peerId, namespace: Namespaces.Message.Cloud, limit: scanLimit) { message in
+            guard lines.count < requested else { return false }
+            let timestamp = Int64(message.timestamp)
+            if let toDate = toDate, timestamp > toDate {
+                return true
+            }
+            if let fromDate = fromDate, timestamp < fromDate {
+                return false
+            }
             let body = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
             let caption = aorusAIMediaCaption(message)
-            guard !body.isEmpty || caption != nil else { continue }
+            guard !body.isEmpty || caption != nil else { return true }
             let author = aorusAIHistorySender(message, strings: strings, nameOrder: nameOrder, unknown: unknownAuthor)
             let clamped = body.count > perMessage ? String(body.prefix(perMessage)) + "…" : body
             lines.append(AorusAIHistoryLine(sender: author, text: clamped, caption: caption))
+            return true
         }
         return Array(lines.reversed())
     }
@@ -946,8 +953,7 @@ private final class AorusAIConversationListController: ViewController, UITableVi
             titleLabel.textColor = presentationData.theme.rootController.navigationBar.primaryTextColor
             titleLabel.accessibilityTraits = .header
             topBar.titleView = titleLabel
-            let maxImage = AorusMaxInterface.isEnabled ? AorusMaxInterface.headerButtonImage(.compose, dark: presentationData.theme.overallDarkAppearance) : nil
-            let composeButton = AorusAIGlassIconButton(symbol: "square.and.pencil", accessibilityLabel: aorusAILocalized("Новый диалог", "New chat"), originalImage: maxImage)
+            let composeButton = AorusAIGlassIconButton(symbol: "square.and.pencil", accessibilityLabel: aorusAILocalized("Новый диалог", "New chat"))
             composeButton.onPress = { [weak self] in
                 self?.createConversation()
             }
@@ -981,16 +987,13 @@ private final class AorusAIConversationListController: ViewController, UITableVi
     /// `palette.secondary` is the list's secondary *text* colour, and next to a white
     /// chevron it read as a greyed-out, disabled button.
     private func makeComposeItem(theme: PresentationTheme) -> UIBarButtonItem {
-        let composeColor: UIColor = AorusMaxInterface.isEnabled ? .white : theme.chat.inputPanel.panelControlColor
+        let composeColor = theme.chat.inputPanel.panelControlColor
         let composeImage = generateTintedImage(
             image: PresentationResourcesRootController.navigationComposeIcon(theme)
                 ?? UIImage(systemName: "square.and.pencil"),
             color: composeColor
         )
-        let image = AorusMaxInterface.isEnabled
-            ? (AorusMaxInterface.headerButtonImage(.compose, dark: theme.overallDarkAppearance) ?? composeImage)?.withRenderingMode(.alwaysOriginal)
-            : composeImage
-        let composeItem = UIBarButtonItem(image: image, style: .plain, target: self, action: #selector(createConversation))
+        let composeItem = UIBarButtonItem(image: composeImage, style: .plain, target: self, action: #selector(createConversation))
         composeItem.tintColor = composeColor
         composeItem.accessibilityLabel = aorusAILocalized("Новый диалог", "New chat")
         return composeItem
@@ -2737,17 +2740,6 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
         persist(force: true)
         resolveEntities(forMessageId: userMessage.id)
 
-        if text == requestText, userMessage.referencedMessage == nil,
-           let username = AorusAIMentionScanner.textExportUsername(in: text) {
-            guard AorusLicenseAccess.isAllowed else {
-                failTurn(text: aorusAILocalized("Нет доступа к компаньону.", "Companion access is unavailable."), code: "export_access_denied")
-                return
-            }
-            turnCursor = AorusAITurnCursor()
-            offerTextExport(username: username, turn: assistant.id)
-            return
-        }
-
         let baseTransportText = transportText
         let turn = assistant.id
         resolveProfileContext(usernames: mentioned) { [weak self] block in
@@ -2758,151 +2750,6 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
             }
             self.startTransport(text: finalText)
         }
-    }
-
-    private func offerTextExport(username: String, turn: UUID) {
-        let cancel = { [weak self] in
-            guard let self, self.activeAssistantId == turn else { return }
-            self.stopGeneration()
-        }
-        let export: (Int?, Date?, Date?) -> Void = { [weak self] count, first, last in
-            guard let self, self.activeAssistantId == turn else { return }
-            self.exportText(username: username, turn: turn, count: count, first: first, last: last)
-        }
-        var actions = [20, 50, 100, AorusAIRequestLimits.chatHistoryMessageCount].map { count in
-            AorusAIDialogAction(title: aorusAILocalized("Последние \(count)", "Last \(count)")) { export(count, nil, nil) }
-        }
-        actions.append(AorusAIDialogAction(title: aorusAILocalized("Другое количество…", "Other count…")) { [weak self] in
-            guard let self, self.activeAssistantId == turn else { return }
-            let alert = UIAlertController(title: aorusAILocalized("Количество сообщений", "Message count"), message: nil, preferredStyle: .alert)
-            alert.addTextField { $0.keyboardType = .numberPad }
-            let confirm = UIAlertAction(title: self.presentationData.strings.Common_OK, style: .default) { [weak alert, weak self] _ in
-                guard let self, self.activeAssistantId == turn else { return }
-                guard let count = Int(alert?.textFields?.first?.text ?? ""), count > 0 else {
-                    self.failTurn(text: aorusAILocalized("Введите целое число больше нуля.", "Enter a positive whole number."), code: "export_invalid_count")
-                    return
-                }
-                export(count, nil, nil)
-            }
-            alert.addAction(UIAlertAction(title: self.presentationData.strings.Common_Cancel, style: .cancel) { _ in cancel() })
-            alert.addAction(confirm)
-            self.present(alert, animated: true)
-        })
-        actions.append(AorusAIDialogAction(title: aorusAILocalized("Выбрать период", "Choose dates")) { [weak self] in
-            guard let self, self.activeAssistantId == turn else { return }
-            self.present(AorusAIPeriodPickerController(theme: self.presentationData.theme, strings: self.presentationData.strings, onCancel: cancel, onSelect: { export(nil, $0, $1) }), animated: true)
-        })
-        actions.append(AorusAIDialogAction(title: aorusAILocalized("Вся доступная история", "All available history")) { export(nil, nil, nil) })
-        actions.append(AorusAIDialogAction(title: presentationData.strings.Common_Cancel, isCancel: true, action: cancel))
-        aorusAIPresentDialog(context: context, title: "TXT · @\(username)", message: aorusAILocalized("Выберите сообщения из истории на устройстве. Файл будет подготовлен локально.", "Choose messages from the history on this device. The file will be prepared locally."), actions: actions, asSheet: true, from: self)
-    }
-
-    private func exportText(username: String, turn: UUID, count: Int?, first: Date?, last: Date?) {
-        let resolve = context.engine.peers.resolvePeerByName(name: username, referrer: nil)
-        |> mapToSignal { result -> Signal<EnginePeer?, NoError> in
-            guard case let .result(peer) = result else { return .complete() }
-            return .single(peer)
-        }
-        |> take(1)
-        |> then(Signal<EnginePeer?, NoError>.single(nil))
-        |> take(1)
-        |> timeout(10.0, queue: .mainQueue(), alternate: .single(nil))
-        |> deliverOnMainQueue
-        toolExecutionDisposable.set(resolve.start(next: { [weak self] peer in
-            guard let self, self.activeAssistantId == turn else { return }
-            guard let peer else {
-                self.failTurn(text: aorusAILocalized("Не удалось найти чат @\(username).", "Could not find @\(username)."), code: "export_peer_unavailable")
-                return
-            }
-            let namespace = Namespaces.Message.Cloud
-            let firstTime = first.map { Int64($0.timeIntervalSince1970) }
-            let endTime = last.map { Int32(clamping: Int64($0.timeIntervalSince1970)) } ?? Int32.max
-            let strings = self.presentationData.strings
-            let nameOrder = self.presentationData.nameDisplayOrder
-            let formatter = ISO8601DateFormatter()
-            var pages: [String] = []
-            var byteCount = 0
-            var total = 0
-
-            weak var exportOwner = self
-            func read(before cursor: MessageIndex) {
-                guard let owner = selfIfActive(), owner.isOnScreen else {
-                    selfIfActive()?.stopGeneration()
-                    return
-                }
-                let remaining = count.map { $0 - total }
-                let page = owner.context.account.postbox.transaction { transaction -> (String, Int, MessageIndex?)? in
-                    guard AorusLicenseAccess.isAllowed, let target = transaction.getPeer(peer.id) else { return nil }
-                    guard target is TelegramChannel || target is TelegramGroup || target is TelegramUser else { return nil }
-                    if let channel = target as? TelegramChannel, channel.flags.contains(.copyProtectionEnabled) { return nil }
-                    if let group = target as? TelegramGroup, group.flags.contains(.copyProtectionEnabled) { return nil }
-                    if target is TelegramUser {
-                        guard let cached = transaction.getPeerCachedData(peerId: peer.id) as? CachedUserData,
-                              !cached.flags.contains(.copyProtectionEnabled), !cached.flags.contains(.myCopyProtectionEnabled) else { return nil }
-                    }
-                    let batch = transaction.aorusWallMessages(peerId: peer.id, namespace: namespace, before: cursor, limit: 128)
-                    var next = batch.count == 128 ? batch.last?.index : nil
-                    var lines: [String] = []
-                    for message in batch {
-                        if let firstTime, Int64(message.timestamp) < firstTime { next = nil; break }
-                        guard !message.flags.contains(.CopyProtected), message.paidContent == nil, message.restrictedContentAttribute == nil,
-                              !message.attributes.contains(where: { $0 is AutoclearTimeoutMessageAttribute || $0 is AutoremoveTimeoutMessageAttribute }) else { continue }
-                        let text = message.text.isEmpty ? aorusAIMediaCaption(message) ?? "" : message.text
-                        guard !text.isEmpty else { continue }
-                        let sender = aorusAIHistorySender(message, strings: strings, nameOrder: nameOrder, unknown: "—")
-                        let time = formatter.string(from: Date(timeIntervalSince1970: TimeInterval(message.timestamp)))
-                        lines.append("[\(time)] \(sender): \(text)\n")
-                        if let remaining, lines.count == remaining { next = nil; break }
-                    }
-                    return (lines.reversed().joined(), lines.count, next)
-                } |> deliverOnMainQueue
-                owner.toolExecutionDisposable.set(page.start(next: { result in
-                    guard let owner = selfIfActive() else { return }
-                    guard let (text, added, next) = result else {
-                        owner.failTurn(text: aorusAILocalized("Экспорт недоступен: защита переписки или её статус не позволяют сохранить файл.", "Export unavailable: chat protection or its status prevents saving the file."), code: "export_unavailable")
-                        return
-                    }
-                    byteCount += text.utf8.count
-                    guard byteCount <= 16 * 1024 * 1024 else {
-                        owner.failTurn(text: aorusAILocalized("TXT превышает 16 МБ. Выберите меньший период.", "TXT exceeds 16 MB. Choose a shorter period."), code: "export_size_limit")
-                        return
-                    }
-                    if added > 0 { pages.append(text); total += added }
-                    if let next, next < cursor {
-                        read(before: next)
-                        return
-                    }
-                    guard total > 0, owner.isOnScreen, AorusLicenseAccess.isAllowed else {
-                        owner.failTurn(text: aorusAILocalized("Нет доступных сообщений для экспорта.", "No messages available for export."), code: "export_empty")
-                        return
-                    }
-                    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-                    let url = directory.appendingPathComponent("\(username).txt")
-                    do {
-                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.complete])
-                        try Data(pages.reversed().joined().utf8).write(to: url, options: [.atomic, .completeFileProtection])
-                    } catch {
-                        try? FileManager.default.removeItem(at: directory)
-                        owner.failTurn(text: aorusAILocalized("Не удалось сохранить TXT на устройстве.", "Could not save TXT on this device."), code: "export_write_failed")
-                        return
-                    }
-                    let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-                    share.completionWithItemsHandler = { _, _, _, _ in try? FileManager.default.removeItem(at: directory) }
-                    share.popoverPresentationController?.sourceView = owner.view
-                    share.popoverPresentationController?.sourceRect = owner.composer.frame
-                    if let index = owner.conversation.messages.firstIndex(where: { $0.id == turn }) {
-                        owner.conversation.messages[index].rawText = aorusAILocalized("Подготовлен TXT для @\(username). Сообщений: \(total).", "TXT prepared for @\(username). Messages: \(total).")
-                    }
-                    owner.completeStreaming(cancelled: false)
-                    owner.present(share, animated: true)
-                }))
-            }
-            func selfIfActive() -> AorusAIChatController? {
-                guard let owner = exportOwner, owner.activeAssistantId == turn else { return nil }
-                return owner
-            }
-            read(before: MessageIndex.upperBound(peerId: peer.id, timestamp: endTime, namespace: namespace))
-        }))
     }
 
     /// Up to three distinct mentions, in the order they appear, so a long list of

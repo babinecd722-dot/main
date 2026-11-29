@@ -125,10 +125,6 @@ private func storeRemembersAndRejectsNonsense() {
 @main
 private enum AorusAIMentionTests {
     static func main() {
-        require(AorusAIMentionScanner.textExportUsername(in: "Дай всю переписку с @Durov в тхт файл") == "durov", "Russian transcript request")
-        require(AorusAIMentionScanner.textExportUsername(in: "Export messages from https://t.me/durov to .TXT") == "durov", "English transcript request")
-        require(AorusAIMentionScanner.textExportUsername(in: "Дай переписку с @durov и @telegram в txt") == nil, "ambiguous recipient")
-        require(AorusAIMentionScanner.textExportUsername(in: "Расскажи про @durov") == nil, "ordinary prompt")
         bothSpellingsAreFound()
         overlappingSpellingsAreNotDoubleCounted()
         nonMentionsAreIgnored()

@@ -125,17 +125,6 @@ public enum AorusAIMentionScanner {
         return patterns.compactMap { try? NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
     }()
 
-    /// Only an explicit transcript-to-text request with one unambiguous recipient
-    /// opens the on-device export picker. Other questions continue to the agent.
-    public static func textExportUsername(in text: String) -> String? {
-        let query = text.lowercased()
-        guard query.range(of: #"(?<![\p{L}\d_])(txt|тхт)(?![\p{L}\d_])"#, options: .regularExpression) != nil,
-              ["переписк", "истори", "сообщени", "chat history", "conversation", "messages", "transcript"].contains(where: { query.contains($0) }),
-              ["дай", "пришли", "сохрани", "выгруз", "экспорт", "скачай", "отправь", "сделай", "export", "save", "give", "send", "download"].contains(where: { query.contains($0) }) else { return nil }
-        let handles = Set(matches(in: text).map { $0.username.lowercased() })
-        return handles.count == 1 ? handles.first : nil
-    }
-
     /// Every handle in `text`, in the order it appears, never overlapping.
     public static func matches(in text: String) -> [Match] {
         guard !text.isEmpty else { return [] }
