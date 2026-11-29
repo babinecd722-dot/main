@@ -3254,6 +3254,10 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     private func recoverOrFail(error: AorusAIClientError) {
         streamHandle = nil
         switch error {
+        case let .turnInProgress(serverTurnId, true) where !serverTurnId.isEmpty && serverTurnId == turnCursor.turnId:
+            // The continuation collided with its own running turn. Reopen its
+            // journal through the bounded resume path without posting history again.
+            break
         case .offline, .serverUnavailable, .timeout, .malformedResponse:
             break
         default:
@@ -3509,6 +3513,9 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     /// its stop state, so the user can abort the whole workflow at any point, and the
     /// server turn id is cleared because a continuation is a new agent invocation (§16).
     private func suspendStreamForContinuation() {
+        // Releasing the handle can queue a transport failure while the permission
+        // sheet is open. The accepted intermediate done already owns this transition.
+        streamGeneration += 1
         streamHandle = nil
         isPreparingRequest = true
         turnId = nil
