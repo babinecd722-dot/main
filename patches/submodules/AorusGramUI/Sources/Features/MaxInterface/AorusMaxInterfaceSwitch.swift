@@ -27,7 +27,11 @@ public enum AorusMaxInterfaceSwitch {
             return
         }
         let bindings = context.sharedContext.applicationBindings
-        let currentIcon = bindings.getAlternateIconName()
+        let availableIcons = bindings.getAvailableAlternateIcons()
+        // iOS can return nil after relaunch even while a loose-PNG alternate is active.
+        // Use the same saved selection as Appearance when iOS omits the name.
+        let savedIcon = UserDefaults.standard.string(forKey: selectedIconKey)
+        let currentIcon = bindings.getAlternateIconName() ?? availableIcons.first(where: { $0.name == savedIcon })?.name
         let restartNotice = {
             let text = isOn
                 ? aorusL("MAXимальный интерфейс включится после перезапуска", "The MAXimal interface turns on after a restart")
@@ -35,7 +39,7 @@ public enum AorusMaxInterfaceSwitch {
             aorusPresentRestartNotice(context: context, controller: controller, text: text)
         }
         if isOn {
-            guard currentIcon != AorusMaxInterface.alternateIconName, bindings.getAvailableAlternateIcons().contains(where: { $0.name == AorusMaxInterface.alternateIconName }) else {
+            guard currentIcon != AorusMaxInterface.alternateIconName, availableIcons.contains(where: { $0.name == AorusMaxInterface.alternateIconName }) else {
                 restartNotice()
                 return
             }
@@ -66,8 +70,8 @@ public enum AorusMaxInterfaceSwitch {
                 return
             }
             let previous = UserDefaults.standard.string(forKey: AorusMaxInterfaceSwitch.previousIconKey)
-            let restored = previous.flatMap { name in bindings.getAvailableAlternateIcons().first(where: { $0.name == name && !$0.isDefault }) }
-            let defaultIcon = bindings.getAvailableAlternateIcons().first(where: { $0.isDefault })
+            let restored = previous.flatMap { name in availableIcons.first(where: { $0.name == name && !$0.isDefault }) }
+            let defaultIcon = availableIcons.first(where: { $0.isDefault })
             let restoredPreview = UIImage(named: restored?.imageName ?? defaultIcon?.imageName ?? "MainIcon")
             AorusMaxInterfaceSwitch.ask(
                 context: context,

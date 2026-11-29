@@ -110,9 +110,9 @@ final class AorusAIGlassIconButton: UIView {
     private var isDark = false
     var onPress: (() -> Void)?
 
-    init(symbol: String, accessibilityLabel: String) {
+    init(symbol: String, accessibilityLabel: String, originalImage: UIImage? = nil) {
         super.init(frame: CGRect())
-        icon.image = UIImage(systemName: symbol)?.withConfiguration(UIImage.SymbolConfiguration(pointSize: 17.0, weight: .semibold))
+        icon.image = originalImage?.withRenderingMode(.alwaysOriginal) ?? UIImage(systemName: symbol)?.withConfiguration(UIImage.SymbolConfiguration(pointSize: 17.0, weight: .semibold))
         icon.contentMode = .center
         icon.isUserInteractionEnabled = false
         glass.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(pressed)))
@@ -953,7 +953,8 @@ private final class AorusAIConversationListController: ViewController, UITableVi
             titleLabel.textColor = presentationData.theme.rootController.navigationBar.primaryTextColor
             titleLabel.accessibilityTraits = .header
             topBar.titleView = titleLabel
-            let composeButton = AorusAIGlassIconButton(symbol: "square.and.pencil", accessibilityLabel: aorusAILocalized("Новый диалог", "New chat"))
+            let maxImage = AorusMaxInterface.isEnabled ? AorusMaxInterface.headerButtonImage(.compose, dark: presentationData.theme.overallDarkAppearance) : nil
+            let composeButton = AorusAIGlassIconButton(symbol: "square.and.pencil", accessibilityLabel: aorusAILocalized("Новый диалог", "New chat"), originalImage: maxImage)
             composeButton.onPress = { [weak self] in
                 self?.createConversation()
             }
@@ -987,13 +988,16 @@ private final class AorusAIConversationListController: ViewController, UITableVi
     /// `palette.secondary` is the list's secondary *text* colour, and next to a white
     /// chevron it read as a greyed-out, disabled button.
     private func makeComposeItem(theme: PresentationTheme) -> UIBarButtonItem {
-        let composeColor = theme.chat.inputPanel.panelControlColor
+        let composeColor: UIColor = AorusMaxInterface.isEnabled ? .white : theme.chat.inputPanel.panelControlColor
         let composeImage = generateTintedImage(
             image: PresentationResourcesRootController.navigationComposeIcon(theme)
                 ?? UIImage(systemName: "square.and.pencil"),
             color: composeColor
         )
-        let composeItem = UIBarButtonItem(image: composeImage, style: .plain, target: self, action: #selector(createConversation))
+        let image = AorusMaxInterface.isEnabled
+            ? (AorusMaxInterface.headerButtonImage(.compose, dark: theme.overallDarkAppearance) ?? composeImage)?.withRenderingMode(.alwaysOriginal)
+            : composeImage
+        let composeItem = UIBarButtonItem(image: image, style: .plain, target: self, action: #selector(createConversation))
         composeItem.tintColor = composeColor
         composeItem.accessibilityLabel = aorusAILocalized("Новый диалог", "New chat")
         return composeItem
