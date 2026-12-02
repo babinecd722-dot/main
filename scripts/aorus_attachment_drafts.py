@@ -530,8 +530,14 @@ def patch_picker(tg):
 def patch_composer(tg):
     path = tg / 'submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/BUILD'
     s = path.read_text()
-    s = edit(s, '        "//submodules/Display",\n', '        "//submodules/Display",\n        "//submodules/LegacyComponents",\n', 'native draft transition image protocol', count=2)
-    path.write_text(s)
+    lib_end = s.index('\n)', s.index('name = "ChatTextInputPanelNode"'))
+    lib_block = s[:lib_end]
+    if '"//submodules/LegacyComponents"' not in lib_block:
+        lib_block = edit(lib_block, '        "//submodules/Display",\n', '        "//submodules/Display",\n        "//submodules/LegacyComponents",\n', 'native draft transition image protocol')
+    tests_block = s[lib_end:]
+    if 'name = "ChatTextInputPanelNodeTestsLib"' in tests_block and '"//submodules/LegacyComponents"' not in tests_block:
+        tests_block = edit(tests_block, '        "//submodules/Display",\n', '        "//submodules/Display",\n        "//submodules/LegacyComponents",\n', 'native draft transition image protocol (tests)')
+    path.write_text(lib_block + tests_block)
     path = tg / 'submodules/ChatPresentationInterfaceState/Sources/ChatPanelInterfaceInteraction.swift'
     s = path.read_text()
     anchor = 'public final class ChatPanelInterfaceInteraction {\n'
