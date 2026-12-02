@@ -252,16 +252,21 @@ def generated_schema(generated: Path, scheme_path: Path) -> dict:
             body = block(text, text.index("{", match.end()))
             swift_type = namespace + "." + type_name
             prefix = namespace.removeprefix("Api").lstrip(".")
+            tl_result = (prefix + "." if prefix else "") + type_name
             for case in re.finditer(r"(?m)^        case (\w+)(\(Cons_\w+\))?\s*$", body):
-                tl_name = (prefix + "." if prefix else "") + case.group(1)
+                case_name = case.group(1)
+                tl_name = (prefix + "." if prefix else "") + case_name
                 if tl_name not in tl_constructors:
-                    raise ValueError("Generated constructor missing from the schema: " + tl_name)
+                    if prefix and case_name in tl_constructors and tl_constructors[case_name][2] == tl_result:
+                        tl_name = case_name
+                    else:
+                        raise ValueError("Generated constructor missing from the schema: " + tl_name)
                 number, tl_parameters, _, _ = tl_constructors[tl_name]
                 seen_constructors.add(tl_name)
                 wrapped = case.group(2) is not None
-                parameters = initializers.get((swift_type, case.group(1)), []) if wrapped else []
+                parameters = initializers.get((swift_type, case_name), []) if wrapped else []
                 constructors.append({
-                    "name": tl_name, "case": case.group(1), "swift": swift_type, "id": number,
+                    "name": tl_name, "case": case_name, "swift": swift_type, "id": number,
                     "parameters": matched_parameters(tl_name, parameters, tl_parameters), "wrapped": wrapped,
                 })
     missing = sorted(name for name, (_, _, _, generic) in tl_functions.items() if not generic and name not in seen_functions)
