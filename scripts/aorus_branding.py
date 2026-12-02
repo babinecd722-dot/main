@@ -7003,19 +7003,20 @@ def patch_unlimited_recent_stickers(tg: Path) -> None:
         "                        // AorusGram: unlimited recent stickers — retain the local tail\n"
         "                        // when Telegram returns its shorter cloud list. Remote order stays\n"
         "                        // authoritative at the front; only unique local history is appended.\n"
+        "                        var mergedItems = items\n"
         "                        if collectionId == Namespaces.OrderedItemList.CloudRecentStickers {\n"
-        "                            var mergedIds = Set(items.compactMap { extractItemId($0.id) })\n"
+        "                            var mergedIds = Set(mergedItems.compactMap { extractItemId($0.id) })\n"
         "                            for localItem in transaction.getOrderedListItems(collectionId: collectionId) {\n"
         "                                if let localId = extractItemId(localItem.id) {\n"
         "                                    if mergedIds.insert(localId).inserted {\n"
-        "                                        items.append(localItem)\n"
+        "                                        mergedItems.append(localItem)\n"
         "                                    }\n"
         "                                } else {\n"
-        "                                    items.append(localItem)\n"
+        "                                    mergedItems.append(localItem)\n"
         "                                }\n"
         "                            }\n"
         "                        }\n"
-        "                        transaction.replaceOrderedItemListItems(collectionId: collectionId, items: items)\n"
+        "                        transaction.replaceOrderedItemListItems(collectionId: collectionId, items: mergedItems)\n"
         "                    }\n"
     )
     if t.count(merge_anchor) == 1:
@@ -17678,7 +17679,7 @@ def patch_view_once_direct_save_button(tg: Path) -> None:
     if not footer.is_file():
         raise RuntimeError("VODirectSave: ChatItemGalleryFooterContentNode.swift not found")
     ft = footer.read_text(encoding="utf-8")
-    if "aorusSaveViewOnceMediaPressed" in ft:
+    if "func aorusSaveViewOnceMediaPressed()" in ft:
         print("VODirectSave: ChatItemGalleryFooterContentNode already patched")
         return
 
@@ -17738,16 +17739,16 @@ def patch_view_once_direct_save_button(tg: Path) -> None:
         "                    }\n"
         "                    if let cached = UserDefaults.standard.string(forKey: \"_ag_vo_path\"), !cached.isEmpty, FileManager.default.fileExists(atPath: cached) {\n"
         "                        resolvedPath = cached\n"
-        "                    } else if let path = self.context.account.postbox.mediaBox.completedResourcePath(file.resource, pathExtension: preferredExt.isEmpty ? nil : preferredExt) {\n"
+        "                    } else if let path = self.context.engine.resources.completedResourcePath(id: EngineMediaResource.Id(file.resource.id), pathExtension: preferredExt.isEmpty ? nil : preferredExt) {\n"
         "                        resolvedPath = path\n"
-        "                    } else if let path = self.context.account.postbox.mediaBox.completedResourcePath(file.resource) {\n"
+        "                    } else if let path = self.context.engine.resources.completedResourcePath(id: EngineMediaResource.Id(file.resource.id)) {\n"
         "                        resolvedPath = path\n"
         "                    }\n"
         "                    break\n"
         "                } else if let image = media as? TelegramMediaImage {\n"
         "                    isVideo = false\n"
         "                    preferredExt = \"jpg\"\n"
-        "                    if let rep = largestImageRepresentation(image.representations), let path = self.context.account.postbox.mediaBox.completedResourcePath(rep.resource) {\n"
+        "                    if let rep = largestImageRepresentation(image.representations), let path = self.context.engine.resources.completedResourcePath(id: EngineMediaResource.Id(rep.resource.id)) {\n"
         "                        resolvedPath = path\n"
         "                    } else if let cached = UserDefaults.standard.string(forKey: \"_ag_vo_path\"), !cached.isEmpty, FileManager.default.fileExists(atPath: cached) {\n"
         "                        resolvedPath = cached\n"
@@ -17779,7 +17780,7 @@ def patch_view_once_direct_save_button(tg: Path) -> None:
         "        let doSave: () -> Void = { [weak self] in\n"
         "            PHPhotoLibrary.shared().performChanges({\n"
         "                if saveVideo {\n"
-        "                    PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: dstURL)\n"
+        "                    _ = PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: dstURL)\n"
         "                } else if let data = try? Data(contentsOf: dstURL) {\n"
         "                    PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)\n"
         "                }\n"

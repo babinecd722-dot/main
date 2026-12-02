@@ -183,7 +183,8 @@ private func aorusResolveImportedSession(
             networkEngine: networkEngine,
             phoneNumber: nil,
             useRequestTimeoutTimers: true,
-            appConfiguration: AppConfiguration.defaultValue
+            appConfiguration: AppConfiguration.defaultValue,
+            awaitsLaunchLead: false
         )
         |> castError(AorusSessionImportError.self)
         |> mapToSignal { network -> Signal<TelegramUser, AorusSessionImportError> in

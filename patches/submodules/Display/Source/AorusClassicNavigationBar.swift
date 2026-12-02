@@ -99,6 +99,7 @@ public final class AorusClassicNavigationBar: ASDisplayNode, NavigationBar {
     public func sideColumnExtent(placement: NavigationBarSideColumnPlacement) -> NavigationBarSideColumnExtent? {
         return nil
     }
+    public func readaptGlassToBackdrop() {}
     public var trailingButtonsInset: CGFloat = 0.0
 
     public var intrinsicCanTransitionInline: Bool = true
