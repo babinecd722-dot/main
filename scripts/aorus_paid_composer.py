@@ -6,7 +6,10 @@ from aorus_attachment_drafts import edit
 def patch_paid_composer(tg: Path) -> None:
     path = tg / 'submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelNode.swift'
     source = path.read_text()
-    if '(sendButtonShown && !AorusOldInterface.isEnabled ? effectiveActionButtonsSize.width : 0.0))' in source or '(sendButtonShown && !AorusOldInterface.isEnabled ? sendActionButtonsSize.width : 0.0))' in source:
+    if 'chatTextInputActionControlsWidth(isAgentLayout: isAgentLayout, agentTextRightReserve: self.agentTextRightReserve, sendButtonShown: sendButtonShown && !AorusOldInterface.isEnabled, sendButtonWidth: sendActionButtonsSize.width)' in source:
+        # Telegram 13.5 already passes sendActionButtonsSize.width directly into chatTextInputActionControlsWidth.
+        pass
+    elif '(sendButtonShown && !AorusOldInterface.isEnabled ? effectiveActionButtonsSize.width : 0.0))' in source or '(sendButtonShown && !AorusOldInterface.isEnabled ? sendActionButtonsSize.width : 0.0))' in source:
         # Telegram 13.2: the agent composer reserves its own width ahead of this choice.
         source = edit(source,
             '(sendButtonShown && !AorusOldInterface.isEnabled ? effectiveActionButtonsSize.width : 0.0))',

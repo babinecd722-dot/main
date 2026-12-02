@@ -77,16 +77,17 @@ def patch_posts_page_ink(tg: Path) -> None:
         let presentationData = self.aorusPagePresentationData(presentationData)
         self.update(''', 'posts page palette')
     # The album tabs read the pane's own copy of the theme, which is the application's.
-    s = edit(s, '''        let folderTabSize = folderTab.update(
+    tab_theme_var = 'bandTheme' if 'foreground: AorusOldInterface.isEnabled ? bandTheme.list.itemPrimaryTextColor' in s else 'self.presentationData.theme'
+    s = edit(s, f'''        let folderTabSize = folderTab.update(
             transition: folderTabTransition,
             component: AnyComponent(TabSelectorComponent(
                 colors: TabSelectorComponent.Colors(
-                    foreground: AorusOldInterface.isEnabled ? self.presentationData.theme.list.itemPrimaryTextColor.withMultipliedAlpha(0.8) : self.presentationData.theme.list.itemPrimaryTextColor, // AorusGram: old interface
-                    selection: self.presentationData.theme.list.itemPrimaryTextColor.withMultipliedAlpha(0.05),
-                    normal: AorusOldInterface.isEnabled ? nil : self.presentationData.theme.list.itemPrimaryTextColor,
+                    foreground: AorusOldInterface.isEnabled ? {tab_theme_var}.list.itemPrimaryTextColor.withMultipliedAlpha(0.8) : {tab_theme_var}.list.itemPrimaryTextColor, // AorusGram: old interface
+                    selection: {tab_theme_var}.list.itemPrimaryTextColor.withMultipliedAlpha(0.05),
+                    normal: AorusOldInterface.isEnabled ? nil : {tab_theme_var}.list.itemPrimaryTextColor,
                     simple: true
                 ),
-                theme: self.presentationData.theme,
+                theme: {tab_theme_var},
 ''', '''        // AorusGram: the page's palette, which the last layout derived.
         let aorusTabTheme = self.currentParams?.presentationData.theme ?? self.presentationData.theme
         let folderTabSize = folderTab.update(
@@ -101,10 +102,14 @@ def patch_posts_page_ink(tg: Path) -> None:
                 theme: aorusTabTheme,
 ''', 'posts album tabs ink')
     # The grid's scroll marks and placeholders, on the page.
-    s = edit(s, '''            self.itemGridBinding.aorusTiles = aorusPostsBlock
-            self.itemGrid.pinchEnabled = items.count > 2 && !self.isReordering
-            self.itemGrid.update(size: size, insets: aorusGridInsets, useSideInsets: !isList, scrollIndicatorInsets: UIEdgeInsets(top: 0.0, left: sideInset, bottom: bottomInset, right: sideInset), lockScrollingAtTop: isScrollingLockedAtTop, fixedItemHeight: fixedItemHeight, fixedItemAspect: fixedItemAspect, adjustForSmallCount: adjustForSmallCount, items: items, theme: self.itemGridBinding.chatPresentationData.theme.theme,''', '''            self.itemGridBinding.aorusTiles = aorusPostsBlock
-            self.itemGrid.pinchEnabled = items.count > 2 && !self.isReordering
-            self.itemGrid.update(size: size, insets: aorusGridInsets, useSideInsets: !isList, scrollIndicatorInsets: UIEdgeInsets(top: 0.0, left: sideInset, bottom: bottomInset, right: sideInset), lockScrollingAtTop: isScrollingLockedAtTop, fixedItemHeight: fixedItemHeight, fixedItemAspect: fixedItemAspect, adjustForSmallCount: adjustForSmallCount, items: items, theme: aorusPostsBlock ? presentationData.theme : self.itemGridBinding.chatPresentationData.theme.theme,''', 'posts grid ink')
+    pinch_line = '            self.itemGrid.pinchEnabled = items.count > 2 && !self.isReordering\n' if '            self.itemGrid.pinchEnabled = items.count > 2 && !self.isReordering\n' in s else ''
+    s = edit(s,
+        '            self.itemGridBinding.aorusTiles = aorusPostsBlock\n'
+        + pinch_line
+        + '            self.itemGrid.update(size: size, insets: aorusGridInsets, useSideInsets: !isList, scrollIndicatorInsets: UIEdgeInsets(top: 0.0, left: sideInset, bottom: bottomInset, right: sideInset), lockScrollingAtTop: isScrollingLockedAtTop, fixedItemHeight: fixedItemHeight, fixedItemAspect: fixedItemAspect, adjustForSmallCount: adjustForSmallCount, items: items, theme: self.itemGridBinding.chatPresentationData.theme.theme,',
+        '            self.itemGridBinding.aorusTiles = aorusPostsBlock\n'
+        + pinch_line
+        + '            self.itemGrid.update(size: size, insets: aorusGridInsets, useSideInsets: !isList, scrollIndicatorInsets: UIEdgeInsets(top: 0.0, left: sideInset, bottom: bottomInset, right: sideInset), lockScrollingAtTop: isScrollingLockedAtTop, fixedItemHeight: fixedItemHeight, fixedItemAspect: fixedItemAspect, adjustForSmallCount: adjustForSmallCount, items: items, theme: aorusPostsBlock ? presentationData.theme : self.itemGridBinding.chatPresentationData.theme.theme,',
+        'posts grid ink')
     path.write_text(s)
     print('Posts: drawn in the ink of their own page')

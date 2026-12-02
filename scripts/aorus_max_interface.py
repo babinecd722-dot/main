@@ -278,25 +278,51 @@ def patch_tab_bar(tg: Path) -> None:
         "MAX contacts tab",
     )
     hide_calls = re.compile(
-        r"        if showCallsTab && !(?:UserDefaults\.standard\.bool\(forKey: |AorusProtectedAccess\.boolPreference\()\"aorusgram_hide_calls_tab\"\) \{ // AorusGram: hide calls tab\n            controllers\.append\(callListController\)\n        \}\n        if showNewsTab \{\n            controllers\.append\(newsController\)\n        \}\n"
+        r"(?:        let contactsController = ContactsController\(context: self\.context\)\n"
+        r"        contactsController\.switchToChatsController = \{\s+\[weak self\] in\n"
+        r"            self\?\.openChatsController\(activateSearch: false\)\n"
+        r"        \}\n"
+        r"        if !showNewsTab \{\n"
+        r"(?:            if !(?:UserDefaults\.standard\.bool\(forKey: |AorusProtectedAccess\.boolPreference\()\"aorusgram_hide_contacts_tab\"\) \{ // AorusGram: hide contacts tab\n)?"
+        r"            controllers\.append\(contactsController\)\n"
+        r"(?:        \}\n)?"
+        r"        \}\n\s*)?"
+        r"        if showCallsTab && !(?:UserDefaults\.standard\.bool\(forKey: |AorusProtectedAccess\.boolPreference\()\"aorusgram_hide_calls_tab\"\) \{ // AorusGram: hide calls tab\n"
+        r"            controllers\.append\(callListController\)\n"
+        r"        \}\n"
+        r"        if showNewsTab \{\n"
+        r"            controllers\.append\(newsController\)\n"
+        r"        \}\n"
     )
     match = hide_calls.search(text)
     if not match:
         raise RuntimeError("MaxInterface: the tabs of addRootControllers are not where they were")
-    first_line = match.group(0).split("\n")[0] + "\n"
-    replacement = (
-        "        if let aorusMaxContactsController {\n"
-        "            controllers.append(aorusMaxContactsController)\n"
-        "            controllers.append(callListController)\n"
-        "        } else {\n"
-        + "    " + first_line
-        + "                controllers.append(callListController)\n"
-        "            }\n"
-        "            if showNewsTab {\n"
-        "                controllers.append(newsController)\n"
-        "            }\n"
-        "        }\n"
-    )
+    original_add = match.group(0)
+    if "let contactsController = ContactsController(context: self.context)\n" in original_add:
+        # Telegram 13.5 keeps `let contactsController` outside the branch so `self.contactsController = contactsController` stays bound.
+        contacts_decl_end = original_add.index("        if !showNewsTab {\n")
+        contacts_decl = original_add[:contacts_decl_end]
+        branch_body = original_add[contacts_decl_end:]
+        indented_add = "".join("    " + line + "\n" if line else "\n" for line in branch_body.rstrip("\n").split("\n"))
+        replacement = (
+            contacts_decl
+            + "        if let aorusMaxContactsController {\n"
+            "            controllers.append(aorusMaxContactsController)\n"
+            "            controllers.append(callListController)\n"
+            "        } else {\n"
+            + indented_add
+            + "        }\n"
+        )
+    else:
+        indented_add = "".join("    " + line + "\n" if line else "\n" for line in original_add.rstrip("\n").split("\n"))
+        replacement = (
+            "        if let aorusMaxContactsController {\n"
+            "            controllers.append(aorusMaxContactsController)\n"
+            "            controllers.append(callListController)\n"
+            "        } else {\n"
+            + indented_add
+            + "        }\n"
+        )
     text = text[: match.start()] + replacement + text[match.end():]
     text = _edit(
         text,
@@ -310,7 +336,12 @@ def patch_tab_bar(tg: Path) -> None:
     )
     update = re.compile(
         r"(    public func updateRootControllers\(showCallsTab: Bool, showNewsTab: Bool\) \{\n(?:.*\n)*?        var controllers: \[ViewController\] = \[\]\n)"
-        r"(        if showCallsTab && !(?:UserDefaults\.standard\.bool\(forKey: |AorusProtectedAccess\.boolPreference\()\"aorusgram_hide_calls_tab\"\) \{ // AorusGram: hide calls tab\n            controllers\.append\(self\.callListController!\)\n        \}\n        if showNewsTab, let newsController = self\.newsController \{\n            controllers\.append\(newsController\)\n        \}\n)"
+        r"((?:        if !showNewsTab \{\n"
+        r"(?:            if !(?:UserDefaults\.standard\.bool\(forKey: |AorusProtectedAccess\.boolPreference\()\"aorusgram_hide_contacts_tab\"\) \{ // AorusGram: hide contacts tab\n)?"
+        r"            controllers\.append\(self\.contactsController!\)\n"
+        r"(?:        \}\n)?"
+        r"        \}\n)?"
+        r"        if showCallsTab && !(?:UserDefaults\.standard\.bool\(forKey: |AorusProtectedAccess\.boolPreference\()\"aorusgram_hide_calls_tab\"\) \{ // AorusGram: hide calls tab\n            controllers\.append\(self\.callListController!\)\n        \}\n        if showNewsTab, let newsController = self\.newsController \{\n            controllers\.append\(newsController\)\n        \}\n)"
     )
     match = update.search(text)
     if not match:
@@ -346,15 +377,27 @@ def patch_tab_bar(tg: Path) -> None:
         "\n"
     )
     text = _edit(text, helper_anchor, helper + helper_anchor, "MAX contacts tab factory")
-    text = _edit(
-        text,
+    open_contacts_13_2 = (
         "    /// Contacts has no tab: the Settings tab, with the screen Settings ▸ Contacts pushes over it.\n"
         "    public func openContacts() {\n"
         "        guard let rootTabController = self.rootTabController else {\n"
         "            return\n"
         "        }\n"
         "        \n"
-        "        self.popToRoot(animated: false)\n",
+        "        self.popToRoot(animated: false)\n"
+    )
+    open_contacts_13_5 = (
+        "    public func openContacts() {\n"
+        "        guard let rootTabController = self.rootTabController else {\n"
+        "            return\n"
+        "        }\n"
+        "        \n"
+        "        self.popToRoot(animated: false)\n"
+    )
+    open_contacts_anchor = open_contacts_13_2 if open_contacts_13_2 in text else open_contacts_13_5
+    text = _edit(
+        text,
+        open_contacts_anchor,
         "    public func openContacts() {\n"
         "        guard let rootTabController = self.rootTabController else {\n"
         "            return\n"
@@ -409,9 +452,23 @@ def patch_chat_list_header(tg: Path) -> None:
     the right; no Edit button and no story camera."""
     path = tg / "submodules/ChatListUI/Sources/ChatListController.swift"
     text = _read(path)
+    max_hdr_13_5 = (
+        "    var rightButtons: [NavigationBarComponent.Button] {\n"
+        "        var result: [NavigationBarComponent.Button] = []\n"
+        "        if let rightButton = self.rightButton {\n"
+        "            result.append(rightButton)\n"
+        "        }\n"
+        "        #if !targetEnvironment(macCatalyst)\n"
+        "        if let storyButton = self.storyButton {\n"
+        "            result.append(storyButton)\n"
+        "        }\n"
+        "        #endif\n"
+    )
+    max_hdr_old = "    var rightButtons: [NavigationBarComponent.Button] {\n        var result: [NavigationBarComponent.Button] = []\n        if let rightButton = self.rightButton {\n            result.append(rightButton)\n        }\n        if let storyButton = self.storyButton {\n            result.append(storyButton)\n        }\n"
+    has_mac_guard = max_hdr_13_5 in text
     text = _edit(
         text,
-        "    var rightButtons: [NavigationBarComponent.Button] {\n        var result: [NavigationBarComponent.Button] = []\n        if let rightButton = self.rightButton {\n            result.append(rightButton)\n        }\n        if let storyButton = self.storyButton {\n            result.append(storyButton)\n        }\n",
+        max_hdr_13_5 if has_mac_guard else max_hdr_old,
         "    var rightButtons: [NavigationBarComponent.Button] {\n        var result: [NavigationBarComponent.Button] = []\n        if let rightButton = self.rightButton {\n            result.append(rightButton)\n        }\n"
         f"        // {MARK}: the round «…» button beside the round compose button, opening «Выбрать».\n"
         "        if AorusMaxInterface.isEnabled, let rightButton = self.rightButton, rightButton.id == AnyHashable(\"compose\") {\n"
@@ -434,7 +491,9 @@ def patch_chat_list_header(tg: Path) -> None:
         "                parentController.presentInGlobalOverlay(contextController)\n"
         "            }))\n"
         "        }\n"
-        "        if let storyButton = self.storyButton, !AorusMaxInterface.isEnabled {\n            result.append(storyButton)\n        }\n",
+        + ("        #if !targetEnvironment(macCatalyst)\n" if has_mac_guard else "")
+        + "        if let storyButton = self.storyButton, !AorusMaxInterface.isEnabled {\n            result.append(storyButton)\n        }\n"
+        + ("        #endif\n" if has_mac_guard else ""),
         "MAX header buttons",
     )
     # MAX has no Edit button over its chats: selection is entered via «…» -> «Выбрать».
@@ -641,13 +700,18 @@ def patch_chat_list_header(tg: Path) -> None:
         "                if highlighted && !AorusMaxInterface.isEnabled && !strongSelf.lockView.isHidden && strongSelf.activityIndicator.isHidden {\n",
         "MAX disable title darkening on tap",
     )
+    shimmer_anchor = (
+        "        let activityIndicatorFrame = CGRect(origin: CGPoint(x: titleFrame.minX - indicatorSize.width - activityIndicatorSpacing, y: titleFrame.minY - 1.0), size: indicatorSize)\n"
+        if "        let activityIndicatorFrame = CGRect(origin: CGPoint(x: titleFrame.minX - indicatorSize.width - activityIndicatorSpacing, y: titleFrame.minY - 1.0), size: indicatorSize)\n" in text
+        else "        let activityIndicatorFrame = CGRect(origin: CGPoint(x: titleFrame.minX - indicatorSize.width - 4.0, y: titleFrame.minY - 1.0), size: indicatorSize)\n"
+    )
     text = _edit(
         text,
-        "        let activityIndicatorFrame = CGRect(origin: CGPoint(x: titleFrame.minX - indicatorSize.width - 4.0, y: titleFrame.minY - 1.0), size: indicatorSize)\n",
+        shimmer_anchor,
         "        if AorusMaxInterface.isEnabled {\n"
         "            AorusMaxInterface.updateNetworkShimmer(on: self.titleNode.layer, bounds: self.titleNode.bounds, active: self.title.activity)\n"
         "        }\n"
-        "        let activityIndicatorFrame = CGRect(origin: CGPoint(x: titleFrame.minX - indicatorSize.width - 4.0, y: titleFrame.minY - 1.0), size: indicatorSize)\n",
+        + shimmer_anchor,
         "MAX dark shimmer sweep in ChatListTitleView",
     )
     path.write_text(text, encoding="utf-8")
@@ -851,13 +915,14 @@ def patch_profile(tg: Path) -> None:
     text = _read(path)
     text = _edit(text, "    case dataAndStorage\n", "    case aorusMaxMessages\n    case aorusMaxTelegramServices([AorusMaxTelegramServiceEntry])\n    case dataAndStorage\n", "MAX messages & services destinations")
     # MAX Settings header has only QR (left) and Edit pencil (right), with no Search magnifying glass.
+    nav_indent = "        " if "        var navigationSets = peerInfoNavigationButtonSets(navigationFlags)\n" in text else "            "
     text = _edit(
         text,
-        "            var navigationSets = peerInfoNavigationButtonSets(navigationFlags)\n",
-        "            var navigationSets = peerInfoNavigationButtonSets(navigationFlags)\n"
-        "            if AorusMaxInterface.isEnabled && self.isSettings && !self.state.isEditing {\n"
-        "                navigationSets.normal.right = navigationSets.normal.right.filter { $0 != .search }\n"
-        "            }\n",
+        f"{nav_indent}var navigationSets = peerInfoNavigationButtonSets(navigationFlags)\n",
+        f"{nav_indent}var navigationSets = peerInfoNavigationButtonSets(navigationFlags)\n"
+        f"{nav_indent}if AorusMaxInterface.isEnabled && self.isSettings && !self.state.isEditing {{\n"
+        f"{nav_indent}    navigationSets.normal.right = navigationSets.normal.right.filter {{ $0 != .search }}\n"
+        f"{nav_indent}}}\n",
         "MAX settings header without Search button",
     )
     path.write_text(text, encoding="utf-8")
@@ -1668,20 +1733,20 @@ def patch_lock_hint(tg: Path) -> None:
     text = _read(path)
     text = _edit(
         text,
-        "    public func micButtonInteractionLocked() {\n        self.updateLocked(true)\n    }\n",
-        "    public func micButtonInteractionLocked() {\n        self.aorusMaxHideLockHint()\n        self.updateLocked(true)\n    }\n",
+        "    public func micButtonInteractionLocked() {\n        self.updateLocked(true)\n",
+        "    public func micButtonInteractionLocked() {\n        self.aorusMaxHideLockHint()\n        self.updateLocked(true)\n",
         "MAX lock hint leaves on lock",
     )
     text = _edit(
         text,
-        "        self.isAnimatingOut = false\n        \n        super.animateIn()\n",
-        "        self.isAnimatingOut = false\n        \n        super.animateIn()\n        self.aorusMaxShowLockHint()\n",
+        "        super.animateIn()\n",
+        "        super.animateIn()\n        self.aorusMaxShowLockHint()\n",
         "MAX lock hint with the recording",
     )
     text = _edit(
         text,
-        "        self.isAnimatingOut = true\n        super.animateOut(toSmallSize)\n",
-        "        self.isAnimatingOut = true\n        self.aorusMaxHideLockHint()\n        super.animateOut(toSmallSize)\n",
+        "        super.animateOut(toSmallSize)\n",
+        "        self.aorusMaxHideLockHint()\n        super.animateOut(toSmallSize)\n",
         "MAX lock hint leaves with the recording",
     )
     # The hint's place, beside the other state the button keeps.
@@ -2087,12 +2152,15 @@ def patch_attachment_panel(tg: Path) -> None:
         "                        animateSelection: usesMaxGlyph && component.isAnimating && !UIAccessibility.isReduceMotionEnabled && !component.context.sharedContext.currentPresentationData.with { $0.reduceMotion },\n",
         "MAX attachment animation policy",
     )
-    text = _edit(
-        text,
-        "            buttonView.accessibilityTraits = [.button]\n",
-        "            buttonView.accessibilityTraits = AorusMaxInterface.isEnabled && i == self.selectedIndex ? [.button, .selected] : [.button]\n",
-        "MAX selected attachment accessibility",
-    )
+    if "            buttonView.accessibilityTraits = [.button]\n" in text:
+        text = _edit(
+            text,
+            "            buttonView.accessibilityTraits = [.button]\n",
+            "            buttonView.accessibilityTraits = AorusMaxInterface.isEnabled && i == self.selectedIndex ? [.button, .selected] : [.button]\n",
+            "MAX selected attachment accessibility",
+        )
+    elif "            tabElement.accessibilityTraits = i == self.selectedIndex ? [.button, .selected] : .button\n" not in text:
+        raise RuntimeError("MaxInterface: MAX selected attachment accessibility: anchor missing")
     path.write_text(text, encoding="utf-8")
     print("MaxInterface: attachment tabs with selection feedback")
 
@@ -3204,13 +3272,14 @@ def patch_input_panel(tg: Path) -> None:
         "    var aorusMaxStickers = false\n",
         "MAX stickers accessory flag",
     )
-    text = _edit(
-        text,
-        "        let (updatedImage, text, _, _, insets) = AccessoryItemIconButton.imageAndInsets(item: item, theme: self.theme, strings: self.strings)\n",
-        "        let (updatedImage, text, updatedAccessibilityLabel, _, insets) = AccessoryItemIconButton.imageAndInsets(item: item, theme: self.theme, strings: self.strings)\n"
-        "        self.accessibilityLabel = updatedAccessibilityLabel\n",
-        "MAX keep accessory VoiceOver label synced on stickers/keyboard toggle",
-    )
+    if "        self.accessibilityLabel = accessibilityLabel\n" not in text:
+        text = _edit(
+            text,
+            "        let (updatedImage, text, _, _, insets) = AccessoryItemIconButton.imageAndInsets(item: item, theme: self.theme, strings: self.strings)\n",
+            "        let (updatedImage, text, updatedAccessibilityLabel, _, insets) = AccessoryItemIconButton.imageAndInsets(item: item, theme: self.theme, strings: self.strings)\n"
+            "        self.accessibilityLabel = updatedAccessibilityLabel\n",
+            "MAX keep accessory VoiceOver label synced on stickers/keyboard toggle",
+        )
     text = _edit(
         text,
         "            let aorusStill = AccessoryItemIconButton.aorusStillImage(item: item)\n",
@@ -3490,7 +3559,9 @@ def patch_profile_header_metrics(tg: Path) -> None:
     path.write_text(text, encoding="utf-8")
 
     # MAX peer profiles show a clean, balanced 4-button action row (never Telegram's cramped 5 buttons).
-    data_path = sources / "PeerInfoData.swift"
+    data_path = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/PeerInfoData.swift"
+    if not data_path.is_file():
+        data_path = sources / "PeerInfoData.swift"
     data_text = _read(data_path)
     data_text = _edit(
         data_text,
@@ -5670,51 +5741,52 @@ def patch_menus_and_sheets(tg: Path) -> None:
 
     # 7. Share sheet (tapping @username / sharing links & posts): 20pt MAX rounded corners.
     path = tg / "submodules/ShareController/Sources/ShareControllerNode.swift"
-    text = _read(path)
-    text = _edit(
-        text,
-        "        let roundedBackground = generateStretchableFilledCircleImage(radius: 16.0, color: aorusSheetFill)\n"
-        "        let highlightedRoundedBackground = generateStretchableFilledCircleImage(radius: 16.0, color: aorusSheetHighlight)\n",
-        "        let aorusShareRadius: CGFloat = AorusMaxInterface.isEnabled ? 20.0 : 16.0\n"
-        "        let roundedBackground = generateStretchableFilledCircleImage(radius: aorusShareRadius, color: aorusSheetFill)\n"
-        "        let highlightedRoundedBackground = generateStretchableFilledCircleImage(radius: aorusShareRadius, color: aorusSheetHighlight)\n",
-        "MAX 20pt rounded ShareController sheet",
-        count=2,
-    )
-    text = _edit(
-        text,
-        "        let halfRoundedBackground = generateImage(CGSize(width: 32.0, height: 32.0), rotatedContext: { size, context in\n"
-        "            context.clear(CGRect(origin: CGPoint(), size: size))\n"
-        "            context.setFillColor(aorusSheetFill.cgColor)\n"
-        "            context.fillEllipse(in: CGRect(origin: CGPoint(), size: CGSize(width: size.width, height: size.height)))\n"
-        "            context.fill(CGRect(origin: CGPoint(), size: CGSize(width: size.width, height: size.height / 2.0)))\n"
-        "        })?.stretchableImage(withLeftCapWidth: 16, topCapHeight: 1)\n"
-        "        \n"
-        "        let highlightedHalfRoundedBackground = generateImage(CGSize(width: 32.0, height: 32.0), rotatedContext: { size, context in\n"
-        "            context.clear(CGRect(origin: CGPoint(), size: size))\n"
-        "            context.setFillColor(aorusSheetHighlight.cgColor)\n"
-        "            context.fillEllipse(in: CGRect(origin: CGPoint(), size: CGSize(width: size.width, height: size.height)))\n"
-        "            context.fill(CGRect(origin: CGPoint(), size: CGSize(width: size.width, height: size.height / 2.0)))\n"
-        "        })?.stretchableImage(withLeftCapWidth: 16, topCapHeight: 1)\n",
-        "        let aorusShareDiameter = aorusShareRadius * 2.0\n"
-        "        let aorusShareCap = Int(aorusShareRadius)\n"
-        "        let halfRoundedBackground = generateImage(CGSize(width: aorusShareDiameter, height: aorusShareDiameter), rotatedContext: { size, context in\n"
-        "            context.clear(CGRect(origin: CGPoint(), size: size))\n"
-        "            context.setFillColor(aorusSheetFill.cgColor)\n"
-        "            context.fillEllipse(in: CGRect(origin: CGPoint(), size: CGSize(width: size.width, height: size.height)))\n"
-        "            context.fill(CGRect(origin: CGPoint(), size: CGSize(width: size.width, height: size.height / 2.0)))\n"
-        "        })?.stretchableImage(withLeftCapWidth: aorusShareCap, topCapHeight: 1)\n"
-        "        \n"
-        "        let highlightedHalfRoundedBackground = generateImage(CGSize(width: aorusShareDiameter, height: aorusShareDiameter), rotatedContext: { size, context in\n"
-        "            context.clear(CGRect(origin: CGPoint(), size: size))\n"
-        "            context.setFillColor(aorusSheetHighlight.cgColor)\n"
-        "            context.fillEllipse(in: CGRect(origin: CGPoint(), size: CGSize(width: size.width, height: size.height)))\n"
-        "            context.fill(CGRect(origin: CGPoint(), size: CGSize(width: size.width, height: size.height / 2.0)))\n"
-        "        })?.stretchableImage(withLeftCapWidth: aorusShareCap, topCapHeight: 1)\n",
-        "MAX 20pt rounded ShareController footer cap",
-        count=2,
-    )
-    path.write_text(text, encoding="utf-8")
+    if path.is_file():
+        text = _read(path)
+        text = _edit(
+            text,
+            "        let roundedBackground = generateStretchableFilledCircleImage(radius: 16.0, color: aorusSheetFill)\n"
+            "        let highlightedRoundedBackground = generateStretchableFilledCircleImage(radius: 16.0, color: aorusSheetHighlight)\n",
+            "        let aorusShareRadius: CGFloat = AorusMaxInterface.isEnabled ? 20.0 : 16.0\n"
+            "        let roundedBackground = generateStretchableFilledCircleImage(radius: aorusShareRadius, color: aorusSheetFill)\n"
+            "        let highlightedRoundedBackground = generateStretchableFilledCircleImage(radius: aorusShareRadius, color: aorusSheetHighlight)\n",
+            "MAX 20pt rounded ShareController sheet",
+            count=2,
+        )
+        text = _edit(
+            text,
+            "        let halfRoundedBackground = generateImage(CGSize(width: 32.0, height: 32.0), rotatedContext: { size, context in\n"
+            "            context.clear(CGRect(origin: CGPoint(), size: size))\n"
+            "            context.setFillColor(aorusSheetFill.cgColor)\n"
+            "            context.fillEllipse(in: CGRect(origin: CGPoint(), size: CGSize(width: size.width, height: size.height)))\n"
+            "            context.fill(CGRect(origin: CGPoint(), size: CGSize(width: size.width, height: size.height / 2.0)))\n"
+            "        })?.stretchableImage(withLeftCapWidth: 16, topCapHeight: 1)\n"
+            "        \n"
+            "        let highlightedHalfRoundedBackground = generateImage(CGSize(width: 32.0, height: 32.0), rotatedContext: { size, context in\n"
+            "            context.clear(CGRect(origin: CGPoint(), size: size))\n"
+            "            context.setFillColor(aorusSheetHighlight.cgColor)\n"
+            "            context.fillEllipse(in: CGRect(origin: CGPoint(), size: CGSize(width: size.width, height: size.height)))\n"
+            "            context.fill(CGRect(origin: CGPoint(), size: CGSize(width: size.width, height: size.height / 2.0)))\n"
+            "        })?.stretchableImage(withLeftCapWidth: 16, topCapHeight: 1)\n",
+            "        let aorusShareDiameter = aorusShareRadius * 2.0\n"
+            "        let aorusShareCap = Int(aorusShareRadius)\n"
+            "        let halfRoundedBackground = generateImage(CGSize(width: aorusShareDiameter, height: aorusShareDiameter), rotatedContext: { size, context in\n"
+            "            context.clear(CGRect(origin: CGPoint(), size: size))\n"
+            "            context.setFillColor(aorusSheetFill.cgColor)\n"
+            "            context.fillEllipse(in: CGRect(origin: CGPoint(), size: CGSize(width: size.width, height: size.height)))\n"
+            "            context.fill(CGRect(origin: CGPoint(), size: CGSize(width: size.width, height: size.height / 2.0)))\n"
+            "        })?.stretchableImage(withLeftCapWidth: aorusShareCap, topCapHeight: 1)\n"
+            "        \n"
+            "        let highlightedHalfRoundedBackground = generateImage(CGSize(width: aorusShareDiameter, height: aorusShareDiameter), rotatedContext: { size, context in\n"
+            "            context.clear(CGRect(origin: CGPoint(), size: size))\n"
+            "            context.setFillColor(aorusSheetHighlight.cgColor)\n"
+            "            context.fillEllipse(in: CGRect(origin: CGPoint(), size: CGSize(width: size.width, height: size.height)))\n"
+            "            context.fill(CGRect(origin: CGPoint(), size: CGSize(width: size.width, height: size.height / 2.0)))\n"
+            "        })?.stretchableImage(withLeftCapWidth: aorusShareCap, topCapHeight: 1)\n",
+            "MAX 20pt rounded ShareController footer cap",
+            count=2,
+        )
+        path.write_text(text, encoding="utf-8")
 
     # 8. Toast overlays (UndoOverlayControllerNode): flat opaque MAX dark card with 16pt corners.
     path = tg / "submodules/UndoUI/Sources/UndoOverlayControllerNode.swift"
@@ -5814,92 +5886,157 @@ def patch_contacts_screen(tg: Path) -> None:
         "        self.contactListNode = ContactListNode(context: context, presentation: presentation, onlyWriteable: false, isGroupInvitation: false, displaySortOptions: !AorusMaxInterface.isEnabled, contextAction: { peer, node, gesture, location, isStories in\n",
         "MAX contacts without sort bar",
     )
-    text = _edit(
-        text,
-        "        if let selectionState = self.contactListNode.selectionState {\n"
-        "            title = self.presentationData.strings.Contacts_SelectedContacts(Int32(selectionState.selectedPeerIndices.count))\n"
-        "            leftButton = NavigationBarComponent.Button(id: \"done\",\n"
-        "                content: .text(title: self.presentationData.strings.Common_Done, isBold: true),\n"
-        "                action: { [weak self] sourceView in\n"
-        "                    guard let self else {\n"
-        "                        return\n"
-        "                    }\n"
-        "                    self.contactListNode.updateSelectionState { _ in\n"
-        "                        return nil\n"
-        "                    }\n"
-        "                }\n"
-        "            )\n"
-        "            rightButtons = []\n",
-        "        if let selectionState = self.contactListNode.selectionState {\n"
-        "            title = self.presentationData.strings.Contacts_SelectedContacts(Int32(selectionState.selectedPeerIndices.count))\n"
-        "            let doneButton = NavigationBarComponent.Button(id: \"done\",\n"
-        "                content: .text(title: self.presentationData.strings.Common_Done, isBold: true),\n"
-        "                action: { [weak self] _ in\n"
-        "                    guard let self else {\n"
-        "                        return\n"
-        "                    }\n"
-        "                    self.contactListNode.updateSelectionState { _ in\n"
-        "                        return nil\n"
-        "                    }\n"
-        "                }\n"
-        "            )\n"
-        "            if AorusMaxInterface.isEnabled {\n"
-        "                leftButton = nil\n"
-        "                rightButtons = [doneButton]\n"
-        "            } else {\n"
-        "                leftButton = doneButton\n"
-        "                rightButtons = []\n"
-        "            }\n",
-        "MAX contacts selection Done button on right",
-    )
-    text = _edit(
-        text,
-        "            let addButton = NavigationBarComponent.Button(id: \"add\",\n"
-        "                content: .icon(imageName: \"Chat List/AddIcon\"),\n"
-        "                overflow: NavigationBarComponent.OverflowInfo(title: self.presentationData.strings.Contacts_VoiceOver_AddContact, iconName: nil, priority: nil),\n"
-        "                action: { [weak self] _ in\n"
-        "                    guard let self else {\n"
-        "                        return\n"
-        "                    }\n"
-        "                    self.controller?.addPressed()\n"
-        "                }\n"
-        "            )\n"
-        "            // The left is the back button's: Sort stands on the right, its own capsule beside Add.\n"
-        "            leftButton = nil\n"
-        "            rightButtons = [sortButton, addButton]\n",
-        "            let addButton = NavigationBarComponent.Button(id: \"add\",\n"
-        "                content: .icon(imageName: \"Chat List/AddIcon\"),\n"
-        "                overflow: NavigationBarComponent.OverflowInfo(title: self.presentationData.strings.Contacts_VoiceOver_AddContact, iconName: nil, priority: nil),\n"
-        "                action: { [weak self] sourceView in\n"
-        "                    guard let self else {\n"
-        "                        return\n"
-        "                    }\n"
-        "                    if AorusMaxInterface.isEnabled {\n"
-        "                        self.controller?.aorusMaxOpenAddMenu(sourceView: sourceView)\n"
-        "                    } else {\n"
-        "                        self.controller?.addPressed()\n"
-        "                    }\n"
-        "                }\n"
-        "            )\n"
-        "            // The left is the back button's: Sort stands on the right, its own capsule beside Add.\n"
-        "            leftButton = nil\n"
-        "            rightButtons = AorusMaxInterface.isEnabled ? [addButton] : [sortButton, addButton]\n",
-        "MAX contacts single blue plus button opening MAX menu",
-    )
-    text = _edit(
-        text,
-        "        // Pushed (from Settings) the header has a back button.\n"
-        "        let backPressed: (() -> Void)? = { [weak self] in\n"
-        "            self?.controller?.navigationController?.popViewController(animated: true)\n"
-        "        }\n",
-        "        // Pushed (from Settings) the header has a back button; as a root tab in MAX there is\n"
-        "        // no back arrow so «Контакты» aligns flush left identically to «Чаты».\n"
-        "        let aorusIsRootContactsTab = AorusMaxInterface.isEnabled && (self.controller?.parent is TabBarController || self.controller?.navigationController?.viewControllers.first === self.controller)\n"
-        "        let backPressed: (() -> Void)? = aorusIsRootContactsTab ? nil : { [weak self] in\n"
-        "            self?.controller?.navigationController?.popViewController(animated: true)\n"
-        "        }\n",
-        "MAX root Contacts tab without back arrow",
-    )
+    if "let buttons = contactsNavigationButtons(" in text:
+        text = _edit(
+            text,
+            "            case .add:\n"
+            "                return NavigationBarComponent.Button(id: \"add\",\n"
+            "                    content: .icon(imageName: \"Chat List/AddIcon\"),\n"
+            "                    overflow: NavigationBarComponent.OverflowInfo(title: strings.Contacts_VoiceOver_AddContact, iconName: nil, priority: nil),\n"
+            "                    action: { [weak self] _ in\n"
+            "                        guard let self else {\n"
+            "                            return\n"
+            "                        }\n"
+            "                        self.controller?.addPressed()\n"
+            "                    }\n"
+            "                )\n",
+            "            case .add:\n"
+            "                return NavigationBarComponent.Button(id: \"add\",\n"
+            "                    content: .icon(imageName: \"Chat List/AddIcon\"),\n"
+            "                    overflow: NavigationBarComponent.OverflowInfo(title: strings.Contacts_VoiceOver_AddContact, iconName: nil, priority: nil),\n"
+            "                    action: { [weak self] sourceView in\n"
+            "                        guard let self else {\n"
+            "                            return\n"
+            "                        }\n"
+            "                        if AorusMaxInterface.isEnabled {\n"
+            "                            self.controller?.aorusMaxOpenAddMenu(sourceView: sourceView)\n"
+            "                        } else {\n"
+            "                            self.controller?.addPressed()\n"
+            "                        }\n"
+            "                    }\n"
+            "                )\n",
+            "MAX contacts single blue plus button opening MAX menu",
+        )
+        text = _edit(
+            text,
+            "        let leftButton = buttons.left.map(makeButton)\n"
+            "        let rightButtons = buttons.right.map(makeButton)\n",
+            "        var leftButton = buttons.left.map(makeButton)\n"
+            "        var rightButtons = buttons.right.map(makeButton)\n"
+            "        if AorusMaxInterface.isEnabled {\n"
+            "            leftButton = nil\n"
+            "            if self.contactListNode.selectionState != nil {\n"
+            "                rightButtons = [makeButton(.done)]\n"
+            "            } else {\n"
+            "                rightButtons = [makeButton(.add)]\n"
+            "            }\n"
+            "        }\n",
+            "MAX contacts selection Done button on right",
+        )
+        text = _edit(
+            text,
+            "        var backPressed: (() -> Void)?\n"
+            "        if self.controller?.mode == .navigation {\n"
+            "            backPressed = { [weak self] in\n"
+            "                self?.controller?.navigationController?.popViewController(animated: true)\n"
+            "            }\n"
+            "        }\n",
+            "        var backPressed: (() -> Void)?\n"
+            "        let aorusIsRootContactsTab = AorusMaxInterface.isEnabled && (self.controller?.parent is TabBarController || self.controller?.navigationController?.viewControllers.first === self.controller)\n"
+            "        if self.controller?.mode == .navigation && !aorusIsRootContactsTab {\n"
+            "            backPressed = { [weak self] in\n"
+            "                self?.controller?.navigationController?.popViewController(animated: true)\n"
+            "            }\n"
+            "        }\n",
+            "MAX root Contacts tab without back arrow",
+        )
+    else:
+        text = _edit(
+            text,
+            "        if let selectionState = self.contactListNode.selectionState {\n"
+            "            title = self.presentationData.strings.Contacts_SelectedContacts(Int32(selectionState.selectedPeerIndices.count))\n"
+            "            leftButton = NavigationBarComponent.Button(id: \"done\",\n"
+            "                content: .text(title: self.presentationData.strings.Common_Done, isBold: true),\n"
+            "                action: { [weak self] sourceView in\n"
+            "                    guard let self else {\n"
+            "                        return\n"
+            "                    }\n"
+            "                    self.contactListNode.updateSelectionState { _ in\n"
+            "                        return nil\n"
+            "                    }\n"
+            "                }\n"
+            "            )\n"
+            "            rightButtons = []\n",
+            "        if let selectionState = self.contactListNode.selectionState {\n"
+            "            title = self.presentationData.strings.Contacts_SelectedContacts(Int32(selectionState.selectedPeerIndices.count))\n"
+            "            let doneButton = NavigationBarComponent.Button(id: \"done\",\n"
+            "                content: .text(title: self.presentationData.strings.Common_Done, isBold: true),\n"
+            "                action: { [weak self] _ in\n"
+            "                    guard let self else {\n"
+            "                        return\n"
+            "                    }\n"
+            "                    self.contactListNode.updateSelectionState { _ in\n"
+            "                        return nil\n"
+            "                    }\n"
+            "                }\n"
+            "            )\n"
+            "            if AorusMaxInterface.isEnabled {\n"
+            "                leftButton = nil\n"
+            "                rightButtons = [doneButton]\n"
+            "            } else {\n"
+            "                leftButton = doneButton\n"
+            "                rightButtons = []\n"
+            "            }\n",
+            "MAX contacts selection Done button on right",
+        )
+        text = _edit(
+            text,
+            "            let addButton = NavigationBarComponent.Button(id: \"add\",\n"
+            "                content: .icon(imageName: \"Chat List/AddIcon\"),\n"
+            "                overflow: NavigationBarComponent.OverflowInfo(title: self.presentationData.strings.Contacts_VoiceOver_AddContact, iconName: nil, priority: nil),\n"
+            "                action: { [weak self] _ in\n"
+            "                    guard let self else {\n"
+            "                        return\n"
+            "                    }\n"
+            "                    self.controller?.addPressed()\n"
+            "                }\n"
+            "            )\n"
+            "            // The left is the back button's: Sort stands on the right, its own capsule beside Add.\n"
+            "            leftButton = nil\n"
+            "            rightButtons = [sortButton, addButton]\n",
+            "            let addButton = NavigationBarComponent.Button(id: \"add\",\n"
+            "                content: .icon(imageName: \"Chat List/AddIcon\"),\n"
+            "                overflow: NavigationBarComponent.OverflowInfo(title: self.presentationData.strings.Contacts_VoiceOver_AddContact, iconName: nil, priority: nil),\n"
+            "                action: { [weak self] sourceView in\n"
+            "                    guard let self else {\n"
+            "                        return\n"
+            "                    }\n"
+            "                    if AorusMaxInterface.isEnabled {\n"
+            "                        self.controller?.aorusMaxOpenAddMenu(sourceView: sourceView)\n"
+            "                    } else {\n"
+            "                        self.controller?.addPressed()\n"
+            "                    }\n"
+            "                }\n"
+            "            )\n"
+            "            // The left is the back button's: Sort stands on the right, its own capsule beside Add.\n"
+            "            leftButton = nil\n"
+            "            rightButtons = AorusMaxInterface.isEnabled ? [addButton] : [sortButton, addButton]\n",
+            "MAX contacts single blue plus button opening MAX menu",
+        )
+        text = _edit(
+            text,
+            "        // Pushed (from Settings) the header has a back button.\n"
+            "        let backPressed: (() -> Void)? = { [weak self] in\n"
+            "            self?.controller?.navigationController?.popViewController(animated: true)\n"
+            "        }\n",
+            "        // Pushed (from Settings) the header has a back button; as a root tab in MAX there is\n"
+            "        // no back arrow so «Контакты» aligns flush left identically to «Чаты».\n"
+            "        let aorusIsRootContactsTab = AorusMaxInterface.isEnabled && (self.controller?.parent is TabBarController || self.controller?.navigationController?.viewControllers.first === self.controller)\n"
+            "        let backPressed: (() -> Void)? = aorusIsRootContactsTab ? nil : { [weak self] in\n"
+            "            self?.controller?.navigationController?.popViewController(animated: true)\n"
+            "        }\n",
+            "MAX root Contacts tab without back arrow",
+        )
     text = _edit(
         text,
         "                search: ChatListNavigationBar.Search(isEnabled: true),\n",

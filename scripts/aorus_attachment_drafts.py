@@ -570,7 +570,10 @@ def patch_composer(tg):
     anchor = '        let menuButtonFrame = CGRect(x: leftInset + 8.0, y: menuButtonOriginY,'
     s = edit(s, anchor, '        menuButtonOriginY += aorusAttachmentHeight\n' + anchor, 'classic menu position')
     anchor = '        let textFieldTopContentOffset = contentHeight\n'
-    if anchor not in s and '        let textFieldTopContentOffset = contentHeight + (isAgentLayout ? self.agentTextTopOffset : 0.0)\n' in s:
+    if anchor not in s and '        let textFieldTopContentOffset = contentHeight + ((isAgentLayout && !isAgentCollapsed) ? self.agentTextTopOffset : 0.0)\n' in s:
+        # Telegram 13.5 lowers the text in the expanded agent composer; the strip goes above it the same.
+        anchor = '        let textFieldTopContentOffset = contentHeight + ((isAgentLayout && !isAgentCollapsed) ? self.agentTextTopOffset : 0.0)\n'
+    elif anchor not in s and '        let textFieldTopContentOffset = contentHeight + (isAgentLayout ? self.agentTextTopOffset : 0.0)\n' in s:
         # Telegram 13.2 lowers the text in the agent composer; the strip goes above it the same.
         anchor = '        let textFieldTopContentOffset = contentHeight + (isAgentLayout ? self.agentTextTopOffset : 0.0)\n'
     new = '''        if let draft = aorusAttachmentDraft, !draft.items.isEmpty {

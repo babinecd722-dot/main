@@ -187,6 +187,8 @@ def _search_display(tg: Path) -> None:
 
 
 def _chat_list(tg: Path) -> None:
+    chat_list_text = (tg / "submodules/ChatListUI/Sources/ChatListController.swift").read_text(encoding="utf-8")
+    activate_call = "                        activate(focusesInput)\n" if "                        activate(focusesInput)\n" in chat_list_text else "                        activate(filter != .downloads)\n"
     _patch(tg, "submodules/ChatListUI/Sources/ChatListController.swift", (
         (
             "    public private(set) var isSearchActive: Bool = false\n",
@@ -199,7 +201,7 @@ def _chat_list(tg: Path) -> None:
         (
             "                        let activate = filterContainerNodeAndActivate\n"
             "                        \n"
-            "                        activate(filter != .downloads)\n",
+            + activate_call,
             "                        let activate = filterContainerNodeAndActivate\n"
             "                        \n"
             "                        if AorusOldInterface.isEnabled, searchContentNode != nil, displaySearchFilters, let searchContainerNode = self.chatListDisplayNode.searchDisplayController?.contentNode as? ChatListSearchContainerNode { // " + MARK + "\n"
@@ -208,7 +210,7 @@ def _chat_list(tg: Path) -> None:
             "                            self.aorusSearchTabsNode = searchTabsNode\n"
             "                        }\n"
             "                        \n"
-            "                        activate(filter != .downloads)\n",
+            + activate_call,
             "search tabs in the bar",
         ),
         (
@@ -449,13 +451,44 @@ def _search_filters(tg: Path) -> None:
 def _chat_list_bar(tg: Path) -> None:
     # 12.0's bar while searching: its status bar, its own 44-point row with the field laid over
     # it and the filters under it; the panels under the bar wait until the search ends.
-    _patch(tg, "submodules/TelegramUI/Components/ChatListHeaderComponent/Sources/ChatListNavigationBar.swift", (
-        (
+    bar_text = (tg / "submodules/TelegramUI/Components/ChatListHeaderComponent/Sources/ChatListNavigationBar.swift").read_text(encoding="utf-8")
+    search_height_13_5 = (
+        "            if let activeSearch = component.activeSearch {\n"
+        "                if !activeSearch.isExternal {\n"
+        "                    contentHeight += navigationBarSearchContentHeight\n"
+        "                    if component.searchAccessory != nil {\n"
+        "                        contentHeight += component.searchAccessoryHeight\n"
+        "                    }\n"
+        "                }\n"
+        "            } else {\n"
+    )
+    if search_height_13_5 in bar_text:
+        search_height_old = search_height_13_5
+        search_height_new = (
+            "            if let activeSearch = component.activeSearch {\n"
+            "                if !activeSearch.isExternal && AorusOldInterface.isEnabled {\n"
+            "                    // " + MARK + ": the bar's own row, with the field over it.\n"
+            "                    contentHeight += 44.0\n"
+            "                    if component.statusBarHeight < 1.0 {\n"
+            "                        contentHeight += 8.0\n"
+            "                    }\n"
+            "                } else if !activeSearch.isExternal {\n"
+            "                    contentHeight += navigationBarSearchContentHeight\n"
+            "                    if component.searchAccessory != nil {\n"
+            "                        contentHeight += component.searchAccessoryHeight\n"
+            "                    }\n"
+            "                }\n"
+            "            } else {\n"
+        )
+    else:
+        search_height_old = (
             "            if let activeSearch = component.activeSearch {\n"
             "                if !activeSearch.isExternal {\n"
             "                    contentHeight += navigationBarSearchContentHeight\n"
             "                }\n"
-            "            } else {\n",
+            "            } else {\n"
+        )
+        search_height_new = (
             "            if let activeSearch = component.activeSearch {\n"
             "                if !activeSearch.isExternal && AorusOldInterface.isEnabled {\n"
             "                    // " + MARK + ": the bar's own row, with the field over it.\n"
@@ -466,7 +499,12 @@ def _chat_list_bar(tg: Path) -> None:
             "                } else if !activeSearch.isExternal {\n"
             "                    contentHeight += navigationBarSearchContentHeight\n"
             "                }\n"
-            "            } else {\n",
+            "            } else {\n"
+        )
+    _patch(tg, "submodules/TelegramUI/Components/ChatListHeaderComponent/Sources/ChatListNavigationBar.swift", (
+        (
+            search_height_old,
+            search_height_new,
             "searching bar height",
         ),
         (

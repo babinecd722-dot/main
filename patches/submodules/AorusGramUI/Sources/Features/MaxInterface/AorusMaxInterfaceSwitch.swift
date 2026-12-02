@@ -16,7 +16,15 @@ public enum AorusMaxInterfaceSwitch {
     private static let selectedIconKey = "aorusgram_selected_app_icon"
 
     public static func setRequested(_ value: Bool) {
-        UserDefaults.standard.set(AorusLicenseAccess.isAllowed ? value : false, forKey: AorusMaxInterface.key)
+        let defaults = UserDefaults.standard
+        let effective = AorusLicenseAccess.isAllowed ? value : false
+        defaults.set(effective, forKey: AorusMaxInterface.key)
+        if effective {
+            defaults.set(false, forKey: AorusInterfaceV2.key)
+            defaults.set(false, forKey: AorusOldInterface.key)
+        }
+        defaults.synchronize()
+        CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
     }
 
     /// What follows the switch: MAX's icon offered for the home screen (or Aorusgram's offered

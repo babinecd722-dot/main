@@ -23,7 +23,7 @@ public final class ClientSpoofManager: NSObject {
     override private init() {}
 
     // Синхронизировать с текущей версией Telegram в App Store при каждом обновлении.
-    public static let officialAppVersion = "13.2"
+    public static let officialAppVersion = "13.5"
     public static let officialLangPack   = "ios"
 
     // MARK: - Swizzle (главный механизм)

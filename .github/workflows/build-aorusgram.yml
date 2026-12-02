@@ -21,8 +21,8 @@ jobs:
     env:
       # Quiets GitHub deprecation warnings for actions/cache, checkout, upload-artifact on Node 20.
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-      TELEGRAM_IOS_COMMIT: 24638bc69bd083981b178dd1e7f921eebbf7fc46
-      TELEGRAM_IOS_VERSION: "13.2"
+      TELEGRAM_IOS_COMMIT: 4334a025cfdfcbf10ed5d98d5f07914797e7c19f
+      TELEGRAM_IOS_VERSION: "13.5"
       PILLOW_VERSION: 11.3.0
       LIBXRAY_VERSION: v26.7.28
       LIBXRAY_APPLE_SHA256: 07f7ed7697277930e1c517755855950f594f41435b0dfc5917a66eea6278aeb9

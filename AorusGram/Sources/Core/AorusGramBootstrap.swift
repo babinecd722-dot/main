@@ -24,8 +24,6 @@ public final class AorusGramBootstrap {
     public func prepareEntitlements() {
         guard !didPrepareEntitlements else { return }
         didPrepareEntitlements = true
-        AorusProtectedAccess.installAuthority { AorusLicenseAccess.isAllowed }
-        aorusInstallInterfaceEntitlementAuthority { AorusLicenseAccess.isAllowed }
 
         // License-layer hardening. Refuse debugger attach and record a compromised
         // environment so protected services fail closed without an unexplained crash.
@@ -35,7 +33,13 @@ public final class AorusGramBootstrap {
         AorusEnvGuard.denyDebuggerAttach()
         AorusEnvGuard.enforceAtLaunch()
 
+        // Load and verify the Keychain license snapshot BEFORE installing the
+        // cross-module entitlement authorities, so no concurrent UIKit/AppBundle
+        // call can observe an unloaded LicenseStore and latch a false negative.
         LicenseGate.shared.prepareLaunchEntitlements()
+
+        AorusProtectedAccess.installAuthority { AorusLicenseAccess.isAllowed }
+        aorusInstallInterfaceEntitlementAuthority { AorusLicenseAccess.isAllowed }
         aorusInvalidateInterfaceEntitlementCache()
     }
 

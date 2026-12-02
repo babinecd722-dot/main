@@ -410,7 +410,13 @@
       "path": "submodules/TelegramUI/Components/Gifts/GiftStoreScreen/Sources/SearchContextItem.swift",
       "old": "        let inputInset: CGFloat = 42.0",
       "new": "        let inputInset: CGFloat = 46.0",
-      "replacement": "        let inputInset: CGFloat = AorusOldInterface.isEnabled ? 42.0 : 46.0"
+      "replacement": "        let inputInset: CGFloat = AorusOldInterface.isEnabled ? 42.0 : 46.0",
+      "alternatives": [
+        {
+          "new": "        let inputInset: CGFloat = 50.0",
+          "replacement": "        let inputInset: CGFloat = AorusOldInterface.isEnabled ? 42.0 : 50.0"
+        }
+      ]
     },
     {
       "path": "submodules/TelegramUI/Components/Gifts/GiftStoreScreen/Sources/GiftAttributeListContextItem.swift",
@@ -988,7 +994,13 @@
       "path": "submodules/TelegramUI/Components/Settings/ThemeAccentColorScreen/Sources/ThemeAccentColorControllerNode.swift",
       "old": "        let toolbarHeight = 49.0 + toolbarBottomInset",
       "new": "        let toolbarHeight = 52.0 + toolbarBottomInset",
-      "replacement": "        let toolbarHeight = AorusOldInterface.isEnabled ? 49.0 + toolbarBottomInset : 52.0 + toolbarBottomInset"
+      "replacement": "        let toolbarHeight = AorusOldInterface.isEnabled ? 49.0 + toolbarBottomInset : 52.0 + toolbarBottomInset",
+      "alternatives": [
+        {
+          "new": "        let toolbarHeight = 66.0 + toolbarBottomInset",
+          "replacement": "        let toolbarHeight = AorusOldInterface.isEnabled ? 49.0 + toolbarBottomInset : 66.0 + toolbarBottomInset"
+        }
+      ]
     },
     {
       "path": "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderEditingContentNode.swift",

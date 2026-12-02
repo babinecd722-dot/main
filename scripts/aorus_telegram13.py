@@ -220,3 +220,61 @@ def patch_classic_list_item(tg: Path) -> None:
                    "private class AorusClassicThemeSettingsThemeIconItem: ListViewItem {\n    var neighborDescriptor: AnyEquatable { return .noNeighborInfluence }\n",
                    "classic theme neighbor descriptor")
     path.write_text(text)
+
+
+def patch_telegram135_classic_screens(tg: Path) -> None:
+    """Keep classic ChatListControllerImpl, Settings (PeerInfoScreenImpl) and Profile
+    (PeerInfoScreenImpl) active on Telegram 13.5 so every AorusGram integration (Chat Lock,
+    MAX/Old/2.0 interfaces, Wall, Stories toggle, ConnectionStatus, AorusGram Settings entry,
+    Profile Personalization, Fake Gifts) stays on the wired code paths."""
+    path = tg / "submodules/TelegramUI/Sources/SharedAccountContext.swift"
+    if not path.is_file():
+        return
+    text = path.read_text(encoding="utf-8")
+    changed = False
+
+    chat_v2_anchor = (
+        "    func latchChatListV2(appConfiguration: AppConfiguration, accountId: AccountRecordId) -> Bool {\n"
+        "        return self.chatListV2Latch.decide {\n"
+    )
+    if chat_v2_anchor in text and "AorusGram: keep classic ChatListControllerImpl" not in text:
+        text = text.replace(
+            chat_v2_anchor,
+            chat_v2_anchor
+            + "            // AorusGram: keep classic ChatListControllerImpl active for Chat Lock, MAX/Old/2.0 UI and Wall.\n"
+            + "            return false\n",
+            1,
+        )
+        changed = True
+
+    settings_v2_anchor = (
+        "    func latchSettingsV2(appConfiguration: AppConfiguration, accountId: AccountRecordId) -> Bool {\n"
+        "        return self.settingsV2Latch.decide {\n"
+    )
+    if settings_v2_anchor in text and "AorusGram: keep classic PeerInfoScreenImpl settings" not in text:
+        text = text.replace(
+            settings_v2_anchor,
+            settings_v2_anchor
+            + "            // AorusGram: keep classic PeerInfoScreenImpl settings active for the AorusGram Settings entry and themes.\n"
+            + "            return false\n",
+            1,
+        )
+        changed = True
+
+    profile_v2_anchor = (
+        "private func profileScreenRoute(context: AccountContext, peer: EnginePeer) -> ProfileScreenRoute {\n"
+    )
+    if profile_v2_anchor in text and "AorusGram: keep classic PeerInfoScreenImpl profile" not in text:
+        text = text.replace(
+            profile_v2_anchor,
+            profile_v2_anchor
+            + "    // AorusGram: keep classic PeerInfoScreenImpl profile active for Interface 2.0, personalization and local gifts.\n"
+            + "    return .today\n",
+            1,
+        )
+        changed = True
+
+    if changed:
+        path.write_text(text, encoding="utf-8")
+        print("Telegram13.5: latched classic ChatList, Settings, and Profile controllers")
+

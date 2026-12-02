@@ -96,6 +96,7 @@ def _gallery_footer(tg: Path) -> None:
     text = path.read_text()
     text = edit(text, "final class ChatItemGalleryFooterContentNode:", GALLERY_CAPTION_MASK + "\nfinal class ChatItemGalleryFooterContentNode:", "gallery caption mask")
     fields = """    private let actionButton = UIButton()
+    private let aorusSaveButton = UIButton()
     private let deleteButton = UIButton()
     private let editButton = UIButton()
     private let fullscreenButton = UIButton()
@@ -109,6 +110,7 @@ def _gallery_footer(tg: Path) -> None:
     setup = """        if AorusOldInterface.isEnabled {
             for (button, image, selector) in [
                 (self.actionButton, "Chat/Input/Accessory Panels/MessageSelectionForward", #selector(self.actionButtonPressed)),
+                (self.aorusSaveButton, "Media Editor/SaveIcon", #selector(self.aorusSaveViewOnceMediaPressed)),
                 (self.deleteButton, "Chat/Input/Accessory Panels/MessageSelectionTrash", #selector(self.deleteButtonPressed)),
                 (self.editButton, "Media Gallery/Draw", #selector(self.editButtonPressed)),
                 (self.fullscreenButton, "Chat/Context Menu/Expand", #selector(self.fullscreenButtonPressed))
@@ -117,6 +119,7 @@ def _gallery_footer(tg: Path) -> None:
                 button.addTarget(self, action: selector, for: .touchUpInside)
                 self.contentNode.view.addSubview(button)
             }
+            self.aorusSaveButton.accessibilityLabel = self.strings.Gallery_MenuSaveToGallery
             for node in [self.authorNameNode, self.dateNode] {
                 node.maximumNumberOfLines = 1
                 node.isUserInteractionEnabled = false
@@ -138,16 +141,17 @@ def _gallery_footer(tg: Path) -> None:
     body = GALLERY_FOOTER_LAYOUT.replace("scrubberView.updateLayout(size: size, leftInset: leftInset, rightInset: rightInset, transition: .immediate)", "scrubberView.updateLayout(size: size, leftInset: leftInset, rightInset: rightInset, isCollapsed: self.visibilityAlpha < 1.0, transition: .immediate)")
     body = body.replace("isLandscape ? fullscreenOffImage : fullscreenOnImage", "generateTintedImage(image: UIImage(bundleImageName: isLandscape ? \"Chat/Context Menu/Collapse\" : \"Chat/Context Menu/Expand\"), color: .white)")
     body = body.replace("return panelHeight", "return LayoutInfo(height: panelHeight, needsShadow: true)")
-    body = body.replace("        let buttonsSideInset: CGFloat = !self.editButton.isHidden ? 88.0 : 44.0", "        self.aorusClassicMoreButton.frame = self.actionButton.frame.offsetBy(dx: self.actionButton.isHidden ? 0.0 : 44.0, dy: 0.0)\n        let buttonsSideInset: CGFloat = !self.editButton.isHidden || !self.aorusClassicMoreButton.isHidden ? 88.0 : 44.0")
+    body = body.replace("        let buttonsSideInset: CGFloat = !self.editButton.isHidden ? 88.0 : 44.0", "        self.aorusSaveButton.frame = self.actionButton.frame.offsetBy(dx: self.actionButton.isHidden ? 0.0 : 44.0, dy: 0.0)\n        self.aorusClassicMoreButton.frame = self.actionButton.frame.offsetBy(dx: (self.actionButton.isHidden ? 0.0 : 44.0) + (self.aorusSaveButton.isHidden ? 0.0 : 44.0), dy: 0.0)\n        let buttonsSideInset: CGFloat = !self.editButton.isHidden || !self.aorusClassicMoreButton.isHidden || !self.aorusSaveButton.isHidden ? 88.0 : 44.0")
     controls = """
             if let buttons = self.buttonsState {
                 self.actionButton.isHidden = !buttons.displayActionButton
+                self.aorusSaveButton.isHidden = !(buttons.displayActionButton && self.aorusCanDirectSaveViewOnce)
                 self.fullscreenButton.isHidden = !buttons.displayFullscreenButton
                 self.deleteButton.isHidden = !buttons.displayDeleteButton || buttons.displayFullscreenButton
                 self.editButton.isHidden = !buttons.displayEditButton
                 self.aorusClassicMoreButton.isHidden = !(buttons.displayPictureInPictureButton || buttons.settingsButtonState != nil || buttons.displayTextRecognitionButton || buttons.displayStickersButton)
             } else {
-                for button in [self.actionButton, self.fullscreenButton, self.deleteButton, self.editButton] { button.isHidden = true }
+                for button in [self.actionButton, self.aorusSaveButton, self.fullscreenButton, self.deleteButton, self.editButton] { button.isHidden = true }
                 self.aorusClassicMoreButton.isHidden = true
             }
             let showOrigin: Bool
@@ -412,10 +416,19 @@ def _wallpaper(tg: Path) -> None:
     path = folder / "WallpaperOptionButtonNode.swift"
     text = path.read_text()
     text = edit(text, "final class WallpaperOptionBackgroundNode: ASDisplayNode {", "final class WallpaperOptionBackgroundNode: ASDisplayNode {\n    private var aorusClassicBackground: ASDisplayNode?", "wallpaper backdrop cache")
-    text = edit(text, "    var enableSaturation: Bool {\n        didSet {\n        }\n    }", "    var enableSaturation: Bool {\n        didSet {\n            (self.aorusClassicBackground as? AorusClassicWallpaperOptionBackgroundNode)?.enableSaturation = self.enableSaturation\n        }\n    }", "wallpaper saturation")
+    enable_sat = (
+        "    public var enableSaturation: Bool {\n        didSet {\n        }\n    }"
+        if "    public var enableSaturation: Bool {\n        didSet {\n        }\n    }" in text
+        else "    var enableSaturation: Bool {\n        didSet {\n        }\n    }"
+    )
+    text = edit(text, enable_sat, enable_sat.replace("        didSet {\n        }", "        didSet {\n            (self.aorusClassicBackground as? AorusClassicWallpaperOptionBackgroundNode)?.enableSaturation = self.enableSaturation\n        }"), "wallpaper saturation")
     text = edit(text, "        self.setViewBlock({\n            return GlassBackgroundView()\n        })", "        if AorusOldInterface.isEnabled {\n            self.clipsToBounds = true\n            self.cornerRadius = 14.0\n            self.isUserInteractionEnabled = false\n        } else {\n            self.setViewBlock({ return GlassBackgroundView() })\n        }", "wallpaper backdrop view")
     text = edit(text, "        return self.glassView.contentView", "        return AorusOldInterface.isEnabled ? self.view : self.glassView.contentView", "wallpaper content view")
-    signature = "    func updateLayout(size: CGSize, transition: ContainedViewLayoutTransition = .immediate) {"
+    signature = (
+        "    public func updateLayout(size: CGSize, transition: ContainedViewLayoutTransition = .immediate) {"
+        if "    public func updateLayout(size: CGSize, transition: ContainedViewLayoutTransition = .immediate) {" in text
+        else "    func updateLayout(size: CGSize, transition: ContainedViewLayoutTransition = .immediate) {"
+    )
     body = """
         if AorusOldInterface.isEnabled {
             self.validSize = size
@@ -436,7 +449,8 @@ def _wallpaper(tg: Path) -> None:
         }
 """
     start = text.index("final class WallpaperOptionBackgroundNode:")
-    end = text.index("\nfinal class WallpaperNavigationButtonNode:", start)
+    end_marker = "\npublic final class WallpaperNavigationButtonNode:" if "\npublic final class WallpaperNavigationButtonNode:" in text else "\nfinal class WallpaperNavigationButtonNode:"
+    end = text.index(end_marker, start)
     text = text[:start] + edit(text[start:end], signature, signature + body, "wallpaper 12.0 backdrop") + text[end:]
     # 12.0 always used white labels over its blended dark/light backdrops.
     text = text.replace("let iconColor: UIColor = dark ? .white : .black", "let iconColor: UIColor = AorusOldInterface.isEnabled ? .white : (dark ? .white : .black)")

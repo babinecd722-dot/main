@@ -527,9 +527,10 @@ def _patch_legacy_styles(tg: Path) -> None:
         path = tg / rel
         text = _read(path)
         if rel.endswith("ReactionContextNode.swift") and "        case legacy\n" not in text:
-            # Telegram 13.2 dropped the legacy case but its background node still draws the
-            # blurred bar for a picker without glass: the case comes back for the old interface.
-            edits = [(old, new) for old, new in edits if old != reaction_init] + _REACTION_LEGACY_13_2
+            # Telegram 13.2 dropped the legacy case (and 13.5 dropped isGlassStyle), but the
+            # background node still draws the blurred bar when glass is nil: restore .legacy for OldInterface.
+            legacy_edits = _REACTION_LEGACY_13_2 if "        self.isGlassStyle = true\n" in text else _REACTION_LEGACY_13_5
+            edits = [(old, new) for old, new in edits if old != reaction_init] + legacy_edits
         if not _imports_display(text):
             raise RuntimeError(f"OldInterface: {path.name} does not import Display")
         for index, (old, new) in enumerate(edits):
@@ -567,6 +568,22 @@ _REACTION_LEGACY_13_2 = [
         "            backgroundGlassParams = nil // " + MARK + "\n"
         "        }\n"
         "        self.isGlassStyle = backgroundGlassParams != nil\n",
+    ),
+]
+_REACTION_LEGACY_13_5 = _REACTION_LEGACY_13_2[:2] + [
+    (
+        "        let backgroundGlassParams: ReactionContextBackgroundNode.GlassParams\n"
+        "        switch style {\n"
+        "        case let .glass(isTinted):\n"
+        "            backgroundGlassParams = ReactionContextBackgroundNode.GlassParams(isDark: presentationData.theme.overallDarkAppearance, isTinted: isTinted, hasTail: glassHasTail)\n"
+        "        }\n",
+        "        let backgroundGlassParams: ReactionContextBackgroundNode.GlassParams?\n"
+        "        switch style {\n"
+        "        case let .glass(isTinted):\n"
+        "            backgroundGlassParams = ReactionContextBackgroundNode.GlassParams(isDark: presentationData.theme.overallDarkAppearance, isTinted: isTinted, hasTail: glassHasTail)\n"
+        "        case .legacy:\n"
+        "            backgroundGlassParams = nil // " + MARK + "\n"
+        "        }\n",
     ),
 ]
 
@@ -1075,18 +1092,13 @@ _APP_BUNDLE_FLAG_M = (
     "    BOOL allowed = check();\n"
     "\n"
     "    os_unfair_lock_lock(&aorusInterfaceFlagLock);\n"
-    "    if (!aorusInterfaceRunLatched) {\n"
+    "    if (allowed && !aorusInterfaceRunLatched) {\n"
     "        aorusInterfaceRunLatched = YES;\n"
-    "        if (allowed) {\n"
-    "            NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];\n"
-    "            BOOL maxOn = [defaults boolForKey:@\"aorusgram_max_interface\"];\n"
-    "            BOOL oldOn = [defaults boolForKey:@\"aorusgram_old_interface\"] || maxOn;\n"
-    "            aorusMaxInterfaceRunLatched = maxOn;\n"
-    "            aorusOldInterfaceRunLatched = oldOn;\n"
-    "        } else {\n"
-    "            aorusMaxInterfaceRunLatched = NO;\n"
-    "            aorusOldInterfaceRunLatched = NO;\n"
-    "        }\n"
+    "        NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];\n"
+    "        BOOL maxOn = [defaults boolForKey:@\"aorusgram_max_interface\"];\n"
+    "        BOOL oldOn = [defaults boolForKey:@\"aorusgram_old_interface\"] || maxOn;\n"
+    "        aorusMaxInterfaceRunLatched = maxOn;\n"
+    "        aorusOldInterfaceRunLatched = oldOn;\n"
     "    }\n"
     "    aorusEntitlementCachedAllowed = allowed;\n"
     "    aorusEntitlementCacheUntil = now + 0.25;\n"
@@ -1454,7 +1466,9 @@ def _patch_tabs(tg: Path) -> None:
 def _patch_profile_tabs(tg: Path) -> None:
     # A profile's media tabs: 12.0 laid them as a strip 48 points high, the full width, on the
     # list's own colour with a line under it, the tabs spread across it when they fit.
-    path = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoPaneContainerNode.swift"
+    path = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoPanes/Sources/PeerInfoPaneContainerNode.swift"
+    if not path.is_file():
+        path = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoPaneContainerNode.swift"
     text = _read(path)
     text = _edit(
         text,
@@ -1490,7 +1504,9 @@ def _patch_profile_tabs(tg: Path) -> None:
         "        let tabContainerFrame = CGRect(origin: CGPoint(x: tabContainerFrameOriginX, y: AorusOldInterface.isEnabled ? 0.0 : 10.0), size: tabsContainerEffectiveSize) // " + MARK + "\n",
         "profile tabs position",
     )
-    anchor = "        self.tabsBackgroundView.update(size: tabContainerFrame.size, cornerRadius: tabContainerFrame.height * 0.5, isDark: aorusTabsDark, tintColor: .init(kind: aorusPlainPanes ? .clear : .panel), transition: ComponentTransition(transition))\n"
+    anchor_13_5 = "        self.tabsBackgroundView.update(size: tabContainerFrame.size, cornerRadius: tabContainerFrame.height * 0.5, isDark: aorusTabsDark, tintColor: aorusPlainPanes ? .init(kind: .clear) : (self.tabsBackgroundTint ?? .init(kind: .panel)), transition: ComponentTransition(transition))\n"
+    anchor_old = "        self.tabsBackgroundView.update(size: tabContainerFrame.size, cornerRadius: tabContainerFrame.height * 0.5, isDark: aorusTabsDark, tintColor: .init(kind: aorusPlainPanes ? .clear : .panel), transition: ComponentTransition(transition))\n"
+    anchor = anchor_13_5 if anchor_13_5 in text else anchor_old
     text = _edit(
         text,
         anchor,
@@ -2490,16 +2506,14 @@ def _patch_classic_chat_list_header(tg: Path) -> None:
         "                contentHeight += 9.0\n"
         "                \n"
         "                if component.search != nil {\n"
-        "                    contentHeight += navigationBarSearchContentHeight + 2.0\n"
-        "                }\n",
+        "                    contentHeight += navigationBarSearchContentHeight + 2.0\n",
         "                contentHeight += 44.0\n"
         "                if !AorusOldInterface.isEnabled {\n"
         "                    contentHeight += 9.0\n"
         "                }\n"
         "                \n"
         "                if component.search != nil {\n"
-        "                    contentHeight += navigationBarSearchContentHeight + (AorusOldInterface.isEnabled ? 0.0 : 2.0) // " + MARK + "\n"
-        "                }\n",
+        "                    contentHeight += navigationBarSearchContentHeight + (AorusOldInterface.isEnabled ? 0.0 : 2.0) // " + MARK + "\n",
         "chat list header height",
     )
     text = _edit(
@@ -2878,7 +2892,17 @@ def _patch_classic_message_panel(tg: Path) -> None:
             "            if !sendButtonShown && !isAgentLayout && !AorusOldInterface.isEnabled {\n",
         ),
     }
+    variants_13_5 = {
+        "field text inset": (
+            "let actionControlsWidth = chatTextInputActionControlsWidth(isAgentLayout: isAgentLayout, agentTextRightReserve: self.agentTextRightReserve, sendButtonShown: sendButtonShown, sendButtonWidth: sendActionButtonsSize.width)",
+            "let actionControlsWidth = chatTextInputActionControlsWidth(isAgentLayout: isAgentLayout, agentTextRightReserve: self.agentTextRightReserve, sendButtonShown: sendButtonShown && !AorusOldInterface.isEnabled, sendButtonWidth: sendActionButtonsSize.width)",
+        ),
+    }
     for old, new, label in edits:
+        if old not in text and new not in text and label in variants_13_5:
+            cand_old, cand_new = variants_13_5[label]
+            if cand_old in text or cand_new in text:
+                old, new = cand_old, cand_new
         if old not in text and new not in text and label in variants_13_2:
             variant = variants_13_2[label]
             if variant is None:
@@ -2924,16 +2948,14 @@ def _patch_classic_message_panel(tg: Path) -> None:
             "panel minimal height",
         )
     else:
-        # 13.2 makes it a var already, for the agent composer's extra height.
+        # 13.2/13.5 make it a var already, for the agent composer's extra height.
         text = _edit(
             text,
-            "        var minimalHeight: CGFloat = 14.0 + textFieldMinHeight\n"
-            "        if self.resolveIsAgentLayout(interfaceState) {\n",
+            "        var minimalHeight: CGFloat = 14.0 + textFieldMinHeight\n",
             "        var minimalHeight: CGFloat = 14.0 + textFieldMinHeight\n"
             "        if AorusOldInterface.isEnabled, case .regular = metrics.widthClass, case .regular = metrics.heightClass {\n"
             "            minimalHeight += 2.0 // " + MARK + "\n"
-            "        }\n"
-            "        if self.resolveIsAgentLayout(interfaceState) {\n",
+            "        }\n",
             "panel minimal height",
         )
     path.write_text(text, encoding="utf-8")
@@ -3386,15 +3408,25 @@ def _patch_classic_gallery(tg: Path) -> None:
 
     path = tg / "submodules/GalleryUI/Sources/GalleryControllerNode.swift"
     text = _read(path)
+    title_height_anchor = (
+        "        let titleHeight: CGFloat = navigationBarHeight - titleStatusBarHeight - 3.0\n"
+        if "        let titleHeight: CGFloat = navigationBarHeight - titleStatusBarHeight - 3.0\n" in text
+        else "                let titleHeight: CGFloat = navigationBarHeight - titleStatusBarHeight - 3.0\n"
+    )
+    title_pos_anchor = (
+        "y: titleStatusBarHeight + 4.0), size: bandSize)\n"
+        if "y: titleStatusBarHeight + 4.0), size: bandSize)\n" in text
+        else "y: titleStatusBarHeight + 4.0), size: titleSize)\n"
+    )
     edits = (
         ("            if self.headerEdgeEffectView.superview == nil {\n",
          "            if self.headerEdgeEffectView.superview == nil && !AorusOldInterface.isEnabled { // " + MARK + ": 12.0's bar brings its own background\n",
          "gallery header fade"),
-        ("                let titleHeight: CGFloat = navigationBarHeight - titleStatusBarHeight - 3.0\n",
-         "                let titleHeight: CGFloat = navigationBarHeight - titleStatusBarHeight - (AorusOldInterface.isEnabled ? 0.0 : 3.0) // " + MARK + "\n",
+        (title_height_anchor,
+         title_height_anchor.replace("- 3.0\n", "- (AorusOldInterface.isEnabled ? 0.0 : 3.0) // " + MARK + "\n"),
          "gallery title height"),
-        ("y: titleStatusBarHeight + 4.0), size: titleSize)\n",
-         "y: titleStatusBarHeight + (AorusOldInterface.isEnabled ? 0.0 : 4.0)), size: titleSize)\n",
+        (title_pos_anchor,
+         title_pos_anchor.replace("+ 4.0)", "+ (AorusOldInterface.isEnabled ? 0.0 : 4.0))"),
          "gallery title position"),
     )
     for old, new, label in edits:
@@ -3424,8 +3456,12 @@ def _patch_classic_gallery(tg: Path) -> None:
         ("tintColor: .init(kind: .panel), isInteractive: self.content?.action != nil, transition: ComponentTransition(transition))\n",
          "tintColor: .init(kind: .panel), isInteractive: self.content?.action != nil, isVisible: !AorusOldInterface.isEnabled, transition: ComponentTransition(transition)) // " + MARK + "\n",
          "gallery title capsule"),
-        ("            self.titleBackgroundContainer.isHidden = !(self.titleString != nil && self.titleString != \"\")\n",
-         "            self.titleBackgroundContainer.isHidden = !(self.titleString != nil && self.titleString != \"\") || AorusOldInterface.isEnabled // " + MARK + "\n",
+        ("            self.titleBackgroundContainer.isHidden = !isTagShown\n"
+         if "            self.titleBackgroundContainer.isHidden = !isTagShown\n" in text
+         else "            self.titleBackgroundContainer.isHidden = !(self.titleString != nil && self.titleString != \"\")\n",
+         "            self.titleBackgroundContainer.isHidden = !isTagShown || AorusOldInterface.isEnabled // " + MARK + "\n"
+         if "            self.titleBackgroundContainer.isHidden = !isTagShown\n" in text
+         else "            self.titleBackgroundContainer.isHidden = !(self.titleString != nil && self.titleString != \"\") || AorusOldInterface.isEnabled // " + MARK + "\n",
          "gallery counter pill"),
     )
     for old, new, label in edits:
@@ -4138,7 +4174,7 @@ def verify_old_interface(tg: Path) -> list[str]:
         ],
         "submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelNode.swift": [
             "color: interfaceState.theme.chat.inputPanel.inputBackgroundColor)) : defaultGlassTintColor",
-            "isVisible: !AorusOldInterface.isEnabled, transition: ComponentTransition(transition))",
+            "isVisible: !AorusOldInterface.isEnabled, transition:",
             "self.textInputBackgroundNode.layer.borderColor = interfaceState.theme.chat.inputPanel.inputStrokeColor.cgColor",
             "insets = UIEdgeInsets(top: 6.0, left: 8.0, bottom: 6.0, right: 42.0)",
             "return contentHeight + aorusToolbarOffset + (AorusOldInterface.isEnabled ? textFieldInsets.top + textFieldInsets.bottom : 0.0)",

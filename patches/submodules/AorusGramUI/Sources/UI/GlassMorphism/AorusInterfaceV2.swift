@@ -34,7 +34,15 @@ public enum AorusInterfaceV2 {
     }
 
     public static func setEnabled(_ value: Bool) {
-        UserDefaults.standard.set(AorusLicenseAccess.isAllowed ? value : false, forKey: AorusInterfaceV2.key)
+        let defaults = UserDefaults.standard
+        let effective = AorusLicenseAccess.isAllowed ? value : false
+        defaults.set(effective, forKey: AorusInterfaceV2.key)
+        if effective {
+            defaults.set(false, forKey: AorusOldInterface.key)
+            defaults.set(false, forKey: AorusMaxInterface.key)
+        }
+        defaults.synchronize()
+        CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
         NotificationCenter.default.post(name: AorusInterfaceV2.changedNotification, object: nil)
     }
 }
@@ -43,6 +51,14 @@ public enum AorusInterfaceV2 {
 /// read when the app starts, so what is written here is what the next start draws.
 public enum AorusOldInterfaceSwitch {
     public static func setRequested(_ value: Bool) {
-        UserDefaults.standard.set(AorusLicenseAccess.isAllowed ? value : false, forKey: AorusOldInterface.key)
+        let defaults = UserDefaults.standard
+        let effective = AorusLicenseAccess.isAllowed ? value : false
+        defaults.set(effective, forKey: AorusOldInterface.key)
+        if effective {
+            defaults.set(false, forKey: AorusInterfaceV2.key)
+            defaults.set(false, forKey: AorusMaxInterface.key)
+        }
+        defaults.synchronize()
+        CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
     }
 }

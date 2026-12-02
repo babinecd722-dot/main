@@ -19,18 +19,29 @@ def patch_plugin_screens(tg: Path) -> None:
     # corner is empty; the QR code stays available from the Settings tab itself.
     info = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift"
     text = info.read_text()
+    settings_left_13_5 = "        let navigationSets = peerInfoNavigationButtonSets(navigationFlags)\n"
     settings_left = "            let navigationSets = peerInfoNavigationButtonSets(navigationFlags)\n"
-    settings_left_new = (
-        "            var navigationSets = peerInfoNavigationButtonSets(navigationFlags)\n"
-        "            // AorusGram: settings opened above another screen keep Back or Close.\n"
-        "            if self.isSettings, self.controller?.previousItem != nil {\n"
-        "                navigationSets.normal.left.removeAll(where: { $0 == .qrCode })\n"
-        "            }\n"
-    )
-    if settings_left_new not in text:
-        if text.count(settings_left) != 1:
+    if "// AorusGram: settings opened above another screen keep Back or Close." not in text:
+        if text.count(settings_left_13_5) == 1:
+            settings_left_new = (
+                "        var navigationSets = peerInfoNavigationButtonSets(navigationFlags)\n"
+                "        // AorusGram: settings opened above another screen keep Back or Close.\n"
+                "        if self.isSettings, self.controller?.previousItem != nil {\n"
+                "            navigationSets.normal.left.removeAll(where: { $0 == .qrCode })\n"
+                "        }\n"
+            )
+            info.write_text(text.replace(settings_left_13_5, settings_left_new, 1))
+        elif text.count(settings_left) == 1:
+            settings_left_new = (
+                "            var navigationSets = peerInfoNavigationButtonSets(navigationFlags)\n"
+                "            // AorusGram: settings opened above another screen keep Back or Close.\n"
+                "            if self.isSettings, self.controller?.previousItem != nil {\n"
+                "                navigationSets.normal.left.removeAll(where: { $0 == .qrCode })\n"
+                "            }\n"
+            )
+            info.write_text(text.replace(settings_left, settings_left_new, 1))
+        else:
             raise RuntimeError("PluginScreens: settings navigation anchor must occur exactly once")
-        info.write_text(text.replace(settings_left, settings_left_new, 1))
     print("PluginScreens: native routes installed before plugin startup")
 
 

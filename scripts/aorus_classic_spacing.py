@@ -47,10 +47,15 @@ def _patch(tg: Path, rel: str, edits) -> None:
         if label == "collections colour" and "let aorusCollectionTheme: PresentationTheme" in text:
             old = old.replace("params.presentationData.theme", "aorusCollectionTheme")
             new = new.replace("params.presentationData.theme", "aorusCollectionTheme")
-        # The album tabs take the posts' page palette (aorus_posts_page_ink.py) once installed.
-        if label == "albums colour" and "let aorusTabTheme = " in text:
-            old = old.replace("self.presentationData.theme", "aorusTabTheme")
-            new = new.replace("self.presentationData.theme", "aorusTabTheme")
+        # The album tabs take the posts' page palette (aorus_posts_page_ink.py) once installed,
+        # or Telegram 13.5's bandTheme.
+        if label == "albums colour":
+            if "let aorusTabTheme = " in text:
+                old = old.replace("self.presentationData.theme", "aorusTabTheme")
+                new = new.replace("self.presentationData.theme", "aorusTabTheme")
+            elif "foreground: bandTheme.list.itemPrimaryTextColor," in text:
+                old = old.replace("self.presentationData.theme", "bandTheme")
+                new = new.replace("self.presentationData.theme", "bandTheme")
         text = _edit(text, old, new, f"{path.name}: {label}", *count)
     path.write_text(text, encoding="utf-8")
 
@@ -58,8 +63,15 @@ def _patch(tg: Path, rel: str, edits) -> None:
 _PEER_INFO = "submodules/TelegramUI/Components/PeerInfo/"
 
 
+def _peer_info_pane_rel(tg: Path, tail: str) -> str:
+    candidate = _PEER_INFO + "PeerInfoPanes/Sources/" + tail
+    if (tg / candidate).is_file():
+        return candidate
+    return _PEER_INFO + "PeerInfoScreen/Sources/" + tail
+
+
 def _pane_container(tg: Path) -> None:
-    _patch(tg, _PEER_INFO + "PeerInfoScreen/Sources/PeerInfoPaneContainerNode.swift", (
+    _patch(tg, _peer_info_pane_rel(tg, "PeerInfoPaneContainerNode.swift"), (
         (
             "        } else {\n"
             "            self.backgroundColor = backgroundColor\n"
@@ -105,6 +117,36 @@ def _gifts(tg: Path) -> None:
 
 
 def _stories(tg: Path) -> None:
+    story_path = tg / (_PEER_INFO + "PeerInfoVisualMediaPaneNode/Sources/PeerInfoStoryPaneNode.swift")
+    story_text = story_path.read_text(encoding="utf-8")
+    folder_tab_13_5 = (
+        "            containerSize: CGSize(width: size.width - 6.0 * 2.0, height: 44.0)\n"
+        "        )\n"
+        "        // At its position with the grid at offset 0, in its content motion mirror.\n"
+        "        let folderTabFrame = CGRect(origin: CGPoint(x: floor((size.width - folderTabSize.width) * 0.5), y: topInset - 21.0), size: folderTabSize)\n"
+    )
+    if folder_tab_13_5 in story_text:
+        folder_tab_old = folder_tab_13_5
+        folder_tab_new = (
+            "            containerSize: CGSize(width: size.width - (AorusOldInterface.isEnabled ? 0.0 : 6.0) * 2.0, height: 44.0)\n"
+            "        )\n"
+            "        // " + MARK + ": 12.0's albums sat 11 points up from the top of the grid; 21 reached\n"
+            "        // into the strip of tabs, which here is the 48 points it was in 12.0.\n"
+            "        let folderTabFrame = CGRect(origin: CGPoint(x: floor((size.width - folderTabSize.width) * 0.5), y: topInset - (AorusOldInterface.isEnabled ? 11.0 : 21.0)), size: folderTabSize)\n"
+        )
+    else:
+        folder_tab_old = (
+            "            containerSize: CGSize(width: size.width - 6.0 * 2.0, height: 44.0)\n"
+            "        )\n"
+            "        var folderTabFrame = CGRect(origin: CGPoint(x: floor((size.width - folderTabSize.width) * 0.5), y: topInset - 21.0), size: folderTabSize)\n"
+        )
+        folder_tab_new = (
+            "            containerSize: CGSize(width: size.width - (AorusOldInterface.isEnabled ? 0.0 : 6.0) * 2.0, height: 44.0)\n"
+            "        )\n"
+            "        // " + MARK + ": 12.0's albums sat 11 points up from the top of the grid; 21 reached\n"
+            "        // into the strip of tabs, which here is the 48 points it was in 12.0.\n"
+            "        var folderTabFrame = CGRect(origin: CGPoint(x: floor((size.width - folderTabSize.width) * 0.5), y: topInset - (AorusOldInterface.isEnabled ? 11.0 : 21.0)), size: folderTabSize)\n"
+        )
     _patch(tg, _PEER_INFO + "PeerInfoVisualMediaPaneNode/Sources/PeerInfoStoryPaneNode.swift", (
         (
             "                    foreground: self.presentationData.theme.list.itemPrimaryTextColor,\n"
@@ -127,14 +169,8 @@ def _stories(tg: Path) -> None:
             "albums height",
         ),
         (
-            "            containerSize: CGSize(width: size.width - 6.0 * 2.0, height: 44.0)\n"
-            "        )\n"
-            "        var folderTabFrame = CGRect(origin: CGPoint(x: floor((size.width - folderTabSize.width) * 0.5), y: topInset - 21.0), size: folderTabSize)\n",
-            "            containerSize: CGSize(width: size.width - (AorusOldInterface.isEnabled ? 0.0 : 6.0) * 2.0, height: 44.0)\n"
-            "        )\n"
-            "        // " + MARK + ": 12.0's albums sat 11 points up from the top of the grid; 21 reached\n"
-            "        // into the strip of tabs, which here is the 48 points it was in 12.0.\n"
-            "        var folderTabFrame = CGRect(origin: CGPoint(x: floor((size.width - folderTabSize.width) * 0.5), y: topInset - (AorusOldInterface.isEnabled ? 11.0 : 21.0)), size: folderTabSize)\n",
+            folder_tab_old,
+            folder_tab_new,
             "albums position",
         ),
     ))
@@ -147,38 +183,94 @@ _FULL_WIDTH_INSETS = (
 
 
 def _card_lists(tg: Path) -> None:
+    mask_13_5 = (
+        "        if self.animatesThemeChanges {\n"
+        "            peerInfoApplyPageTint(view: self.listMaskView, color: maskColor, transition: transition)\n"
+        "        } else {\n"
+        "            self.listMaskView.tintColor = maskColor\n"
+        "        }\n"
+    )
+    mask_old = "        self.listMaskView.tintColor = self.aorusPageFillView != nil ? UIColor.white : self.aorusResolvedPageColor\n"
     for name in ("PeerInfoMembersPane.swift", "PeerInfoGroupsInCommonPaneNode.swift"):
-        _patch(tg, _PEER_INFO + "PeerInfoScreen/Sources/Panes/" + name, (
-            (_FULL_WIDTH_INSETS[0], _FULL_WIDTH_INSETS[1], "full-width rows"),
-            (
-                "        self.listMaskView.tintColor = self.aorusPageFillView != nil ? UIColor.white : self.aorusResolvedPageColor\n",
-                "        self.listMaskView.tintColor = self.aorusPageFillView != nil ? UIColor.white : self.aorusResolvedPageColor\n"
-                "        // " + MARK + ": 12.0 had no card round the rows.\n"
+        rel = _peer_info_pane_rel(tg, "Panes/" + name)
+        pane_text = (tg / rel).read_text(encoding="utf-8")
+        if _FULL_WIDTH_INSETS[0] in pane_text or _FULL_WIDTH_INSETS[1] in pane_text:
+            inset_edit = (_FULL_WIDTH_INSETS[0], _FULL_WIDTH_INSETS[1], "full-width rows")
+        else:
+            inset_edit = (
+                "        let sideInset = params.sideInset + 16.0\n",
+                "        let sideInset = params.sideInset + (AorusOldInterface.isEnabled ? 0.0 : 16.0) // " + MARK + "\n",
+                "full-width rows",
+            )
+        if mask_13_5 in pane_text:
+            no_card_edit = (
+                mask_13_5,
+                mask_13_5
+                + "        // " + MARK + ": 12.0 had no card round the rows.\n"
+                "        self.listBackgroundView.isHidden = AorusOldInterface.isEnabled\n"
+                "        self.islandView.isHidden = AorusOldInterface.isEnabled\n"
+                "        self.listMaskView.isHidden = AorusOldInterface.isEnabled\n",
+                "no card",
+            )
+        else:
+            no_card_edit = (
+                mask_old,
+                mask_old
+                + "        // " + MARK + ": 12.0 had no card round the rows.\n"
                 "        self.listBackgroundView.isHidden = AorusOldInterface.isEnabled\n"
                 "        self.listMaskView.isHidden = AorusOldInterface.isEnabled\n",
                 "no card",
-            ),
+            )
+        _patch(tg, rel, (inset_edit, no_card_edit))
+
+    vm_rel = _PEER_INFO + "PeerInfoVisualMediaPaneNode/Sources/PeerInfoVisualMediaPaneNode.swift"
+    vm_text = (tg / vm_rel).read_text(encoding="utf-8")
+    vm_edits = []
+    if "\n        let listSideInset = isList ? (sideInset + 16.0) : sideInset\n" in vm_text and "\n                let listSideInset = isList ? (sideInset + 16.0) : sideInset\n" in vm_text:
+        vm_edits.append((
+            "\n        let listSideInset = isList ? (sideInset + 16.0) : sideInset\n",
+            "\n        let listSideInset = isList && !AorusOldInterface.isEnabled ? (sideInset + 16.0) : sideInset // " + MARK + "\n",
+            "full-width rows (apply)",
         ))
-    _patch(tg, _PEER_INFO + "PeerInfoVisualMediaPaneNode/Sources/PeerInfoVisualMediaPaneNode.swift", (
-        (
+        vm_edits.append((
+            "\n                let listSideInset = isList ? (sideInset + 16.0) : sideInset\n",
+            "\n                let listSideInset = isList && !AorusOldInterface.isEnabled ? (sideInset + 16.0) : sideInset // " + MARK + "\n",
+            "full-width rows (update)",
+        ))
+    else:
+        vm_edits.append((
             "                let listSideInset = isList ? (sideInset + 16.0) : sideInset\n",
             "                let listSideInset = isList && !AorusOldInterface.isEnabled ? (sideInset + 16.0) : sideInset // " + MARK + "\n",
             "full-width rows",
             2,
-        ),
-        (
-            "            let listSideInset = isList ? sideInset + 16.0 : sideInset\n",
-            "            let listSideInset = isList && !AorusOldInterface.isEnabled ? sideInset + 16.0 : sideInset // " + MARK + "\n",
-            "full-width list",
-        ),
-        (
+        ))
+    vm_edits.append((
+        "            let listSideInset = isList ? sideInset + 16.0 : sideInset\n",
+        "            let listSideInset = isList && !AorusOldInterface.isEnabled ? sideInset + 16.0 : sideInset // " + MARK + "\n",
+        "full-width list",
+    ))
+    vm_no_card_13_5 = (
+        "            self.listBackgroundView.isHidden = !isList\n"
+        "            self.islandView.isHidden = !isList\n"
+        "            self.listMaskView.isHidden = !isList\n"
+    )
+    if vm_no_card_13_5 in vm_text:
+        vm_edits.append((
+            vm_no_card_13_5,
+            "            self.listBackgroundView.isHidden = !isList || AorusOldInterface.isEnabled // " + MARK + ": no card\n"
+            "            self.islandView.isHidden = !isList || AorusOldInterface.isEnabled\n"
+            "            self.listMaskView.isHidden = !isList || AorusOldInterface.isEnabled\n",
+            "no card",
+        ))
+    else:
+        vm_edits.append((
             "            self.listBackgroundView.isHidden = !isList\n"
             "            self.listMaskView.isHidden = !isList\n",
             "            self.listBackgroundView.isHidden = !isList || AorusOldInterface.isEnabled // " + MARK + ": no card\n"
             "            self.listMaskView.isHidden = !isList || AorusOldInterface.isEnabled\n",
             "no card",
-        ),
-    ))
+        ))
+    _patch(tg, vm_rel, tuple(vm_edits))
 
 
 def _chat(tg: Path) -> None:
@@ -342,7 +434,10 @@ _MARKERS = {
     _PEER_INFO + "PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift": ["var topInset: CGFloat = params.topInset + (AorusOldInterface.isEnabled ? 12.0 : 0.0)"],
     _PEER_INFO + "PeerInfoVisualMediaPaneNode/Sources/PeerInfoStoryPaneNode.swift": ["y: topInset - (AorusOldInterface.isEnabled ? 11.0 : 21.0)"],
     _PEER_INFO + "PeerInfoScreen/Sources/Panes/PeerInfoMembersPane.swift": [_FULL_WIDTH_INSETS[1], "self.listBackgroundView.isHidden = AorusOldInterface.isEnabled"],
-    _PEER_INFO + "PeerInfoScreen/Sources/Panes/PeerInfoGroupsInCommonPaneNode.swift": [_FULL_WIDTH_INSETS[1], "self.listBackgroundView.isHidden = AorusOldInterface.isEnabled"],
+    _PEER_INFO + "PeerInfoScreen/Sources/Panes/PeerInfoGroupsInCommonPaneNode.swift": [
+        (_FULL_WIDTH_INSETS[1], "let sideInset = params.sideInset + (AorusOldInterface.isEnabled ? 0.0 : 16.0)"),
+        "self.listBackgroundView.isHidden = AorusOldInterface.isEnabled",
+    ],
     _PEER_INFO + "PeerInfoVisualMediaPaneNode/Sources/PeerInfoVisualMediaPaneNode.swift": ["self.listBackgroundView.isHidden = !isList || AorusOldInterface.isEnabled"],
     "submodules/TelegramUI/Sources/ChatControllerNode.swift": ["contentBottomInset = inputPanelsHeight + 4.0 + (self.containerNode != nil ? 8.0 : 0.0)"],
     "submodules/TelegramUI/Components/ChatTitleView/Sources/ChatTitleView.swift": ["let titleSideInset: CGFloat = AorusOldInterface.isEnabled ? 6.0 : 12.0 + 8.0"],
@@ -357,8 +452,15 @@ def verify_classic_spacing(tg: Path) -> list[str]:
     errors = []
     for rel, markers in _MARKERS.items():
         path = tg / rel
+        if not path.is_file() and "PeerInfoScreen/Sources/" in rel:
+            alt = tg / rel.replace("PeerInfoScreen/Sources/", "PeerInfoPanes/Sources/")
+            if alt.is_file():
+                path = alt
         text = path.read_text(encoding="utf-8") if path.is_file() else ""
         for marker in markers:
-            if marker not in text:
+            if isinstance(marker, tuple):
+                if not any(m in text for m in marker):
+                    errors.append(f"ClassicSpacing: missing {marker[0]!r} in {path.name}")
+            elif marker not in text:
                 errors.append(f"ClassicSpacing: missing {marker!r} in {path.name}")
     return errors

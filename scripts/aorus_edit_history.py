@@ -247,10 +247,20 @@ def patch_one_time_round_video(tg: Path, licensed_once: str, license_lock_key: s
         )
         anchor = "func chatAvailableMessageActionsImpl(engine: TelegramEngine,"
         t = _edit(t, anchor, helper + anchor, "one-time helper")
+        save_old = (
+            "        if (resourceAvailable || aorusPaidSaveUnlocked), !message.containsSecretMedia && !isCopyProtected {\n"
+            if "aorusPaidSaveUnlocked" in t
+            else "        if resourceAvailable, !message.containsSecretMedia && !isCopyProtected {\n"
+        )
+        save_new = save_old.replace(
+            "!message.containsSecretMedia",
+            "(!message.containsSecretMedia || aorusOneTimeUnlocked(message))",
+            1,
+        )
         for old, new, label in (
             (
-                "        if resourceAvailable, !message.containsSecretMedia && !isCopyProtected {\n",
-                "        if resourceAvailable, (!message.containsSecretMedia || aorusOneTimeUnlocked(message)) && !isCopyProtected {\n",
+                save_old,
+                save_new,
                 "one-time save",
             ),
             (

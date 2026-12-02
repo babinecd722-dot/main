@@ -1751,15 +1751,15 @@
    "replacement": "        let separatorRightInset: CGFloat = if AorusOldInterface.isEnabled { 0.0 } else { 16.0 }"
   },
   {
-   "path": "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoPaneContainerNode.swift",
+   "path": "submodules/TelegramUI/Components/PeerInfo/PeerInfoPanes/Sources/PeerInfoPaneContainerNode.swift",
    "reference": "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoPaneContainerNode.swift",
    "reference_sha256": "42e0ad5bd61644723d1b3b8d2aa5c7a312fec5402e6343b591a0b4fefad6bc28",
    "occurrence": 0,
    "occurrences": 1,
    "old": "                    text: .plain(NSAttributedString(string: component.title, font: Font.medium(14.0), textColor: effectiveColor))",
-   "new": "                    text: .plain(NSAttributedString(string: component.title, font: Font.medium(15.0), textColor: effectiveColor))",
+   "new": "                    text: .plain(NSAttributedString(string: component.title, font: Font.medium(15.0), textColor: component.tintsTitle ? .white : effectiveColor)),",
    "form": "ternary-argument",
-   "replacement": "                    text: .plain(NSAttributedString(string: component.title, font: Font.medium((AorusOldInterface.isEnabled ? 14.0 : 15.0)), textColor: effectiveColor))"
+   "replacement": "                    text: .plain(NSAttributedString(string: component.title, font: Font.medium((AorusOldInterface.isEnabled ? 14.0 : 15.0)), textColor: component.tintsTitle ? .white : effectiveColor)),"
   },
   {
    "path": "submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift",

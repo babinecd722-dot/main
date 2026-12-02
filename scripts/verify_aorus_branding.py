@@ -1088,8 +1088,14 @@ def main() -> None:
     # Checked line by line rather than by counting substrings: one of these assignments is a
     # ternary picking between the mask's `.white` and the page, and a count of exact matches
     # scored it as a stored-colour paint and failed a build on correct code.
+    def _peer_info_pane(pane_name: str) -> Path:
+        p = tg / "submodules" / "TelegramUI" / "Components" / "PeerInfo" / "PeerInfoPanes" / "Sources" / pane_name
+        if p.is_file():
+            return p
+        return tg / "submodules" / "TelegramUI" / "Components" / "PeerInfo" / "PeerInfoScreen" / "Sources" / pane_name
+
     for pane_name in ("Panes/PeerInfoMembersPane.swift", "Panes/PeerInfoGroupsInCommonPaneNode.swift"):
-        pane = tg / "submodules" / "TelegramUI" / "Components" / "PeerInfo" / "PeerInfoScreen" / "Sources" / pane_name
+        pane = _peer_info_pane(pane_name)
         if not pane.is_file():
             continue
         pane_text = pane.read_text(encoding="utf-8")
@@ -1121,7 +1127,7 @@ def main() -> None:
             value = line.split("=", 1)[1]
             # Legitimate: the page resolved at draw time, or the plain white the view takes
             # when it stops being a frame and becomes a mask for the stretched photo.
-            if "aorusResolvedPageColor" in value:
+            if "aorusResolvedPageColor" in value or value.strip() == "maskColor":
                 continue
             if value.strip() in (".white", "UIColor.white"):
                 continue
@@ -1141,7 +1147,7 @@ def main() -> None:
         "Panes/PeerInfoGroupsInCommonPaneNode.swift",
         "Panes/PeerInfoRecommendedPeersPane.swift",
     ):
-        pane = tg / "submodules" / "TelegramUI" / "Components" / "PeerInfo" / "PeerInfoScreen" / "Sources" / pane_name
+        pane = _peer_info_pane(pane_name)
         if not pane.is_file():
             continue
         pane_text = pane.read_text(encoding="utf-8")
@@ -1155,8 +1161,9 @@ def main() -> None:
                     f"InterfaceV2: {pane_name}:{number} still builds a row at style: .plain, "
                     "which paints the theme's own background over the page"
                 )
-            # In code, not in the comment that explains why the parameter is useless.
-            if "displayBackground:" in line:
+            # In code, not in the comment that explains why the parameter is useless;
+            # Telegram 13.5 upstream passes displayBackground: false alongside our .blocks switch.
+            if "displayBackground:" in line and "style: AorusGlassPane.isEnabled ? .blocks : .plain" not in line:
                 err.append(
                     f"InterfaceV2: {pane_name}:{number} asks for displayBackground, which the "
                     "item node overwrites from displayDecorations and therefore ignores"
@@ -1175,7 +1182,7 @@ def main() -> None:
         "Panes/PeerInfoGroupsInCommonPaneNode.swift",
         "Panes/PeerInfoRecommendedPeersPane.swift",
     ):
-        pane = tg / "submodules" / "TelegramUI" / "Components" / "PeerInfo" / "PeerInfoScreen" / "Sources" / pane_name
+        pane = _peer_info_pane(pane_name)
         if not pane.is_file():
             continue
         pane_text = pane.read_text(encoding="utf-8")
@@ -1881,11 +1888,12 @@ def main() -> None:
         / "ReflectorPort.cpp"
     )
     reflector_text = reflector_port.read_text(encoding="utf-8") if reflector_port.is_file() else ""
+    is_m159_reflector = "proxy_.has_value()" in reflector_text
     for marker in (
         "AorusGram SOCKS5 UDP diagnostics schema: 3",
         "class AorusSocks5UdpProxySocket final",
         "SOCKS5 UDP ASSOCIATE",
-        "proxy().type == rtc::ProxyType::PROXY_SOCKS5",
+        "proxy_.has_value()" if is_m159_reflector else "proxy().type == rtc::ProxyType::PROXY_SOCKS5",
         "first UDP payload sent",
         "first UDP payload received",
         "rejected relay datagram source=",
@@ -1903,11 +1911,20 @@ def main() -> None:
     # The relay is the in-process VLESS core, so it answers on loopback. A media
     # socket bound to the interface address cannot reach it, and the failure is
     # silent — the call negotiates and carries nothing. Pin the bind decision.
-    for marker in (
-        "const bool aorusProxyIsLocal = aorusUsesSocks5 && proxy().address.IsLoopbackIP();",
-        "? rtc::SocketAddress(proxy().address.ipaddr(), 0)",
-        "socket_factory()->CreateUdpSocket(aorusUdpBindAddress, min_port(), max_port());",
-    ):
+    loopback_markers = (
+        (
+            "const bool aorusProxyIsLocal = aorusProxyAddress.IsLoopbackIP();",
+            "? webrtc::SocketAddress(aorusProxyAddress.ipaddr(), 0)",
+            "socket_factory()->CreateUdpSocket(env(), aorusUdpBindAddress, min_port(), max_port());",
+        )
+        if is_m159_reflector
+        else (
+            "const bool aorusProxyIsLocal = aorusUsesSocks5 && proxy().address.IsLoopbackIP();",
+            "? rtc::SocketAddress(proxy().address.ipaddr(), 0)",
+            "socket_factory()->CreateUdpSocket(aorusUdpBindAddress, min_port(), max_port());",
+        )
+    )
+    for marker in loopback_markers:
         if marker not in reflector_text:
             err.append(f"CallProxyUDP: loopback media bind is missing {marker}")
     if "CreateUdpSocket(rtc::SocketAddress(Network()->GetBestIP(), 0), min_port(), max_port())" in reflector_text:
@@ -3703,7 +3720,7 @@ def main() -> None:
         ),
         (
             "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoPaneContainerNode.swift",
-            ("aorusPlainPanes", "kind: aorusPlainPanes ? .clear : .panel"),
+            ("aorusPlainPanes", "aorusPlainPanes ? .init(kind: .clear)"),
         ),
         # The newer half of Settings lays its sections out with components rather than with
         # ItemListItems, so it never passes through ItemListControllerNode. Without this the gifts,
@@ -4118,6 +4135,12 @@ def main() -> None:
 
     for relative_path, markers in interface_v2_expectations:
         target = tg / relative_path
+        if not target.is_file() and "PeerInfoScreen/Sources/" in relative_path:
+            for alt_mod in ("PeerInfoPanes/Sources/", "PeerInfoData/Sources/"):
+                cand = tg / relative_path.replace("PeerInfoScreen/Sources/", alt_mod)
+                if cand.is_file():
+                    target = cand
+                    break
         if not target.is_file():
             err.append(f"InterfaceV2: {relative_path} is missing")
             continue
@@ -4228,13 +4251,13 @@ def main() -> None:
             ),
         ),
         (
-            "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoPaneContainerNode.swift",
+            "submodules/TelegramUI/Components/PeerInfo/PeerInfoPanes/Sources/PeerInfoPaneContainerNode.swift",
             (
                 "aorusPageInk: aorusPlainPanes ? AorusGlassPane.profilePageInk : nil",
                 "aorusPageIsDark: aorusPlainPanes ? AorusGlassPane.profilePageIsDark : nil",
                 "self.tabsBackgroundContainer.update(size: tabContainerFrame.size, isDark: aorusTabsDark,",
-                "isDark: aorusTabsDark, tintColor: .init(kind: aorusPlainPanes ? .clear : .panel)",
-                "theme: presentationData.theme, aorusInk: aorusPlainPanes ? AorusGlassPane.profilePageInk : nil)",
+                "aorusPlainPanes ? .init(kind: .clear)",
+                "aorusInk: aorusPlainPanes ? AorusGlassPane.profilePageInk : nil)",
             ),
         ),
         ("submodules/Display/Source/AorusLegibleInk.swift", ("func aorusLegible(over fill: UIColor?) -> UIColor",)),
@@ -4341,7 +4364,14 @@ def main() -> None:
         ("submodules/TelegramUI/Sources/AccountContext.swift", ("AorusLiveTheme.attach(sharedContext)",)),
         ("submodules/AorusGramUI/Sources/UI/AorusLiveTheme.swift", ("static func follow(_ current: @escaping () -> PresentationTheme?, _ update: @escaping (PresentationData) -> Void) -> AorusLiveThemeSubscription",)),
         ("submodules/UndoUI/Sources/UndoOverlayControllerNode.swift", ("isDark: true,\n                tintColor: GlassBackgroundView.TintColor(kind: .clear),",)),
-        ("submodules/ShareController/Sources/ShareControllerNode.swift", ("let tintColor = GlassBackgroundView.TintColor(kind: .clear)",)),
+        (
+            "submodules/TelegramUI/Components/ShareScreen/Sources/ShareScreen.swift"
+            if (tg / "submodules/TelegramUI/Components/ShareScreen/Sources/ShareScreen.swift").is_file()
+            else "submodules/ShareController/Sources/ShareControllerNode.swift",
+            ("ResizableSheetComponent",)
+            if (tg / "submodules/TelegramUI/Components/ShareScreen/Sources/ShareScreen.swift").is_file()
+            else ("let tintColor = GlassBackgroundView.TintColor(kind: .clear)",),
+        ),
         # The QR scanner follows the app theme around the camera picture.
         ("submodules/QrCodeUI/Sources/QrCodeScanScreen.swift", ("aorusQrScanIsDark = self.presentationData.theme.overallDarkAppearance", "self.backgroundColor = aorusPage", "isDark: aorusQrScanIsDark,")),
         ("submodules/QrCodeUI/Sources/GlassButtonNode.swift", ("isDark: aorusQrScanIsDark, tintColor: .init(kind: .panel)",)),
@@ -4370,6 +4400,10 @@ def main() -> None:
         err.append("InterfaceV2: the ghost badge is still drawn white, which the light theme shows as white on white")
     for relative_path, markers in photo_and_contrast_expectations:
         target = tg / relative_path
+        if not target.is_file() and "PeerInfoPanes/Sources/" in relative_path:
+            alt = tg / relative_path.replace("PeerInfoPanes/Sources/", "PeerInfoScreen/Sources/")
+            if alt.is_file():
+                target = alt
         if not target.is_file():
             err.append(f"InterfaceV2: {relative_path} is missing")
             continue
@@ -5166,9 +5200,14 @@ def main() -> None:
     theme_settings_text = (tg / "submodules/TelegramUIPreferences/Sources/PresentationThemeSettings.swift").read_text(encoding="utf-8")
     if "trigger: .explicitNone" in theme_settings_text or theme_settings_text.count("AutomaticThemeSwitchSetting(force: false, trigger: .system, theme: .builtin(.night))") < 2:
         err.append("AccentTheme: Night Mode no longer defaults to System")
+    chat_look_rel = (
+        "submodules/TelegramPresentationData/Sources/ChatLook.swift"
+        if (tg / "submodules/TelegramPresentationData/Sources/ChatLook.swift").is_file()
+        else "submodules/TelegramUI/Sources/ChatController.swift"
+    )
     for rel, marker in (
-        ("submodules/TelegramUI/Sources/ChatController.swift", "darkTheme = aorusAccentTheme("),
-        ("submodules/TelegramUI/Sources/ChatController.swift", "lightTheme = aorusAccentTheme("),
+        (chat_look_rel, "darkTheme = aorusAccentTheme("),
+        (chat_look_rel, "lightTheme = aorusAccentTheme("),
         ("submodules/TelegramUI/Components/Settings/WallpaperGalleryScreen/Sources/WallpaperGalleryItem.swift", "darkTheme = aorusAccentTheme("),
         ("submodules/TelegramUI/Components/Settings/WallpaperGalleryScreen/Sources/WallpaperGalleryItem.swift", "lightTheme = aorusAccentTheme("),
         ("submodules/SettingsUI/Sources/ThemePickerController.swift", "let darkTheme = aorusAccentTheme("),

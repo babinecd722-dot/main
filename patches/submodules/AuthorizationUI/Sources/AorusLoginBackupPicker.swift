@@ -354,7 +354,9 @@ final class AorusLoginBackupPickerController: UIViewController {
         let request = UNNotificationRequest(identifier: "aorusgram_login_backup_relaunch", content: content, trigger: trigger)
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in
             center.add(request) { _ in
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    UserDefaults.standard.synchronize()
+                    CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
                     exit(0)
                 }
             }

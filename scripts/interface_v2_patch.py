@@ -2542,6 +2542,9 @@ def _patch_share_sheet_glass(tg: Path) -> None:
     is open, and a pane that faded with it would leave a hole at the foot of the card.
     """
     path = tg / "submodules/ShareController/Sources/ShareControllerNode.swift"
+    if not path.is_file() and (tg / "submodules/TelegramUI/Components/ShareScreen/Sources/ShareScreen.swift").is_file():
+        print("InterfaceV2: ShareScreen uses native glass sheet")
+        return
     text = _read(path, "ShareControllerNode.swift")
     if "aorusSheetFill" in text:
         print("InterfaceV2: share sheet already glass")
@@ -3697,11 +3700,15 @@ def _patch_header_button_set(tg: Path) -> None:
     menu carry whatever the peer's own list would have added, which is where the stock header
     already puts everything it cannot fit.
     """
-    path = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoData.swift"
+    path = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/PeerInfoData.swift"
+    if not path.is_file():
+        path = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoData.swift"
     text = _read(path, "PeerInfoData.swift")
     if "aorusForcedButtons" in text:
         print("InterfaceV2: header button set already fixed at four")
         return
+    if "import Display\n" not in text:
+        text = _replace_once(text, "import UIKit\n", "import UIKit\nimport Display\n", "peer info data display import")
     # Which peers have no messages at all, written by the header and read by the button set.
     #
     # `peerInfoHeaderButtons` is a free function over a peer and its cached data, and neither
@@ -3709,20 +3716,23 @@ def _patch_header_button_set(tg: Path) -> None:
     # three call sites for a fact only one of them can supply, so the header -- which has the
     # account context and is already laying itself out -- publishes it here instead. Main
     # thread only, because that is the only thread either side runs on.
+    header_fn_13_5 = "public func peerInfoHeaderButtons(peer: EnginePeer?"
+    header_fn_old = "func peerInfoHeaderButtons(peer: EnginePeer?"
+    header_fn = header_fn_13_5 if header_fn_13_5 in text else header_fn_old
     text = _replace_once(
         text,
-        "func peerInfoHeaderButtons(peer: EnginePeer?",
-        "enum AorusEmptyChatRegistry {\n"
+        header_fn,
+        "public enum AorusEmptyChatRegistry {\n"
         "    private static var emptyPeerIds = Set<EnginePeer.Id>()\n"
         "\n"
-        "    static func isEmpty(_ peerId: EnginePeer.Id) -> Bool {\n"
+        "    public static func isEmpty(_ peerId: EnginePeer.Id) -> Bool {\n"
         "        return AorusEmptyChatRegistry.emptyPeerIds.contains(peerId)\n"
         "    }\n"
         "\n"
         "    /// Returns true when this is news, so the caller can ask for the header to be laid\n"
         "    /// out again and only then.\n"
         "    @discardableResult\n"
-        "    static func set(_ isEmpty: Bool, for peerId: EnginePeer.Id) -> Bool {\n"
+        "    public static func set(_ isEmpty: Bool, for peerId: EnginePeer.Id) -> Bool {\n"
         "        if isEmpty {\n"
         "            return AorusEmptyChatRegistry.emptyPeerIds.insert(peerId).inserted\n"
         "        }\n"
@@ -3730,7 +3740,7 @@ def _patch_header_button_set(tg: Path) -> None:
         "    }\n"
         "}\n"
         "\n"
-        "func peerInfoHeaderButtons(peer: EnginePeer?",
+        + header_fn,
         "empty chat registry",
     )
     text = _replace_once(
@@ -3795,11 +3805,12 @@ def _patch_header_button_set(tg: Path) -> None:
     header_path = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift"
     header = _read(header_path, "PeerInfoHeaderNode.swift")
     if "aorusEmptinessPeerId" not in header:
+        opened_anchor = "    private let isInUserChat: Bool\n" if "    private let isInUserChat: Bool\n" in header else "    private let isOpenedFromChat: Bool\n"
         header = _replace_once(
             header,
-            "    private let isOpenedFromChat: Bool\n",
-            "    private let isOpenedFromChat: Bool\n"
-            "    // AorusGram: one subscription per peer, feeding AorusEmptyChatRegistry.\n"
+            opened_anchor,
+            opened_anchor
+            + "    // AorusGram: one subscription per peer, feeding AorusEmptyChatRegistry.\n"
             "    private var aorusEmptinessPeerId: EnginePeer.Id?\n"
             "    private let aorusEmptinessDisposable = MetaDisposable()\n",
             "emptiness state",
@@ -4139,44 +4150,91 @@ def _patch_gift_glass(tg: Path) -> None:
             "import BundleIconComponent\n" + _GLASS_IMPORT,
             "gift glass import",
         )
-    text = _replace_once(
-        text,
-        "            if let backgroundColor, let _ = secondBackgroundColor {\n"
-        "                self.backgroundLayer.backgroundColor = backgroundColor.cgColor\n"
+    gift_fill_13_5 = (
+        "            if component.glassBackground {\n"
+        "                backgroundLayer.backgroundColor = UIColor.clear.cgColor\n"
+        "            } else if let backgroundColor, let _ = secondBackgroundColor {\n"
+        "                setBackground(backgroundColor)\n"
         "            } else {\n"
         "                if [.buttonIcon, .tableIcon].contains(component.mode) {\n"
-        "                    \n"
+        "\n"
         "                } else if case .upgradePreview = component.mode {\n"
-        "                    self.backgroundLayer.backgroundColor = component.theme.list.itemModalBlocksBackgroundColor.cgColor\n"
+        "                    setBackground(component.theme.list.itemModalBlocksBackgroundColor)\n"
         "                } else {\n"
-        "                    self.backgroundLayer.backgroundColor = component.theme.list.itemBlocksBackgroundColor.cgColor\n"
-        "                }\n"
-        "            }\n",
-        "            // AorusGram: true only for the card that would be a flat block of theme colour.\n"
-        "            // A gift with a cover of its own is left exactly as it is.\n"
-        "            var aorusPlainCard = false\n"
-        "            if let backgroundColor, let _ = secondBackgroundColor {\n"
-        "                self.backgroundLayer.backgroundColor = backgroundColor.cgColor\n"
-        "            } else {\n"
-        "                if [.buttonIcon, .tableIcon].contains(component.mode) {\n"
-        "                    \n"
-        "                } else if case .upgradePreview = component.mode {\n"
-        "                    aorusPlainCard = true\n"
-        "                    self.backgroundLayer.backgroundColor = component.theme.list.itemModalBlocksBackgroundColor.cgColor\n"
-        "                } else {\n"
-        "                    aorusPlainCard = true\n"
-        "                    self.backgroundLayer.backgroundColor = component.theme.list.itemBlocksBackgroundColor.cgColor\n"
+        "                    setBackground(component.theme.list.itemBlocksBackgroundColor)\n"
         "                }\n"
         "            }\n"
-        "            // On a profile's page the card's colour is the marker, and the card is a wash of that\n"
-        "            // page; anywhere else it keeps the fill it was just given.\n"
-        "            aorusPlainCard = aorusPlainCard && AorusInterfaceV2Run.isEnabled && AorusGlassPane.isBlockMarker(component.theme.list.itemBlocksBackgroundColor)\n"
-        "            if aorusPlainCard {\n"
-        "                // The fill goes, or it would sit on the wash and flatten it back into a card.\n"
-        "                self.backgroundLayer.backgroundColor = nil\n"
-        "            }\n",
-        "gift card plain fill",
     )
+    if gift_fill_13_5 in text:
+        text = _replace_once(
+            text,
+            gift_fill_13_5,
+            "            // AorusGram: true only for the card that would be a flat block of theme colour.\n"
+            "            // A gift with a cover of its own is left exactly as it is.\n"
+            "            var aorusPlainCard = false\n"
+            "            if component.glassBackground {\n"
+            "                backgroundLayer.backgroundColor = UIColor.clear.cgColor\n"
+            "            } else if let backgroundColor, let _ = secondBackgroundColor {\n"
+            "                setBackground(backgroundColor)\n"
+            "            } else {\n"
+            "                if [.buttonIcon, .tableIcon].contains(component.mode) {\n"
+            "\n"
+            "                } else if case .upgradePreview = component.mode {\n"
+            "                    aorusPlainCard = true\n"
+            "                    setBackground(component.theme.list.itemModalBlocksBackgroundColor)\n"
+            "                } else {\n"
+            "                    aorusPlainCard = true\n"
+            "                    setBackground(component.theme.list.itemBlocksBackgroundColor)\n"
+            "                }\n"
+            "            }\n"
+            "            // On a profile's page the card's colour is the marker, and the card is a wash of that\n"
+            "            // page; anywhere else it keeps the fill it was just given.\n"
+            "            aorusPlainCard = aorusPlainCard && AorusInterfaceV2Run.isEnabled && AorusGlassPane.isBlockMarker(component.theme.list.itemBlocksBackgroundColor)\n"
+            "            if aorusPlainCard {\n"
+            "                // The fill goes, or it would sit on the wash and flatten it back into a card.\n"
+            "                self.backgroundLayer.backgroundColor = nil\n"
+            "            }\n",
+            "gift card plain fill",
+        )
+    else:
+        text = _replace_once(
+            text,
+            "            if let backgroundColor, let _ = secondBackgroundColor {\n"
+            "                self.backgroundLayer.backgroundColor = backgroundColor.cgColor\n"
+            "            } else {\n"
+            "                if [.buttonIcon, .tableIcon].contains(component.mode) {\n"
+            "                    \n"
+            "                } else if case .upgradePreview = component.mode {\n"
+            "                    self.backgroundLayer.backgroundColor = component.theme.list.itemModalBlocksBackgroundColor.cgColor\n"
+            "                } else {\n"
+            "                    self.backgroundLayer.backgroundColor = component.theme.list.itemBlocksBackgroundColor.cgColor\n"
+            "                }\n"
+            "            }\n",
+            "            // AorusGram: true only for the card that would be a flat block of theme colour.\n"
+            "            // A gift with a cover of its own is left exactly as it is.\n"
+            "            var aorusPlainCard = false\n"
+            "            if let backgroundColor, let _ = secondBackgroundColor {\n"
+            "                self.backgroundLayer.backgroundColor = backgroundColor.cgColor\n"
+            "            } else {\n"
+            "                if [.buttonIcon, .tableIcon].contains(component.mode) {\n"
+            "                    \n"
+            "                } else if case .upgradePreview = component.mode {\n"
+            "                    aorusPlainCard = true\n"
+            "                    self.backgroundLayer.backgroundColor = component.theme.list.itemModalBlocksBackgroundColor.cgColor\n"
+            "                } else {\n"
+            "                    aorusPlainCard = true\n"
+            "                    self.backgroundLayer.backgroundColor = component.theme.list.itemBlocksBackgroundColor.cgColor\n"
+            "                }\n"
+            "            }\n"
+            "            // On a profile's page the card's colour is the marker, and the card is a wash of that\n"
+            "            // page; anywhere else it keeps the fill it was just given.\n"
+            "            aorusPlainCard = aorusPlainCard && AorusInterfaceV2Run.isEnabled && AorusGlassPane.isBlockMarker(component.theme.list.itemBlocksBackgroundColor)\n"
+            "            if aorusPlainCard {\n"
+            "                // The fill goes, or it would sit on the wash and flatten it back into a card.\n"
+            "                self.backgroundLayer.backgroundColor = nil\n"
+            "            }\n",
+            "gift card plain fill",
+        )
     text = _replace_once(
         text,
         "            transition.setFrame(layer: self.backgroundLayer, frame: backgroundFrame)\n",
@@ -4291,14 +4349,19 @@ def _patch_pane_container_glass(tg: Path) -> None:
     around a block showing the page's colour from a couple of hundred points further along -- a grey
     gutter around a card that is otherwise correct, which is what was photographed mid-swipe.
     """
-    path = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoPaneContainerNode.swift"
+    path = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoPanes/Sources/PeerInfoPaneContainerNode.swift"
+    if not path.is_file():
+        path = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoPaneContainerNode.swift"
     text = _read(path, "PeerInfoPaneContainerNode.swift")
     if "aorusPlainPanes" in text:
         print("InterfaceV2: pane container already continues the page")
         return
+    wrapper_13_5 = "public final class PeerInfoPaneWrapper {\n"
+    wrapper_old = "final class PeerInfoPaneWrapper {\n"
+    wrapper_decl = wrapper_13_5 if wrapper_13_5 in text else wrapper_old
     text = _replace_once(
         text,
-        "final class PeerInfoPaneWrapper {\n",
+        wrapper_decl,
         "// AorusGram: a pane that draws the profile's page inside itself, and so has a picture whose\n"
         "// place on screen has to be corrected whenever the pane moves without being laid out.\n"
         "//\n"
@@ -4310,7 +4373,7 @@ def _patch_pane_container_glass(tg: Path) -> None:
         "    func aorusUpdatePageBackdropPosition()\n"
         "}\n"
         "\n"
-        "final class PeerInfoPaneWrapper {\n",
+        + wrapper_decl,
         "pane backdrop protocol",
     )
     text = _replace_once(
@@ -4351,95 +4414,210 @@ def _patch_pane_container_glass(tg: Path) -> None:
         "        self.tabsBackgroundContainer.update(size: tabContainerFrame.size, isDark: aorusTabsDark, transition: ComponentTransition(transition))\n",
         "tabs glass container side",
     )
-    text = _replace_once(
-        text,
-        "        self.tabsBackgroundView.update(size: tabContainerFrame.size, cornerRadius: tabContainerFrame.height * 0.5, isDark: presentationData.theme.overallDarkAppearance, tintColor: .init(kind: .panel), transition: ComponentTransition(transition))\n",
-        "        self.tabsBackgroundView.update(size: tabContainerFrame.size, cornerRadius: tabContainerFrame.height * 0.5, isDark: aorusTabsDark, tintColor: .init(kind: aorusPlainPanes ? .clear : .panel), transition: ComponentTransition(transition))\n",
-        "tabs glass tint",
+    tabs_bg_13_5 = (
+        "        self.tabsBackgroundView.update(size: tabContainerFrame.size, cornerRadius: tabContainerFrame.height * 0.5, isDark: presentationData.theme.overallDarkAppearance, tintColor: self.tabsBackgroundTint ?? .init(kind: .panel), transition: ComponentTransition(transition))\n"
+        "        self.appliedTabsBackground = (tabContainerFrame.size, presentationData.theme.overallDarkAppearance)\n"
     )
+    if tabs_bg_13_5 in text:
+        text = _replace_once(
+            text,
+            tabs_bg_13_5,
+            "        self.tabsBackgroundView.update(size: tabContainerFrame.size, cornerRadius: tabContainerFrame.height * 0.5, isDark: aorusTabsDark, tintColor: aorusPlainPanes ? .init(kind: .clear) : (self.tabsBackgroundTint ?? .init(kind: .panel)), transition: ComponentTransition(transition))\n"
+            "        self.appliedTabsBackground = (tabContainerFrame.size, aorusTabsDark)\n",
+            "tabs glass tint",
+        )
+        tabs_tint_update = "        self.tabsBackgroundView.update(size: applied.size, cornerRadius: applied.size.height * 0.5, isDark: applied.isDark, tintColor: tint ?? .init(kind: .panel), transition: .immediate)\n"
+        if tabs_tint_update in text:
+            text = _replace_once(
+                text,
+                tabs_tint_update,
+                "        self.tabsBackgroundView.update(size: applied.size, cornerRadius: applied.size.height * 0.5, isDark: applied.isDark, tintColor: AorusInterfaceV2Run.isEnabled ? .init(kind: .clear) : (tint ?? .init(kind: .panel)), transition: .immediate)\n",
+                "tabs glass tint updater",
+            )
+    else:
+        text = _replace_once(
+            text,
+            "        self.tabsBackgroundView.update(size: tabContainerFrame.size, cornerRadius: tabContainerFrame.height * 0.5, isDark: presentationData.theme.overallDarkAppearance, tintColor: .init(kind: .panel), transition: ComponentTransition(transition))\n",
+            "        self.tabsBackgroundView.update(size: tabContainerFrame.size, cornerRadius: tabContainerFrame.height * 0.5, isDark: aorusTabsDark, tintColor: .init(kind: aorusPlainPanes ? .clear : .panel), transition: ComponentTransition(transition))\n",
+            "tabs glass tint",
+        )
     # The labels and the lens take the page through the component's own parameters; every other
     # bar of tabs in the app leaves them nil and keeps Telegram's colours.
-    text = _replace_once(
-        text,
-        "                liftWhileSwitching: deviceMetrics.type != .tablet\n"
-        "            )),\n",
+    tabs_ink_13_5 = (
         "                liftWhileSwitching: deviceMetrics.type != .tablet,\n"
-        "                aorusPageInk: aorusPlainPanes ? AorusGlassPane.profilePageInk : nil,\n"
-        "                aorusPageIsDark: aorusPlainPanes ? AorusGlassPane.profilePageIsDark : nil\n"
-        "            )),\n",
-        "tabs page ink",
+        "                tintsTitles: self.tintsTabTitles\n"
+        "            )),\n"
     )
+    if tabs_ink_13_5 in text:
+        text = _replace_once(
+            text,
+            tabs_ink_13_5,
+            "                liftWhileSwitching: deviceMetrics.type != .tablet,\n"
+            "                tintsTitles: self.tintsTabTitles,\n"
+            "                aorusPageInk: aorusPlainPanes ? AorusGlassPane.profilePageInk : nil,\n"
+            "                aorusPageIsDark: aorusPlainPanes ? AorusGlassPane.profilePageIsDark : nil\n"
+            "            )),\n",
+            "tabs page ink",
+        )
+    else:
+        text = _replace_once(
+            text,
+            "                liftWhileSwitching: deviceMetrics.type != .tablet\n"
+            "            )),\n",
+            "                liftWhileSwitching: deviceMetrics.type != .tablet,\n"
+            "                aorusPageInk: aorusPlainPanes ? AorusGlassPane.profilePageInk : nil,\n"
+            "                aorusPageIsDark: aorusPlainPanes ? AorusGlassPane.profilePageIsDark : nil\n"
+            "            )),\n",
+            "tabs page ink",
+        )
     # The gifts tab draws its own title, in the bar's control colour: black in the light theme
     # whatever page it was on.
-    text = _replace_once(
-        text,
-        "    let theme: PresentationTheme\n"
-        "    \n"
-        "    init(\n"
-        "        context: AccountContext,\n"
-        "        icons: [ProfileGiftsContext.State.StarGift],\n"
-        "        title: String,\n"
-        "        theme: PresentationTheme\n"
-        "    ) {\n"
-        "        self.context = context\n"
-        "        self.icons = icons\n"
-        "        self.title = title\n"
-        "        self.theme = theme\n"
-        "    }\n",
-        "    let theme: PresentationTheme\n"
-        "    // AorusGram: the page's ink under Interface 2.0, as the titles beside it.\n"
-        "    let aorusInk: UIColor?\n"
-        "    \n"
+    gifts_tab_init_13_5 = (
+        "    /// The title's colour animates as a layer property (v2's look switch: `PeerInfoPaneContainerNode.tintsTabTitles`).\n"
+        "    let tintsTitle: Bool\n"
+        "\n"
         "    init(\n"
         "        context: AccountContext,\n"
         "        icons: [ProfileGiftsContext.State.StarGift],\n"
         "        title: String,\n"
         "        theme: PresentationTheme,\n"
-        "        aorusInk: UIColor? = nil\n"
+        "        tintsTitle: Bool = false\n"
         "    ) {\n"
         "        self.context = context\n"
         "        self.icons = icons\n"
         "        self.title = title\n"
         "        self.theme = theme\n"
-        "        self.aorusInk = aorusInk\n"
-        "    }\n",
-        "gifts tab ink field",
-    )
-    text = _replace_once(
-        text,
-        "        if lhs.theme !== rhs.theme {\n"
-        "            return false\n"
-        "        }\n"
-        "        return true\n"
+        "        self.tintsTitle = tintsTitle\n"
         "    }\n"
-        "    \n"
-        "    final class View: UIView {\n"
-        "        private let title = ComponentView<Empty>()\n",
-        "        if lhs.theme !== rhs.theme {\n"
-        "            return false\n"
-        "        }\n"
-        "        if lhs.aorusInk != rhs.aorusInk {\n"
-        "            return false\n"
-        "        }\n"
-        "        return true\n"
-        "    }\n"
-        "    \n"
-        "    final class View: UIView {\n"
-        "        private let title = ComponentView<Empty>()\n",
-        "gifts tab ink equality",
     )
+    if gifts_tab_init_13_5 in text:
+        text = _replace_once(
+            text,
+            gifts_tab_init_13_5,
+            "    /// The title's colour animates as a layer property (v2's look switch: `PeerInfoPaneContainerNode.tintsTabTitles`).\n"
+            "    let tintsTitle: Bool\n"
+            "    // AorusGram: the page's ink under Interface 2.0, as the titles beside it.\n"
+            "    let aorusInk: UIColor?\n"
+            "\n"
+            "    init(\n"
+            "        context: AccountContext,\n"
+            "        icons: [ProfileGiftsContext.State.StarGift],\n"
+            "        title: String,\n"
+            "        theme: PresentationTheme,\n"
+            "        tintsTitle: Bool = false,\n"
+            "        aorusInk: UIColor? = nil\n"
+            "    ) {\n"
+            "        self.context = context\n"
+            "        self.icons = icons\n"
+            "        self.title = title\n"
+            "        self.theme = theme\n"
+            "        self.tintsTitle = tintsTitle\n"
+            "        self.aorusInk = aorusInk\n"
+            "    }\n",
+            "gifts tab ink field",
+        )
+        text = _replace_once(
+            text,
+            "        if lhs.tintsTitle != rhs.tintsTitle {\n"
+            "            return false\n"
+            "        }\n"
+            "        return true\n"
+            "    }\n"
+            "\n"
+            "    final class View: UIView {\n"
+            "        private let title = ComponentView<Empty>()\n",
+            "        if lhs.tintsTitle != rhs.tintsTitle {\n"
+            "            return false\n"
+            "        }\n"
+            "        if lhs.aorusInk != rhs.aorusInk {\n"
+            "            return false\n"
+            "        }\n"
+            "        return true\n"
+            "    }\n"
+            "\n"
+            "    final class View: UIView {\n"
+            "        private let title = ComponentView<Empty>()\n",
+            "gifts tab ink equality",
+        )
+    else:
+        text = _replace_once(
+            text,
+            "    let theme: PresentationTheme\n"
+            "    \n"
+            "    init(\n"
+            "        context: AccountContext,\n"
+            "        icons: [ProfileGiftsContext.State.StarGift],\n"
+            "        title: String,\n"
+            "        theme: PresentationTheme\n"
+            "    ) {\n"
+            "        self.context = context\n"
+            "        self.icons = icons\n"
+            "        self.title = title\n"
+            "        self.theme = theme\n"
+            "    }\n",
+            "    let theme: PresentationTheme\n"
+            "    // AorusGram: the page's ink under Interface 2.0, as the titles beside it.\n"
+            "    let aorusInk: UIColor?\n"
+            "    \n"
+            "    init(\n"
+            "        context: AccountContext,\n"
+            "        icons: [ProfileGiftsContext.State.StarGift],\n"
+            "        title: String,\n"
+            "        theme: PresentationTheme,\n"
+            "        aorusInk: UIColor? = nil\n"
+            "    ) {\n"
+            "        self.context = context\n"
+            "        self.icons = icons\n"
+            "        self.title = title\n"
+            "        self.theme = theme\n"
+            "        self.aorusInk = aorusInk\n"
+            "    }\n",
+            "gifts tab ink field",
+        )
+        text = _replace_once(
+            text,
+            "        if lhs.theme !== rhs.theme {\n"
+            "            return false\n"
+            "        }\n"
+            "        return true\n"
+            "    }\n"
+            "    \n"
+            "    final class View: UIView {\n"
+            "        private let title = ComponentView<Empty>()\n",
+            "        if lhs.theme !== rhs.theme {\n"
+            "            return false\n"
+            "        }\n"
+            "        if lhs.aorusInk != rhs.aorusInk {\n"
+            "            return false\n"
+            "        }\n"
+            "        return true\n"
+            "    }\n"
+            "    \n"
+            "    final class View: UIView {\n"
+            "        private let title = ComponentView<Empty>()\n",
+            "gifts tab ink equality",
+        )
     text = _replace_once(
         text,
         "            let normalColor = component.theme.chat.inputPanel.panelControlColor\n",
         "            let normalColor = component.aorusInk ?? component.theme.chat.inputPanel.panelControlColor\n",
         "gifts tab ink colour",
     )
-    text = _replace_once(
-        text,
-        "GiftsTabItemComponent(context: self.context, icons: icons, title: presentationData.strings.PeerInfo_PaneGifts, theme: presentationData.theme)",
-        "GiftsTabItemComponent(context: self.context, icons: icons, title: presentationData.strings.PeerInfo_PaneGifts, theme: presentationData.theme, aorusInk: aorusPlainPanes ? AorusGlassPane.profilePageInk : nil)",
-        "gifts tab ink",
-    )
+    gifts_call_13_5 = "GiftsTabItemComponent(context: self.context, icons: icons, title: presentationData.strings.PeerInfo_PaneGifts, theme: presentationData.theme, tintsTitle: self.tintsTabTitles)"
+    if gifts_call_13_5 in text:
+        text = _replace_once(
+            text,
+            gifts_call_13_5,
+            "GiftsTabItemComponent(context: self.context, icons: icons, title: presentationData.strings.PeerInfo_PaneGifts, theme: presentationData.theme, tintsTitle: self.tintsTabTitles, aorusInk: aorusPlainPanes ? AorusGlassPane.profilePageInk : nil)",
+            "gifts tab ink",
+        )
+    else:
+        text = _replace_once(
+            text,
+            "GiftsTabItemComponent(context: self.context, icons: icons, title: presentationData.strings.PeerInfo_PaneGifts, theme: presentationData.theme)",
+            "GiftsTabItemComponent(context: self.context, icons: icons, title: presentationData.strings.PeerInfo_PaneGifts, theme: presentationData.theme, aorusInk: aorusPlainPanes ? AorusGlassPane.profilePageInk : nil)",
+            "gifts tab ink",
+        )
     path.write_text(text, encoding="utf-8")
     print("InterfaceV2: pane container continues the page")
 
@@ -4462,24 +4640,68 @@ def _patch_pane_page_background(tg: Path) -> None:
     if "aorusContinuesPage" in text:
         print("InterfaceV2: gifts pane already continues the page")
         return
-    text = _replace_once(
-        text,
-        "        self.backgroundNode.backgroundColor = presentationData.theme.list.blocksBackgroundColor\n",
-        "        // AorusGram: nothing at all under Interface 2.0, so that the page the profile is\n"
-        "        // painted with -- the colour the avatar ends on -- carries on through the gifts.\n"
-        "        // isOpaque has to go with the colour: a node that keeps the flag while painting\n"
-        "        // nothing is how a view ends up black instead of transparent.\n"
-        "        let aorusContinuesPage = AorusGlassPane.isEnabled\n"
-        "        self.backgroundNode.isOpaque = !aorusContinuesPage\n"
-        "        self.backgroundNode.backgroundColor = aorusContinuesPage ? nil : presentationData.theme.list.blocksBackgroundColor\n",
-        "gifts pane background",
+    gifts_bg_13_5 = (
+        "        let backgroundColor = self.pageColor ?? presentationData.theme.list.blocksBackgroundColor\n"
+        "        if self.receivesPageColor {\n"
+        "            peerInfoApplyPageColor(layer: self.backgroundNode.layer, keyPath: \"backgroundColor\", previous: self.backgroundNode.backgroundColor?.cgColor, color: backgroundColor, transition: transition, set: {\n"
+        "                self.backgroundNode.backgroundColor = backgroundColor\n"
+        "            })\n"
+        "        } else {\n"
+        "            self.backgroundNode.backgroundColor = backgroundColor\n"
+        "        }\n"
     )
-    text = _replace_once(
-        text,
-        "            panelEdgeEffectView.update(content: presentationData.theme.list.blocksBackgroundColor, blur: false, rect: edgeEffectFrame, edge: .bottom, edgeSize: 40.0, transition: panelTransition)\n",
-        "            panelEdgeEffectView.update(content: AorusGlassPane.isEnabled ? UIColor.clear : presentationData.theme.list.blocksBackgroundColor, blur: false, rect: edgeEffectFrame, edge: .bottom, edgeSize: 40.0, transition: panelTransition)\n",
-        "gifts pane edge fade",
-    )
+    if gifts_bg_13_5 in text:
+        text = _replace_once(
+            text,
+            gifts_bg_13_5,
+            "        // AorusGram: nothing at all under Interface 2.0, so that the page the profile is\n"
+            "        // painted with -- the colour the avatar ends on -- carries on through the gifts.\n"
+            "        // isOpaque has to go with the colour: a node that keeps the flag while painting\n"
+            "        // nothing is how a view ends up black instead of transparent.\n"
+            "        let aorusContinuesPage = AorusGlassPane.isEnabled\n"
+            "        self.backgroundNode.isOpaque = !aorusContinuesPage\n"
+            "        if aorusContinuesPage {\n"
+            "            self.backgroundNode.backgroundColor = nil\n"
+            "        } else {\n"
+            "            let backgroundColor = self.pageColor ?? presentationData.theme.list.blocksBackgroundColor\n"
+            "            if self.receivesPageColor {\n"
+            "                peerInfoApplyPageColor(layer: self.backgroundNode.layer, keyPath: \"backgroundColor\", previous: self.backgroundNode.backgroundColor?.cgColor, color: backgroundColor, transition: transition, set: {\n"
+            "                    self.backgroundNode.backgroundColor = backgroundColor\n"
+            "                })\n"
+            "            } else {\n"
+            "                self.backgroundNode.backgroundColor = backgroundColor\n"
+            "            }\n"
+            "        }\n",
+            "gifts pane background",
+        )
+    else:
+        text = _replace_once(
+            text,
+            "        self.backgroundNode.backgroundColor = presentationData.theme.list.blocksBackgroundColor\n",
+            "        // AorusGram: nothing at all under Interface 2.0, so that the page the profile is\n"
+            "        // painted with -- the colour the avatar ends on -- carries on through the gifts.\n"
+            "        // isOpaque has to go with the colour: a node that keeps the flag while painting\n"
+            "        // nothing is how a view ends up black instead of transparent.\n"
+            "        let aorusContinuesPage = AorusGlassPane.isEnabled\n"
+            "        self.backgroundNode.isOpaque = !aorusContinuesPage\n"
+            "        self.backgroundNode.backgroundColor = aorusContinuesPage ? nil : presentationData.theme.list.blocksBackgroundColor\n",
+            "gifts pane background",
+        )
+    gifts_edge_13_5 = "            panelEdgeEffectView.update(content: edgeContent, blur: false, rect: edgeEffectFrame, edge: .bottom, edgeSize: 40.0, transition: panelTransition)\n"
+    if gifts_edge_13_5 in text:
+        text = _replace_once(
+            text,
+            gifts_edge_13_5,
+            "            panelEdgeEffectView.update(content: AorusGlassPane.isEnabled ? UIColor.clear : edgeContent, blur: false, rect: edgeEffectFrame, edge: .bottom, edgeSize: 40.0, transition: panelTransition)\n",
+            "gifts pane edge fade",
+        )
+    else:
+        text = _replace_once(
+            text,
+            "            panelEdgeEffectView.update(content: presentationData.theme.list.blocksBackgroundColor, blur: false, rect: edgeEffectFrame, edge: .bottom, edgeSize: 40.0, transition: panelTransition)\n",
+            "            panelEdgeEffectView.update(content: AorusGlassPane.isEnabled ? UIColor.clear : presentationData.theme.list.blocksBackgroundColor, blur: false, rect: edgeEffectFrame, edge: .bottom, edgeSize: 40.0, transition: panelTransition)\n",
+            "gifts pane edge fade",
+        )
     path.write_text(text, encoding="utf-8")
     print("InterfaceV2: gifts pane continues the page")
 
@@ -4576,15 +4798,20 @@ def _patch_sparse_grid_tiles(tg: Path) -> None:
         "                        usedPlaceholderCount += 1\n",
         "grid hole shimmer corners",
     )
+    grid_pub_anchor = (
+        "    public var cancelExternalContentGestures: (() -> Void)?\n"
+        if "    public var cancelExternalContentGestures: (() -> Void)?\n" in text
+        else "    public var isScrollEnabled: Bool = true {\n"
+    )
     text = _replace_once(
         text,
-        "    public var cancelExternalContentGestures: (() -> Void)?\n",
+        grid_pub_anchor,
         "    /// AorusGram: the gap between items and the corners they are drawn with. Read at the next\n"
         "    /// `update`, like the insets are.\n"
         "    public var aorusItemSpacing: CGFloat = 1.0\n"
         "    public var aorusItemCornerRadius: CGFloat = 0.0\n"
         "\n"
-        "    public var cancelExternalContentGestures: (() -> Void)?\n",
+        + grid_pub_anchor,
         "grid public tile parameters",
     )
     path.write_text(text, encoding="utf-8")
@@ -4631,10 +4858,13 @@ def _patch_posts_block(tg: Path) -> None:
             "import ComponentFlow\n" + _GLASS_IMPORT,
             "posts glass import",
         )
+    posts_update_line = "            self.itemGrid.update(size: size, insets: UIEdgeInsets(top: gridTopInset, left: sideInset, bottom:  listBottomInset, right: sideInset), useSideInsets: !isList, scrollIndicatorInsets: UIEdgeInsets(top: 0.0, left: sideInset, bottom: bottomInset, right: sideInset), lockScrollingAtTop: isScrollingLockedAtTop, fixedItemHeight: fixedItemHeight, fixedItemAspect: fixedItemAspect, adjustForSmallCount: adjustForSmallCount, items: items, theme: self.itemGridBinding.chatPresentationData.theme.theme, synchronous: wasFirstTime ? .full : .none, transition: animateGridItems ? .spring(duration: 0.35) : .immediate)\n"
+    posts_pinch_line = "            self.itemGrid.pinchEnabled = items.count > 2 && !self.isReordering\n"
+    has_pinch = (posts_pinch_line + posts_update_line) in text
+    posts_old = (posts_pinch_line + posts_update_line) if has_pinch else posts_update_line
     text = _replace_once(
         text,
-        "            self.itemGrid.pinchEnabled = items.count > 2 && !self.isReordering\n"
-        "            self.itemGrid.update(size: size, insets: UIEdgeInsets(top: gridTopInset, left: sideInset, bottom:  listBottomInset, right: sideInset), useSideInsets: !isList, scrollIndicatorInsets: UIEdgeInsets(top: 0.0, left: sideInset, bottom: bottomInset, right: sideInset), lockScrollingAtTop: isScrollingLockedAtTop, fixedItemHeight: fixedItemHeight, fixedItemAspect: fixedItemAspect, adjustForSmallCount: adjustForSmallCount, items: items, theme: self.itemGridBinding.chatPresentationData.theme.theme, synchronous: wasFirstTime ? .full : .none, transition: animateGridItems ? .spring(duration: 0.35) : .immediate)\n",
+        posts_old,
         "            // AorusGram: under Interface 2.0 a profile's posts are tiles on the page: inset as\n"
         "            // every block of the page is, three to a row however few there are, apart and\n"
         "            // rounded. A bot's preview media keeps its own layout: a footer is laid out\n"
@@ -4654,8 +4884,8 @@ def _patch_posts_block(tg: Path) -> None:
         "            self.itemGrid.aorusItemSpacing = aorusPostsBlock ? PeerInfoStoryPaneNode.aorusTileSpacing : 1.0\n"
         "            self.itemGrid.aorusItemCornerRadius = aorusPostsBlock ? PeerInfoStoryPaneNode.aorusTileCornerRadius : 0.0\n"
         "            self.itemGridBinding.aorusTiles = aorusPostsBlock\n"
-        "            self.itemGrid.pinchEnabled = items.count > 2 && !self.isReordering\n"
-        "            self.itemGrid.update(size: size, insets: aorusGridInsets, useSideInsets: !isList, scrollIndicatorInsets: UIEdgeInsets(top: 0.0, left: sideInset, bottom: bottomInset, right: sideInset), lockScrollingAtTop: isScrollingLockedAtTop, fixedItemHeight: fixedItemHeight, fixedItemAspect: fixedItemAspect, adjustForSmallCount: adjustForSmallCount, items: items, theme: self.itemGridBinding.chatPresentationData.theme.theme, synchronous: wasFirstTime ? .full : .none, transition: animateGridItems ? .spring(duration: 0.35) : .immediate)\n",
+        + (posts_pinch_line if has_pinch else "")
+        + "            self.itemGrid.update(size: size, insets: aorusGridInsets, useSideInsets: !isList, scrollIndicatorInsets: UIEdgeInsets(top: 0.0, left: sideInset, bottom: bottomInset, right: sideInset), lockScrollingAtTop: isScrollingLockedAtTop, fixedItemHeight: fixedItemHeight, fixedItemAspect: fixedItemAspect, adjustForSmallCount: adjustForSmallCount, items: items, theme: self.itemGridBinding.chatPresentationData.theme.theme, synchronous: wasFirstTime ? .full : .none, transition: animateGridItems ? .spring(duration: 0.35) : .immediate)\n",
         "posts grid layout",
     )
     text = _replace_once(
@@ -5086,8 +5316,7 @@ def _patch_media_list_block(tg: Path) -> None:
             text = _replace_once(text, "import ComponentFlow\n", f"import ComponentFlow\nimport {module}\n", f"list tab {module} import")
     text = _replace_once(
         text,
-        "    private let listBackgroundView: UIImageView\n    private let listMaskView: UIImageView\n",
-        "    private let listBackgroundView: UIImageView\n"
+        "    private let listMaskView: UIImageView\n",
         "    private let listMaskView: UIImageView\n"
         "    // AorusGram: under Interface 2.0 the card behind a list tab is a blur block of this peer's\n"
         "    // page, and the rows on it are drawn in that page's palette.\n"
@@ -5108,21 +5337,39 @@ def _patch_media_list_block(tg: Path) -> None:
         "list tab page observer teardown",
     )
     # A theme emission rebinds the rows; in the page's palette, not the application's.
-    text = _replace_once(
-        text,
-        "            strongSelf.itemGridBinding.updatePresentationData(presentationData: presentationData)\n",
-        "            let presentationData = strongSelf.aorusPagePresentationData(presentationData)\n"
-        "            strongSelf.itemGridBinding.updatePresentationData(presentationData: presentationData)\n",
-        "list tab palette on theme change",
+    if "        self.itemGridBinding.updatePresentationData(presentationData: presentationData)\n" in text:
+        text = _replace_once(
+            text,
+            "        self.itemGridBinding.updatePresentationData(presentationData: presentationData)\n",
+            "        let presentationData = self.aorusPagePresentationData(presentationData)\n"
+            "        self.itemGridBinding.updatePresentationData(presentationData: presentationData)\n",
+            "list tab palette on theme change",
+        )
+    else:
+        text = _replace_once(
+            text,
+            "            strongSelf.itemGridBinding.updatePresentationData(presentationData: presentationData)\n",
+            "            let presentationData = strongSelf.aorusPagePresentationData(presentationData)\n"
+            "            strongSelf.itemGridBinding.updatePresentationData(presentationData: presentationData)\n",
+            "list tab palette on theme change",
+        )
+    list_bg_frame_13_5 = (
+        "        transition.updateFrame(view: self.listBackgroundView, frame: listBackgroundFrame)\n"
+        "        transition.updateFrame(view: self.listMaskView, frame: listMaskFrame)\n"
+        "        transition.updateFrame(view: self.islandView, frame: listBackgroundFrame)\n"
+        "    }\n"
     )
+    list_bg_frame_old = (
+        "        transition.updateFrame(view: self.listBackgroundView, frame: listBackgroundFrame)\n"
+        "        transition.updateFrame(view: self.listMaskView, frame: listMaskFrame)\n"
+        "    }\n"
+    )
+    list_bg_frame = list_bg_frame_13_5 if list_bg_frame_13_5 in text else list_bg_frame_old
     text = _replace_once(
         text,
-        "        transition.updateFrame(view: self.listBackgroundView, frame: listBackgroundFrame)\n"
-        "        transition.updateFrame(view: self.listMaskView, frame: listMaskFrame)\n"
-        "    }\n",
-        "        transition.updateFrame(view: self.listBackgroundView, frame: listBackgroundFrame)\n"
-        "        transition.updateFrame(view: self.listMaskView, frame: listMaskFrame)\n"
-        "        self.aorusLayoutListBlock(frame: listBackgroundFrame, transition: transition)\n"
+        list_bg_frame,
+        list_bg_frame[:-6]
+        + "        self.aorusLayoutListBlock(frame: listBackgroundFrame, transition: transition)\n"
         "    }\n"
         "\n"
         "    /// AorusGram: whether this pane is a list tab of a profile under Interface 2.0.\n"
@@ -5221,7 +5468,7 @@ def _patch_media_list_block(tg: Path) -> None:
         "            blockView = AorusBlurBlockView()\n"
         "            blockView.frame = frame\n"
         "            self.aorusListBlockView = blockView\n"
-        "            self.view.insertSubview(blockView, aboveSubview: self.listBackgroundView)\n"
+        "            (self.listBackgroundView.superview ?? self.view).insertSubview(blockView, aboveSubview: self.listBackgroundView)\n"
         "        }\n"
         "        let pageColor = self.aorusPageTheme?.page ?? AorusGlassPane.profilePageColor\n"
         "        let page = AorusBlurBlockView.Page(color: pageColor, isDark: pageColor.map { !AorusGlassPane.isLight($0) } ?? AorusGlassPane.profilePageIsDark)\n"
@@ -5257,7 +5504,9 @@ def _patch_links_page_ink(tg: Path) -> None:
     handed this peer's page palette instead, kept in step with the page as the avatars are paged
     through, the way the other tabs follow it.
     """
-    path = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/Panes/PeerInfoListPaneNode.swift"
+    path = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoPanes/Sources/Panes/PeerInfoListPaneNode.swift"
+    if not path.is_file():
+        path = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/Panes/PeerInfoListPaneNode.swift"
     text = _read(path, "PeerInfoListPaneNode.swift")
     if "aorusPagePresentationData" in text:
         print("InterfaceV2: links tab already in the page's ink")
@@ -5272,10 +5521,13 @@ def _patch_links_page_ink(tg: Path) -> None:
         "        self.listNode = context.sharedContext.makeChatHistoryListNode(context: context, updatedPresentationData: aorusPresentationData,",
         "links tab page palette",
     )
+    list_cls_13_5 = "public final class PeerInfoListPaneNode: ASDisplayNode, PeerInfoPaneNode {\n"
+    list_cls_old = "final class PeerInfoListPaneNode: ASDisplayNode, PeerInfoPaneNode {\n"
+    list_cls = list_cls_13_5 if list_cls_13_5 in text else list_cls_old
     text = _replace_once(
         text,
-        "final class PeerInfoListPaneNode: ASDisplayNode, PeerInfoPaneNode {\n",
-        "final class PeerInfoListPaneNode: ASDisplayNode, PeerInfoPaneNode {\n"
+        list_cls,
+        list_cls +
         "    /// AorusGram: the presentation data the rows are drawn from, in the palette of this peer's\n"
         "    /// page and re-sent whenever the page changes. Unchanged outside Interface 2.0.\n"
         "    private static func aorusPagePresentationData(_ base: (initial: PresentationData, signal: Signal<PresentationData, NoError>), peerId: EnginePeer.Id) -> (initial: PresentationData, signal: Signal<PresentationData, NoError>) {\n"
@@ -5334,7 +5586,9 @@ def _patch_members_pane_glass(tg: Path) -> None:
     The block behind the rows becomes a blur block, cornered at the same 26 as every other block on
     the page.
     """
-    path = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/Panes/PeerInfoMembersPane.swift"
+    path = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoPanes/Sources/Panes/PeerInfoMembersPane.swift"
+    if not path.is_file():
+        path = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/Panes/PeerInfoMembersPane.swift"
     text = _read(path, "PeerInfoMembersPane.swift")
     if "aorusPageFillView" in text:
         print("InterfaceV2: members pane already shows the page")
@@ -5346,17 +5600,18 @@ def _patch_members_pane_glass(tg: Path) -> None:
             "import Display\n" + _GLASS_IMPORT + "import ComponentFlow\nimport AorusGramUI\n",
             "members pane import",
         )
+    members_cls_13_5 = "public final class PeerInfoMembersPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerInfoIslandPane {\n"
+    members_cls_old = "final class PeerInfoMembersPaneNode: ASDisplayNode, PeerInfoPaneNode {\n"
+    members_cls = members_cls_13_5 if members_cls_13_5 in text else members_cls_old
     text = _replace_once(
         text,
-        "final class PeerInfoMembersPaneNode: ASDisplayNode, PeerInfoPaneNode {\n",
-        "final class PeerInfoMembersPaneNode: ASDisplayNode, PeerInfoPaneNode, AorusPageBackdropPane {\n",
+        members_cls,
+        members_cls.replace(" {\n", ", AorusPageBackdropPane {\n", 1),
         "members pane backdrop conformance",
     )
     text = _replace_once(
         text,
-        "    private let listBackgroundView: UIImageView\n"
         "    private let listMaskView: UIImageView\n",
-        "    private let listBackgroundView: UIImageView\n"
         "    private let listMaskView: UIImageView\n"
         "    // AorusGram: the peer whose page this pane sits on, kept in the form the tint is\n"
         "    // keyed by, and the blur block and page fill that replace the card under Interface 2.0.\n"
@@ -5471,8 +5726,7 @@ def _patch_members_pane_glass(tg: Path) -> None:
     )
     text = _replace_once(
         text,
-        "        self.currentParams = (size, isScrollingLockedAtTop)\n"
-        "        self.presentationDataPromise.set(.single(presentationData))\n",
+        "        self.currentParams = (size, isScrollingLockedAtTop)\n",
         "        self.currentParams = (size, isScrollingLockedAtTop)\n"
         "        // AorusGram: the rows are built from the theme this promise carries, so routing it\n"
         "        // here is what gives them the white labels and hairline separators of every section\n"
@@ -5488,31 +5742,81 @@ def _patch_members_pane_glass(tg: Path) -> None:
         "        if AorusGlassPane.isEnabled {\n"
         "            presentationData = presentationData.withUpdated(theme: presentationData.theme.aorusGlassTheme(dark: self.aorusPageIsDark))\n"
         "        }\n"
-        "        self.aorusPageFallbackColor = presentationData.theme.list.blocksBackgroundColor\n"
-        "        self.presentationDataPromise.set(.single(presentationData))\n",
+        "        self.aorusPageFallbackColor = presentationData.theme.list.blocksBackgroundColor\n",
         "members pane theme",
     )
-    text = _replace_once(
-        text,
-        "        self.listBackgroundView.tintColor = presentationData.theme.list.itemBlocksBackgroundColor\n"
-        "        self.listMaskView.tintColor = presentationData.theme.list.blocksBackgroundColor\n",
-        "        // AorusGram: clear, because the blur block laid behind it under Interface 2.0 is the\n"
-        "        // card now, and anything painted over that material flattens it. The mask keeps\n"
-        "        // the page colour it always had unless it has been taken over as the shape of the\n"
-        "        // page fill, where opaque white is what gives the template image an alpha to cut\n"
-        "        // with -- updateListBackground above has already decided which of the two it is.\n"
-        "        self.listBackgroundView.tintColor = AorusGlassPane.isEnabled ? UIColor.clear : presentationData.theme.list.itemBlocksBackgroundColor\n"
-        "        self.listMaskView.tintColor = self.aorusPageFillView != nil ? UIColor.white : self.aorusResolvedPageColor\n",
-        "members pane tints",
+    members_tints_13_5 = (
+        "        if self.animatesThemeChanges {\n"
+        "            transition.updateTintColor(view: self.listBackgroundView, color: presentationData.theme.list.itemBlocksBackgroundColor)\n"
+        "        } else {\n"
+        "            self.listBackgroundView.tintColor = presentationData.theme.list.itemBlocksBackgroundColor\n"
+        "        }\n"
+        "        // The corner masks follow a theme change as the list background does: a template image whose tint animates (v2's\n"
+        "        // coloured profile switching to the plain page as its tabs pin); today's sets it.\n"
+        "        let maskColor = self.islandMaskColor ?? presentationData.theme.list.blocksBackgroundColor\n"
+        "        if self.animatesThemeChanges {\n"
+        "            peerInfoApplyPageTint(view: self.listMaskView, color: maskColor, transition: transition)\n"
+        "        } else {\n"
+        "            self.listMaskView.tintColor = maskColor\n"
+        "        }\n"
     )
+    members_tints_old = (
+        "        self.listBackgroundView.tintColor = presentationData.theme.list.itemBlocksBackgroundColor\n"
+        "        self.listMaskView.tintColor = presentationData.theme.list.blocksBackgroundColor\n"
+    )
+    if members_tints_13_5 in text:
+        text = _replace_once(
+            text,
+            members_tints_13_5,
+            "        // AorusGram: clear, because the blur block laid behind it under Interface 2.0 is the\n"
+            "        // card now, and anything painted over that material flattens it. The mask keeps\n"
+            "        // the page colour it always had unless it has been taken over as the shape of the\n"
+            "        // page fill, where opaque white is what gives the template image an alpha to cut\n"
+            "        // with -- updateListBackground above has already decided which of the two it is.\n"
+            "        let aorusBgTint = AorusGlassPane.isEnabled ? UIColor.clear : presentationData.theme.list.itemBlocksBackgroundColor\n"
+            "        if self.animatesThemeChanges {\n"
+            "            transition.updateTintColor(view: self.listBackgroundView, color: aorusBgTint)\n"
+            "        } else {\n"
+            "            self.listBackgroundView.tintColor = aorusBgTint\n"
+            "        }\n"
+            "        let maskColor = self.aorusPageFillView != nil ? UIColor.white : (AorusGlassPane.isEnabled ? self.aorusResolvedPageColor : (self.islandMaskColor ?? presentationData.theme.list.blocksBackgroundColor))\n"
+            "        if self.animatesThemeChanges {\n"
+            "            peerInfoApplyPageTint(view: self.listMaskView, color: maskColor, transition: transition)\n"
+            "        } else {\n"
+            "            self.listMaskView.tintColor = maskColor\n"
+            "        }\n",
+            "members pane tints",
+        )
+    else:
+        text = _replace_once(
+            text,
+            members_tints_old,
+            "        // AorusGram: clear, because the blur block laid behind it under Interface 2.0 is the\n"
+            "        // card now, and anything painted over that material flattens it. The mask keeps\n"
+            "        // the page colour it always had unless it has been taken over as the shape of the\n"
+            "        // page fill, where opaque white is what gives the template image an alpha to cut\n"
+            "        // with -- updateListBackground above has already decided which of the two it is.\n"
+            "        self.listBackgroundView.tintColor = AorusGlassPane.isEnabled ? UIColor.clear : presentationData.theme.list.itemBlocksBackgroundColor\n"
+            "        self.listMaskView.tintColor = self.aorusPageFillView != nil ? UIColor.white : self.aorusResolvedPageColor\n",
+            "members pane tints",
+        )
+    members_frame_13_5 = (
+        "        transition.updateFrame(view: self.listBackgroundView, frame: listBackgroundFrame)\n"
+        "        transition.updateFrame(view: self.listMaskView, frame: listMaskFrame)\n"
+        "        transition.updateFrame(view: self.islandView, frame: listBackgroundFrame)\n"
+        "    }\n"
+    )
+    members_frame_old = (
+        "        transition.updateFrame(view: self.listBackgroundView, frame: listBackgroundFrame)\n"
+        "        transition.updateFrame(view: self.listMaskView, frame: listMaskFrame)\n"
+        "    }\n"
+    )
+    members_frame = members_frame_13_5 if members_frame_13_5 in text else members_frame_old
     text = _replace_once(
         text,
-        "        transition.updateFrame(view: self.listBackgroundView, frame: listBackgroundFrame)\n"
-        "        transition.updateFrame(view: self.listMaskView, frame: listMaskFrame)\n"
-        "    }\n",
-        "        transition.updateFrame(view: self.listBackgroundView, frame: listBackgroundFrame)\n"
-        "        transition.updateFrame(view: self.listMaskView, frame: listMaskFrame)\n"
-        "        self.aorusUpdateGlass(backgroundFrame: listBackgroundFrame, transition: transition)\n"
+        members_frame,
+        members_frame[:-6]
+        + "        self.aorusUpdateGlass(backgroundFrame: listBackgroundFrame, transition: transition)\n"
         "    }\n"
         "    \n"
         "    // AorusGram: the blur this pane's block is made of, and the page that shows through\n"
@@ -5712,7 +6016,9 @@ def _patch_groups_pane_glass(tg: Path) -> None:
     derived theme is routed in at the top of `update`, and the entry carries the page it was built
     for so that the list's merge can see a swipe to a paler photo as a change worth rebuilding.
     """
-    path = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/Panes/PeerInfoGroupsInCommonPaneNode.swift"
+    path = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoPanes/Sources/Panes/PeerInfoGroupsInCommonPaneNode.swift"
+    if not path.is_file():
+        path = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/Panes/PeerInfoGroupsInCommonPaneNode.swift"
     text = _read(path, "PeerInfoGroupsInCommonPaneNode.swift")
     if "aorusPageFillView" in text:
         print("InterfaceV2: groups pane already shows the page")
@@ -5724,87 +6030,107 @@ def _patch_groups_pane_glass(tg: Path) -> None:
             "import Display\n" + _GLASS_IMPORT + "import ComponentFlow\nimport AorusGramUI\n",
             "groups pane import",
         )
+    groups_cls_13_5 = "public final class PeerInfoGroupsInCommonPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerInfoIslandPane, ListViewItemNodeAccessibilityFocusHost {\n"
+    groups_cls_old = "final class PeerInfoGroupsInCommonPaneNode: ASDisplayNode, PeerInfoPaneNode {\n"
+    groups_cls = groups_cls_13_5 if groups_cls_13_5 in text else groups_cls_old
     text = _replace_once(
         text,
-        "final class PeerInfoGroupsInCommonPaneNode: ASDisplayNode, PeerInfoPaneNode {\n",
-        "final class PeerInfoGroupsInCommonPaneNode: ASDisplayNode, PeerInfoPaneNode, AorusPageBackdropPane {\n",
+        groups_cls,
+        groups_cls.replace(" {\n", ", AorusPageBackdropPane {\n", 1),
         "groups pane backdrop conformance",
     )
+    is_13_5_groups = "private enum GroupsInCommonListEntry:" in text
+    if not is_13_5_groups:
+        text = _replace_once(
+            text,
+            "private struct GroupsInCommonListEntry: Comparable, Identifiable {\n"
+            "    var index: Int\n"
+            "    var peer: EnginePeer\n",
+            "private struct GroupsInCommonListEntry: Comparable, Identifiable {\n"
+            "    var index: Int\n"
+            "    var peer: EnginePeer\n"
+            "    // AorusGram: which of the two inks this row was built for. Interface 2.0 takes a row's\n"
+            "    // colours from the page under the profile, and the page is whatever the avatar sampled to,\n"
+            "    // so a pale photo wants near-black labels where a dark one wants white. The list's merge\n"
+            "    // only rebuilds an entry it can see a difference in, and without this it can see none --\n"
+            "    // the group has not changed -- so paging to a photo the other side of readable would leave\n"
+            "    // the labels behind.\n"
+            "    //\n"
+            "    // Passed in rather than defaulted from the shared page slot. That slot belongs to\n"
+            "    // whichever profile laid out last, and an entry that reads it is stamped with a stranger's\n"
+            "    // ink the moment another profile is pushed over this one.\n"
+            "    var aorusPageIsDark: Bool\n",
+            "groups pane entry page",
+        )
+        text = _replace_once(
+            text,
+            "                entries.append(GroupsInCommonListEntry(index: entries.count, peer: EnginePeer(peer)))\n",
+            "                entries.append(GroupsInCommonListEntry(index: entries.count, peer: EnginePeer(peer), aorusPageIsDark: self.aorusPageIsDark))\n",
+            "groups pane entry ink",
+        )
+        text = _replace_once(
+            text,
+            "    static func ==(lhs: GroupsInCommonListEntry, rhs: GroupsInCommonListEntry) -> Bool {\n"
+            "        return lhs.peer == rhs.peer\n"
+            "    }\n",
+            "    static func ==(lhs: GroupsInCommonListEntry, rhs: GroupsInCommonListEntry) -> Bool {\n"
+            "        return lhs.peer == rhs.peer && lhs.aorusPageIsDark == rhs.aorusPageIsDark\n"
+            "    }\n",
+            "groups pane entry equality",
+        )
+    groups_item_13_5 = "            let item = ItemListPeerItem(presentationData: ItemListPresentationData(presentationData), dateTimeFormat:"
+    groups_item_old = "        return ItemListPeerItem(presentationData: ItemListPresentationData(presentationData), dateTimeFormat:"
+    if groups_item_13_5 in text:
+        text = _replace_once(
+            text,
+            groups_item_13_5,
+            "            // AorusGram: glass metrics and block style under Interface 2.0 so rows stay transparent over the blur block.\n"
+            "            let item = ItemListPeerItem(presentationData: ItemListPresentationData(presentationData), systemStyle: AorusGlassPane.isEnabled ? .glass : .legacy, dateTimeFormat:",
+            "groups pane item style",
+        )
+        text = _replace_once(
+            text,
+            "            }, hasTopStripe: false, hasBottomStripe: !isLast, noInsets: true, noCorners: true, style: .plain, displayBackground: false)\n",
+            "            }, hasTopStripe: false, hasBottomStripe: !isLast, noInsets: true, noCorners: true, style: AorusGlassPane.isEnabled ? .blocks : .plain, displayBackground: false)\n",
+            "groups pane item background",
+        )
+    else:
+        text = _replace_once(
+            text,
+            groups_item_old,
+            "        // AorusGram: the glass style's own metrics -- a row a point taller and its separator\n"
+            "        // held 16 off the right edge -- so this tab and the members tab, which is built from a\n"
+            "        // different item entirely, do not sit at two different rhythms inside the same profile.\n"
+            "        //\n"
+            "        // And the block style below, which is the whole of what stops this tab painting itself\n"
+            "        // black. `style` decides two colours inside ItemListPeerItem and nothing else -- the\n"
+            "        // row's fill and its separator. Every inset, corner and stripe comes from the\n"
+            "        // neighbours and from noInsets/noCorners, which are passed either way. Plain fills with\n"
+            "        // plainBackgroundColor, black under the dark theme, and a run of those rows covered the\n"
+            "        // glass card completely: the black oval this tab was photographed as. Blocks fills with\n"
+            "        // itemBlocksBackgroundColor, which under Interface 2.0's derived theme is the block\n"
+            "        // marker -- black at one 255th of an alpha, the same not-quite-nothing every other row\n"
+            "        // on the page paints -- so the glass below shows through. The separator moves from\n"
+            "        // itemPlainSeparatorColor to itemBlocksSeparatorColor, and the derived theme sets both\n"
+            "        // to the same hairline, so that half of the switch is a no-op by construction.\n"
+            "        //\n"
+            "        // Asking for displayBackground: false is what this did before, and it does nothing at\n"
+            "        // all: the item node sets backgroundNode.isHidden from it and then, five hundred lines\n"
+            "        // later in the same apply block, assigns it again from displayDecorations, which\n"
+            "        // defaults to true. The second assignment wins, so the fill was never hidden -- which\n"
+            "        // is why the tab went on being reported as black after it had supposedly been fixed.\n"
+            "        return ItemListPeerItem(presentationData: ItemListPresentationData(presentationData), systemStyle: AorusGlassPane.isEnabled ? .glass : .legacy, dateTimeFormat:",
+            "groups pane item style",
+        )
+        text = _replace_once(
+            text,
+            "        }, hasTopStripe: false, noInsets: true, noCorners: true, style: .plain)\n",
+            "        }, hasTopStripe: false, noInsets: true, noCorners: true, style: AorusGlassPane.isEnabled ? .blocks : .plain)\n",
+            "groups pane item background",
+        )
     text = _replace_once(
         text,
-        "private struct GroupsInCommonListEntry: Comparable, Identifiable {\n"
-        "    var index: Int\n"
-        "    var peer: EnginePeer\n",
-        "private struct GroupsInCommonListEntry: Comparable, Identifiable {\n"
-        "    var index: Int\n"
-        "    var peer: EnginePeer\n"
-        "    // AorusGram: which of the two inks this row was built for. Interface 2.0 takes a row's\n"
-        "    // colours from the page under the profile, and the page is whatever the avatar sampled to,\n"
-        "    // so a pale photo wants near-black labels where a dark one wants white. The list's merge\n"
-        "    // only rebuilds an entry it can see a difference in, and without this it can see none --\n"
-        "    // the group has not changed -- so paging to a photo the other side of readable would leave\n"
-        "    // the labels behind.\n"
-        "    //\n"
-        "    // Passed in rather than defaulted from the shared page slot. That slot belongs to\n"
-        "    // whichever profile laid out last, and an entry that reads it is stamped with a stranger's\n"
-        "    // ink the moment another profile is pushed over this one.\n"
-        "    var aorusPageIsDark: Bool\n",
-        "groups pane entry page",
-    )
-    text = _replace_once(
-        text,
-        "                entries.append(GroupsInCommonListEntry(index: entries.count, peer: EnginePeer(peer)))\n",
-        "                entries.append(GroupsInCommonListEntry(index: entries.count, peer: EnginePeer(peer), aorusPageIsDark: self.aorusPageIsDark))\n",
-        "groups pane entry ink",
-    )
-    text = _replace_once(
-        text,
-        "    static func ==(lhs: GroupsInCommonListEntry, rhs: GroupsInCommonListEntry) -> Bool {\n"
-        "        return lhs.peer == rhs.peer\n"
-        "    }\n",
-        "    static func ==(lhs: GroupsInCommonListEntry, rhs: GroupsInCommonListEntry) -> Bool {\n"
-        "        return lhs.peer == rhs.peer && lhs.aorusPageIsDark == rhs.aorusPageIsDark\n"
-        "    }\n",
-        "groups pane entry equality",
-    )
-    text = _replace_once(
-        text,
-        "        return ItemListPeerItem(presentationData: ItemListPresentationData(presentationData), dateTimeFormat:",
-        "        // AorusGram: the glass style's own metrics -- a row a point taller and its separator\n"
-        "        // held 16 off the right edge -- so this tab and the members tab, which is built from a\n"
-        "        // different item entirely, do not sit at two different rhythms inside the same profile.\n"
-        "        //\n"
-        "        // And the block style below, which is the whole of what stops this tab painting itself\n"
-        "        // black. `style` decides two colours inside ItemListPeerItem and nothing else -- the\n"
-        "        // row's fill and its separator. Every inset, corner and stripe comes from the\n"
-        "        // neighbours and from noInsets/noCorners, which are passed either way. Plain fills with\n"
-        "        // plainBackgroundColor, black under the dark theme, and a run of those rows covered the\n"
-        "        // glass card completely: the black oval this tab was photographed as. Blocks fills with\n"
-        "        // itemBlocksBackgroundColor, which under Interface 2.0's derived theme is the block\n"
-        "        // marker -- black at one 255th of an alpha, the same not-quite-nothing every other row\n"
-        "        // on the page paints -- so the glass below shows through. The separator moves from\n"
-        "        // itemPlainSeparatorColor to itemBlocksSeparatorColor, and the derived theme sets both\n"
-        "        // to the same hairline, so that half of the switch is a no-op by construction.\n"
-        "        //\n"
-        "        // Asking for displayBackground: false is what this did before, and it does nothing at\n"
-        "        // all: the item node sets backgroundNode.isHidden from it and then, five hundred lines\n"
-        "        // later in the same apply block, assigns it again from displayDecorations, which\n"
-        "        // defaults to true. The second assignment wins, so the fill was never hidden -- which\n"
-        "        // is why the tab went on being reported as black after it had supposedly been fixed.\n"
-        "        return ItemListPeerItem(presentationData: ItemListPresentationData(presentationData), systemStyle: AorusGlassPane.isEnabled ? .glass : .legacy, dateTimeFormat:",
-        "groups pane item style",
-    )
-    text = _replace_once(
-        text,
-        "        }, hasTopStripe: false, noInsets: true, noCorners: true, style: .plain)\n",
-        "        }, hasTopStripe: false, noInsets: true, noCorners: true, style: AorusGlassPane.isEnabled ? .blocks : .plain)\n",
-        "groups pane item background",
-    )
-    text = _replace_once(
-        text,
-        "    private let listBackgroundView: UIImageView\n"
         "    private let listMaskView: UIImageView\n",
-        "    private let listBackgroundView: UIImageView\n"
         "    private let listMaskView: UIImageView\n"
         "    // AorusGram: the peer whose page this pane sits on, in the form the tint is keyed by.\n"
         "    // Computed rather than stored: the pane is handed the id already and one form of it is\n"
@@ -5882,9 +6208,14 @@ def _patch_groups_pane_glass(tg: Path) -> None:
         "    }\n",
         "groups pane properties",
     )
+    groups_obs_anchor = (
+        "        self.listView.onVisibleWindowChanged = { [weak self] in\n"
+        if "        self.listView.onVisibleWindowChanged = { [weak self] in\n" in text
+        else "        self.listNode.visibleContentOffsetChanged = { [weak self] _, transition in\n"
+    )
     text = _replace_once(
         text,
-        "        self.listNode.visibleContentOffsetChanged = { [weak self] _, transition in\n",
+        groups_obs_anchor,
         "        // AorusGram: paging through a peer's avatars changes the page under the profile, and\n"
         "        // nothing tells a pane about it -- PeerInfoPaneWrapper.update memoises its parameters\n"
         "        // and a swipe between two photos changes none of them. Listened for here instead,\n"
@@ -5894,7 +6225,7 @@ def _patch_groups_pane_glass(tg: Path) -> None:
         "            self?.aorusPageDidChange()\n"
         "        }\n"
         "        \n"
-        "        self.listNode.visibleContentOffsetChanged = { [weak self] _, transition in\n",
+        + groups_obs_anchor,
         "groups pane page observer",
     )
     text = _replace_once(
@@ -5910,49 +6241,128 @@ def _patch_groups_pane_glass(tg: Path) -> None:
         "    }\n",
         "groups pane observer teardown",
     )
-    text = _replace_once(
-        text,
-        "        let isFirstLayout = self.currentParams == nil\n"
-        "        self.currentParams = (size, isScrollingLockedAtTop, presentationData)\n",
-        "        let isFirstLayout = self.currentParams == nil\n"
-        "        // AorusGram: the rows are built from whatever theme currentParams is holding, so the\n"
-        "        // derived one goes in here -- that is what gives them the white labels and hairline\n"
-        "        // separators of every section on the page above them.\n"
-        "        //\n"
-        "        // The underived one is kept as well, because the derivation depends on the page: the\n"
-        "        // ink is whatever reads over it, and a peer's photos are not all light or all dark.\n"
-        "        // Swiping to a pale avatar has to re-derive from that rather than from a theme whose\n"
-        "        // labels were already white for the photo before it -- deriving twice is a no-op.\n"
-        "        self.aorusPresentationData = presentationData\n"
-        "        var presentationData = presentationData\n"
-        "        if AorusGlassPane.isEnabled {\n"
-        "            presentationData = presentationData.withUpdated(theme: presentationData.theme.aorusGlassTheme(dark: self.aorusPageIsDark))\n"
+    groups_params_13_5 = (
+        "        let previousParams = self.currentParams\n"
+        "        let isFirstLayout = previousParams == nil\n"
+        "        let themeUpdated = previousParams.flatMap { $0.presentationData.theme !== presentationData.theme } ?? false\n"
+        "        let sideInsetUpdated = previousParams.flatMap { $0.sideInset != sideInset } ?? false\n"
+        "        self.currentParams = (size, topInset, sideInset, bottomInset, isScrollingLockedAtTop, presentationData)\n"
+    )
+    if groups_params_13_5 in text:
+        text = _replace_once(
+            text,
+            groups_params_13_5,
+            "        let previousParams = self.currentParams\n"
+            "        let isFirstLayout = previousParams == nil\n"
+            "        // AorusGram: derive the page theme before themeUpdated and currentParams so rows track the page ink.\n"
+            "        self.aorusPresentationData = presentationData\n"
+            "        var presentationData = presentationData\n"
+            "        if AorusGlassPane.isEnabled {\n"
+            "            presentationData = presentationData.withUpdated(theme: presentationData.theme.aorusGlassTheme(dark: self.aorusPageIsDark))\n"
+            "        }\n"
+            "        self.aorusPageFallbackColor = presentationData.theme.list.blocksBackgroundColor\n"
+            "        let themeUpdated = previousParams.flatMap { $0.presentationData.theme !== presentationData.theme } ?? false\n"
+            "        let sideInsetUpdated = previousParams.flatMap { $0.sideInset != sideInset } ?? false\n"
+            "        self.currentParams = (size, topInset, sideInset, bottomInset, isScrollingLockedAtTop, presentationData)\n",
+            "groups pane theme",
+        )
+    else:
+        text = _replace_once(
+            text,
+            "        let isFirstLayout = self.currentParams == nil\n"
+            "        self.currentParams = (size, isScrollingLockedAtTop, presentationData)\n",
+            "        let isFirstLayout = self.currentParams == nil\n"
+            "        // AorusGram: the rows are built from whatever theme currentParams is holding, so the\n"
+            "        // derived one goes in here -- that is what gives them the white labels and hairline\n"
+            "        // separators of every section on the page above them.\n"
+            "        //\n"
+            "        // The underived one is kept as well, because the derivation depends on the page: the\n"
+            "        // ink is whatever reads over it, and a peer's photos are not all light or all dark.\n"
+            "        // Swiping to a pale avatar has to re-derive from that rather than from a theme whose\n"
+            "        // labels were already white for the photo before it -- deriving twice is a no-op.\n"
+            "        self.aorusPresentationData = presentationData\n"
+            "        var presentationData = presentationData\n"
+            "        if AorusGlassPane.isEnabled {\n"
+            "            presentationData = presentationData.withUpdated(theme: presentationData.theme.aorusGlassTheme(dark: self.aorusPageIsDark))\n"
+            "        }\n"
+            "        self.aorusPageFallbackColor = presentationData.theme.list.blocksBackgroundColor\n"
+            "        self.currentParams = (size, isScrollingLockedAtTop, presentationData)\n",
+            "groups pane theme",
+        )
+    groups_tints_13_5 = (
+        "        if self.animatesThemeChanges {\n"
+        "            transition.updateTintColor(view: self.listBackgroundView, color: presentationData.theme.list.itemBlocksBackgroundColor)\n"
+        "        } else {\n"
+        "            self.listBackgroundView.tintColor = presentationData.theme.list.itemBlocksBackgroundColor\n"
         "        }\n"
-        "        self.aorusPageFallbackColor = presentationData.theme.list.blocksBackgroundColor\n"
-        "        self.currentParams = (size, isScrollingLockedAtTop, presentationData)\n",
-        "groups pane theme",
+        "        // The corner masks follow a theme change as the list background does: a template image whose tint animates (v2's\n"
+        "        // coloured profile switching to the plain page as its tabs pin); today's sets it.\n"
+        "        let maskColor = self.islandMaskColor ?? presentationData.theme.list.blocksBackgroundColor\n"
+        "        if self.animatesThemeChanges {\n"
+        "            peerInfoApplyPageTint(view: self.listMaskView, color: maskColor, transition: transition)\n"
+        "        } else {\n"
+        "            self.listMaskView.tintColor = maskColor\n"
+        "        }\n"
+    )
+    if groups_tints_13_5 in text:
+        text = _replace_once(
+            text,
+            groups_tints_13_5,
+            "        // AorusGram: clear under Interface 2.0 because the blur block behind it is the card now.\n"
+            "        let aorusBgTint = AorusGlassPane.isEnabled ? UIColor.clear : presentationData.theme.list.itemBlocksBackgroundColor\n"
+            "        if self.animatesThemeChanges {\n"
+            "            transition.updateTintColor(view: self.listBackgroundView, color: aorusBgTint)\n"
+            "        } else {\n"
+            "            self.listBackgroundView.tintColor = aorusBgTint\n"
+            "        }\n"
+            "        let maskColor = self.aorusPageFillView != nil ? UIColor.white : (AorusGlassPane.isEnabled ? self.aorusResolvedPageColor : (self.islandMaskColor ?? presentationData.theme.list.blocksBackgroundColor))\n"
+            "        if self.animatesThemeChanges {\n"
+            "            peerInfoApplyPageTint(view: self.listMaskView, color: maskColor, transition: transition)\n"
+            "        } else {\n"
+            "            self.listMaskView.tintColor = maskColor\n"
+            "        }\n",
+            "groups pane tints",
+        )
+    else:
+        text = _replace_once(
+            text,
+            "        self.listBackgroundView.tintColor = presentationData.theme.list.itemBlocksBackgroundColor\n"
+            "        self.listMaskView.tintColor = presentationData.theme.list.blocksBackgroundColor\n",
+            "        // AorusGram: clear, because the blur block laid behind it under Interface 2.0 is the card\n"
+            "        // now, and anything painted over that material flattens it. The mask keeps the page\n"
+            "        // colour it always had unless it has been taken over as the shape of the page fill,\n"
+            "        // where opaque white is what gives the template image an alpha to cut with --\n"
+            "        // updateListBackground above has already decided which of the two it is.\n"
+            "        self.listBackgroundView.tintColor = AorusGlassPane.isEnabled ? UIColor.clear : presentationData.theme.list.itemBlocksBackgroundColor\n"
+            "        self.listMaskView.tintColor = self.aorusPageFillView != nil ? UIColor.white : self.aorusResolvedPageColor\n",
+            "groups pane tints",
+        )
+    groups_frame_13_5 = (
+        "        transition.updateFrame(view: self.listBackgroundView, frame: listBackgroundFrame)\n"
+        "        transition.updateFrame(view: self.listMaskView, frame: listMaskFrame)\n"
+        "        transition.updateFrame(view: self.islandView, frame: listBackgroundFrame)\n"
+        "    }\n"
+    )
+    groups_frame_old = (
+        "        transition.updateFrame(view: self.listBackgroundView, frame: listBackgroundFrame)\n"
+        "        transition.updateFrame(view: self.listMaskView, frame: listMaskFrame)\n"
+        "    }\n"
+    )
+    groups_frame = groups_frame_13_5 if groups_frame_13_5 in text else groups_frame_old
+    groups_uses_mirrors = "self.listBackgroundMirror" in text
+    groups_bg_host = "self.listBackgroundMirror" if groups_uses_mirrors else "self.view"
+    groups_mask_host = "self.listMaskMirror" if groups_uses_mirrors else "self.view"
+    groups_size_expr = "self.listView.bounds.size" if groups_uses_mirrors else "self.listNode.visibleSize"
+    groups_params_update = (
+        "            self.currentParams = (currentParams.size, currentParams.topInset, currentParams.sideInset, currentParams.bottomInset, currentParams.isScrollingLockedAtTop, updated)\n"
+        if groups_uses_mirrors
+        else "            self.currentParams = (currentParams.size, currentParams.isScrollingLockedAtTop, updated)\n"
     )
     text = _replace_once(
         text,
-        "        self.listBackgroundView.tintColor = presentationData.theme.list.itemBlocksBackgroundColor\n"
-        "        self.listMaskView.tintColor = presentationData.theme.list.blocksBackgroundColor\n",
-        "        // AorusGram: clear, because the blur block laid behind it under Interface 2.0 is the card\n"
-        "        // now, and anything painted over that material flattens it. The mask keeps the page\n"
-        "        // colour it always had unless it has been taken over as the shape of the page fill,\n"
-        "        // where opaque white is what gives the template image an alpha to cut with --\n"
-        "        // updateListBackground above has already decided which of the two it is.\n"
-        "        self.listBackgroundView.tintColor = AorusGlassPane.isEnabled ? UIColor.clear : presentationData.theme.list.itemBlocksBackgroundColor\n"
-        "        self.listMaskView.tintColor = self.aorusPageFillView != nil ? UIColor.white : self.aorusResolvedPageColor\n",
-        "groups pane tints",
-    )
-    text = _replace_once(
-        text,
-        "        transition.updateFrame(view: self.listBackgroundView, frame: listBackgroundFrame)\n"
-        "        transition.updateFrame(view: self.listMaskView, frame: listMaskFrame)\n"
-        "    }\n",
-        "        transition.updateFrame(view: self.listBackgroundView, frame: listBackgroundFrame)\n"
-        "        transition.updateFrame(view: self.listMaskView, frame: listMaskFrame)\n"
-        "        self.aorusUpdateGlass(backgroundFrame: listBackgroundFrame, transition: transition)\n"
+        groups_frame,
+        groups_frame[:-6]
+        + "        self.aorusUpdateGlass(backgroundFrame: listBackgroundFrame, transition: transition)\n"
         "    }\n"
         "    \n"
         "    // AorusGram: the blur this pane's block is made of, and the page that shows through the\n"
@@ -5976,7 +6386,7 @@ def _patch_groups_pane_glass(tg: Path) -> None:
         "            glassView = AorusBlurBlockView()\n"
         "            glassView.frame = backgroundFrame\n"
         "            self.aorusGlassBackgroundView = glassView\n"
-        "            self.view.insertSubview(glassView, at: 0)\n"
+        f"            {groups_bg_host}.insertSubview(glassView, at: 0)\n"
         "        }\n"
         "        transition.updateFrame(view: glassView, frame: backgroundFrame)\n"
         "        glassView.update(\n"
@@ -6018,9 +6428,9 @@ def _patch_groups_pane_glass(tg: Path) -> None:
         "            self.listMaskView.removeFromSuperview()\n"
         "            self.listMaskView.tintColor = .white\n"
         "            fillView.mask = self.listMaskView\n"
-        "            self.view.addSubview(fillView)\n"
+        f"            {groups_mask_host}.addSubview(fillView)\n"
         "        }\n"
-        "        fillView.frame = CGRect(origin: CGPoint(), size: self.listNode.visibleSize)\n"
+        f"        fillView.frame = CGRect(origin: CGPoint(), size: {groups_size_expr})\n"
         "        if imageView.image !== pageImage {\n"
         "            imageView.image = pageImage\n"
         "        }\n"
@@ -6029,9 +6439,9 @@ def _patch_groups_pane_glass(tg: Path) -> None:
         "        // stretch of one image rather than two of different heights. With no backdrop found --\n"
         "        // which would mean the screen has not laid one out -- the pane's own bounds are the\n"
         "        // honest fallback rather than nothing at all.\n"
-        "        var imageFrame = CGRect(origin: CGPoint(), size: self.listNode.visibleSize)\n"
+        f"        var imageFrame = CGRect(origin: CGPoint(), size: {groups_size_expr})\n"
         "        if let backdropView = self.aorusPageBackdrop() {\n"
-        "            imageFrame = self.view.convert(backdropView.bounds, from: backdropView)\n"
+        "            imageFrame = fillView.convert(backdropView.bounds, from: backdropView)\n"
         "        }\n"
         "        imageView.frame = imageFrame\n"
         "    }\n"
@@ -6067,10 +6477,10 @@ def _patch_groups_pane_glass(tg: Path) -> None:
         "    // is the grey gutter that was photographed mid-swipe. Called from the wrapper ahead\n"
         "    // of its memo; one convert and one frame, so it costs nothing to call per frame.\n"
         "    func aorusUpdatePageBackdropPosition() {\n"
-        "        guard let imageView = self.aorusPageImageView, let backdropView = self.aorusPageBackdrop() else {\n"
+        "        guard let fillView = self.aorusPageFillView, let imageView = self.aorusPageImageView, let backdropView = self.aorusPageBackdrop() else {\n"
         "            return\n"
         "        }\n"
-        "        let imageFrame = self.view.convert(backdropView.bounds, from: backdropView)\n"
+        "        let imageFrame = fillView.convert(backdropView.bounds, from: backdropView)\n"
         "        if imageView.frame != imageFrame {\n"
         "            imageView.frame = imageFrame\n"
         "        }\n"
@@ -6089,8 +6499,8 @@ def _patch_groups_pane_glass(tg: Path) -> None:
         "            let aorusTheme = presentationData.theme.aorusGlassTheme(dark: self.aorusPageIsDark)\n"
         "            let updated = presentationData.withUpdated(theme: aorusTheme)\n"
         "            self.aorusPageFallbackColor = aorusTheme.list.blocksBackgroundColor\n"
-        "            self.currentParams = (currentParams.size, currentParams.isScrollingLockedAtTop, updated)\n"
-        "            if let state = self.state {\n"
+        + groups_params_update
+        + "            if let state = self.state {\n"
         "                self.updatePeers(state: state, presentationData: updated)\n"
         "            }\n"
         "        }\n"
@@ -6112,7 +6522,7 @@ def _patch_groups_pane_glass(tg: Path) -> None:
         "        fillView.mask = nil\n"
         "        fillView.removeFromSuperview()\n"
         "        self.listMaskView.tintColor = self.aorusResolvedPageColor\n"
-        "        self.view.addSubview(self.listMaskView)\n"
+        f"        {groups_mask_host}.addSubview(self.listMaskView)\n"
         "    }\n",
         "groups pane glass",
     )
@@ -6142,7 +6552,9 @@ def _patch_recommended_pane_glass(tg: Path) -> None:
     colours. The pane's own promise carries it the rest of the way, which is also how a swipe is
     answered while nobody is laying this pane out -- the notification re-pushes it.
     """
-    path = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/Panes/PeerInfoRecommendedPeersPane.swift"
+    path = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoPanes/Sources/Panes/PeerInfoRecommendedPeersPane.swift"
+    if not path.is_file():
+        path = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/Panes/PeerInfoRecommendedPeersPane.swift"
     text = _read(path, "PeerInfoRecommendedPeersPane.swift")
     if "aorusPageDidChange" in text:
         print("InterfaceV2: recommended peers pane already shows the page")
@@ -6259,21 +6671,53 @@ def _patch_recommended_pane_glass(tg: Path) -> None:
         "    }\n",
         "recommended pane observer teardown",
     )
-    text = _replace_once(
-        text,
+    rec_params_13_5 = (
         "        let isFirstLayout = self.currentParams == nil\n"
-        "        self.currentParams = (size, sideInset, bottomInset, isScrollingLockedAtTop, presentationData)\n",
+        "        let previousVisibleHeight = self.currentParams?.visibleHeight\n"
+        "        self.currentParams = (size, topInset, sideInset, bottomInset, visibleHeight, isScrollingLockedAtTop, presentationData)\n"
+    )
+    rec_params_old = (
         "        let isFirstLayout = self.currentParams == nil\n"
-        "        // AorusGram: the rows, the footer and the button are all built from whatever theme\n"
-        "        // goes in here, so the derived one goes in -- that is what gives them the white\n"
-        "        // labels and hairline separators of every section on the page above them.\n"
-        "        self.aorusPresentationData = presentationData\n"
-        "        var presentationData = presentationData\n"
-        "        if AorusGlassPane.isEnabled {\n"
-        "            presentationData = presentationData.withUpdated(theme: presentationData.theme.aorusGlassTheme(dark: self.aorusPageIsDark))\n"
-        "        }\n"
-        "        self.currentParams = (size, sideInset, bottomInset, isScrollingLockedAtTop, presentationData)\n",
-        "recommended pane theme",
+        "        self.currentParams = (size, sideInset, bottomInset, isScrollingLockedAtTop, presentationData)\n"
+    )
+    is_13_5_rec = rec_params_13_5 in text
+    if is_13_5_rec:
+        text = _replace_once(
+            text,
+            rec_params_13_5,
+            "        let isFirstLayout = self.currentParams == nil\n"
+            "        let previousVisibleHeight = self.currentParams?.visibleHeight\n"
+            "        // AorusGram: the rows, the footer and the button are all built from whatever theme\n"
+            "        // goes in here, so the derived one goes in -- that is what gives them the white\n"
+            "        // labels and hairline separators of every section on the page above them.\n"
+            "        self.aorusPresentationData = presentationData\n"
+            "        var presentationData = presentationData\n"
+            "        if AorusGlassPane.isEnabled {\n"
+            "            presentationData = presentationData.withUpdated(theme: presentationData.theme.aorusGlassTheme(dark: self.aorusPageIsDark))\n"
+            "        }\n"
+            "        self.currentParams = (size, topInset, sideInset, bottomInset, visibleHeight, isScrollingLockedAtTop, presentationData)\n",
+            "recommended pane theme",
+        )
+    else:
+        text = _replace_once(
+            text,
+            rec_params_old,
+            "        let isFirstLayout = self.currentParams == nil\n"
+            "        // AorusGram: the rows, the footer and the button are all built from whatever theme\n"
+            "        // goes in here, so the derived one goes in -- that is what gives them the white\n"
+            "        // labels and hairline separators of every section on the page above them.\n"
+            "        self.aorusPresentationData = presentationData\n"
+            "        var presentationData = presentationData\n"
+            "        if AorusGlassPane.isEnabled {\n"
+            "            presentationData = presentationData.withUpdated(theme: presentationData.theme.aorusGlassTheme(dark: self.aorusPageIsDark))\n"
+            "        }\n"
+            "        self.currentParams = (size, sideInset, bottomInset, isScrollingLockedAtTop, presentationData)\n",
+            "recommended pane theme",
+        )
+    rec_params_assign = (
+        "            self.currentParams = (currentParams.size, currentParams.topInset, currentParams.sideInset, currentParams.bottomInset, currentParams.visibleHeight, currentParams.isScrollingLockedAtTop, updated)\n"
+        if is_13_5_rec
+        else "            self.currentParams = (currentParams.size, currentParams.sideInset, currentParams.bottomInset, currentParams.isScrollingLockedAtTop, updated)\n"
     )
     text = _replace_once(
         text,
@@ -6288,8 +6732,8 @@ def _patch_recommended_pane_glass(tg: Path) -> None:
         "        }\n"
         "        let updated = presentationData.withUpdated(theme: presentationData.theme.aorusGlassTheme(dark: self.aorusPageIsDark))\n"
         "        if let currentParams = self.currentParams {\n"
-        "            self.currentParams = (currentParams.size, currentParams.sideInset, currentParams.bottomInset, currentParams.isScrollingLockedAtTop, updated)\n"
-        "        }\n"
+        + rec_params_assign
+        + "        }\n"
         "        self.presentationDataPromise.set(.single(updated))\n"
         "    }\n"
         "    \n"
@@ -8701,6 +9145,11 @@ _ROW_WASH_SITES = (
         "strongSelf.restrictionNode.backgroundColor = item.presentationData.theme.theme.list.itemBlocksBackgroundColor.withAlphaComponent(0.6)",
         "strongSelf.restrictionNode.backgroundColor = AorusGlassPane.rowWash(over: item.presentationData.theme.theme.list.itemBlocksBackgroundColor, ink: item.presentationData.theme.theme.list.itemPrimaryTextColor, alpha: 0.6)",
     ),
+    (
+        "submodules/ListMessageItem/Sources/ListMessageFileItemNode.swift",
+        "(strongSelf.restrictionNode.layer, theme.list.itemBlocksBackgroundColor.withAlphaComponent(0.6))",
+        "(strongSelf.restrictionNode.layer, AorusGlassPane.rowWash(over: theme.list.itemBlocksBackgroundColor, ink: theme.list.itemPrimaryTextColor, alpha: 0.6))",
+    ),
 )
 
 
@@ -8719,7 +9168,7 @@ def _patch_disabled_row_wash(tg: Path) -> None:
     for relative, old, new in _ROW_WASH_SITES:
         path = tg / relative
         text = _read(path, Path(relative).name)
-        if "AorusGlassPane.rowWash" in text:
+        if new in text:
             print(f"InterfaceV2: disabled row wash already applied in {Path(relative).name}")
             continue
         text = _replace_once(text, old, new, f"{Path(relative).name} disabled row wash")
@@ -9038,11 +9487,24 @@ def _patch_build(tg: Path) -> None:
         ["//submodules/TelegramUI/Components/GlassBackgroundComponent"],
         "ListSectionComponent",
     )
-    _add_build_deps(
-        tg / "submodules/ShareController/BUILD",
-        ["//submodules/TelegramUI/Components/GlassBackgroundComponent"],
-        "ShareController",
-    )
+    if (tg / "submodules/ShareController/Sources/ShareControllerNode.swift").is_file():
+        _add_build_deps(
+            tg / "submodules/ShareController/BUILD",
+            ["//submodules/TelegramUI/Components/GlassBackgroundComponent"],
+            "ShareController",
+        )
+    if (tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoData/BUILD").is_file():
+        _add_build_deps(
+            tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoData/BUILD",
+            ["//submodules/Display"],
+            "PeerInfoData",
+        )
+    if (tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoPanes/BUILD").is_file():
+        _add_build_deps(
+            tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoPanes/BUILD",
+            ["//submodules/AorusGramUI"],
+            "PeerInfoPanes",
+        )
     _add_build_deps(
         tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/BUILD",
         ["//submodules/TelegramUI/Components/GlassBackgroundComponent"],

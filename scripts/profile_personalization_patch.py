@@ -543,35 +543,63 @@ def _patch_profile_tabs_tint(tg: Path) -> None:
         print("GlassProfileTabs: HorizontalTabsComponent already patched")
         return
 
-    text = _replace_once(
-        text,
-        "    public let liftWhileSwitching: Bool\n"
-        "    \n"
-        "    public init(\n",
-        "    public let liftWhileSwitching: Bool\n"
-        "    /// AorusGram: the ink of the page this bar is drawn on, and whether that page is dark,\n"
-        "    /// for a bar whose page is not the theme's -- the profile under Interface 2.0. Nil keeps\n"
-        "    /// Telegram's colours and the theme's darkness, which every other bar does.\n"
-        "    public let aorusPageInk: UIColor?\n"
-        "    public let aorusPageIsDark: Bool?\n"
-        "    \n"
-        "    public init(\n",
-        "tabs page fields",
-    )
-    text = _replace_once(
-        text,
-        "        layout: Layout = .fill,\n"
-        "        liftWhileSwitching: Bool = true\n"
-        "    ) {\n",
-        "        layout: Layout = .fill,\n"
-        "        liftWhileSwitching: Bool = true,\n"
-        "        aorusPageInk: UIColor? = nil,\n"
-        "        aorusPageIsDark: Bool? = nil\n"
-        "    ) {\n"
-        "        self.aorusPageInk = aorusPageInk\n"
-        "        self.aorusPageIsDark = aorusPageIsDark\n",
-        "tabs page init",
-    )
+    if "    public let tintsTitles: Bool\n" in text:
+        text = _replace_once(
+            text,
+            "    public let tintsTitles: Bool\n\n    public init(\n",
+            "    public let tintsTitles: Bool\n"
+            "    /// AorusGram: the ink of the page this bar is drawn on, and whether that page is dark,\n"
+            "    /// for a bar whose page is not the theme's -- the profile under Interface 2.0. Nil keeps\n"
+            "    /// Telegram's colours and the theme's darkness, which every other bar does.\n"
+            "    public let aorusPageInk: UIColor?\n"
+            "    public let aorusPageIsDark: Bool?\n\n"
+            "    public init(\n",
+            "tabs page fields",
+        )
+        text = _replace_once(
+            text,
+            "        liftWhileSwitching: Bool = true,\n"
+            "        tintsTitles: Bool = false\n"
+            "    ) {\n",
+            "        liftWhileSwitching: Bool = true,\n"
+            "        tintsTitles: Bool = false,\n"
+            "        aorusPageInk: UIColor? = nil,\n"
+            "        aorusPageIsDark: Bool? = nil\n"
+            "    ) {\n"
+            "        self.aorusPageInk = aorusPageInk\n"
+            "        self.aorusPageIsDark = aorusPageIsDark\n",
+            "tabs page init",
+        )
+    else:
+        text = _replace_once(
+            text,
+            "    public let liftWhileSwitching: Bool\n"
+            "    \n"
+            "    public init(\n",
+            "    public let liftWhileSwitching: Bool\n"
+            "    /// AorusGram: the ink of the page this bar is drawn on, and whether that page is dark,\n"
+            "    /// for a bar whose page is not the theme's -- the profile under Interface 2.0. Nil keeps\n"
+            "    /// Telegram's colours and the theme's darkness, which every other bar does.\n"
+            "    public let aorusPageInk: UIColor?\n"
+            "    public let aorusPageIsDark: Bool?\n"
+            "    \n"
+            "    public init(\n",
+            "tabs page fields",
+        )
+        text = _replace_once(
+            text,
+            "        layout: Layout = .fill,\n"
+            "        liftWhileSwitching: Bool = true\n"
+            "    ) {\n",
+            "        layout: Layout = .fill,\n"
+            "        liftWhileSwitching: Bool = true,\n"
+            "        aorusPageInk: UIColor? = nil,\n"
+            "        aorusPageIsDark: Bool? = nil\n"
+            "    ) {\n"
+            "        self.aorusPageInk = aorusPageInk\n"
+            "        self.aorusPageIsDark = aorusPageIsDark\n",
+            "tabs page init",
+        )
     text = _replace_once(
         text,
         "        if lhs.liftWhileSwitching != rhs.liftWhileSwitching {\n"
@@ -602,12 +630,21 @@ def _patch_profile_tabs_tint(tg: Path) -> None:
         "    let isSelected: Bool\n    let aorusSelectedAccent: UIColor?\n",
         "tabs accent property",
     )
-    text = _replace_once(
-        text,
-        "    init(context: AccountContext?, theme: PresentationTheme, tab: HorizontalTabsComponent.Tab, isSelected: Bool, editing: Editing?) {\n",
-        "    init(context: AccountContext?, theme: PresentationTheme, tab: HorizontalTabsComponent.Tab, isSelected: Bool, editing: Editing?, aorusSelectedAccent: UIColor? = nil) {\n",
-        "tabs accent init",
-    )
+    item_init_13_5 = "    init(context: AccountContext?, theme: PresentationTheme, tab: HorizontalTabsComponent.Tab, isSelected: Bool, editing: Editing?, tintsTitles: Bool) {\n"
+    if item_init_13_5 in text:
+        text = _replace_once(
+            text,
+            item_init_13_5,
+            "    init(context: AccountContext?, theme: PresentationTheme, tab: HorizontalTabsComponent.Tab, isSelected: Bool, editing: Editing?, tintsTitles: Bool, aorusSelectedAccent: UIColor? = nil) {\n",
+            "tabs accent init",
+        )
+    else:
+        text = _replace_once(
+            text,
+            "    init(context: AccountContext?, theme: PresentationTheme, tab: HorizontalTabsComponent.Tab, isSelected: Bool, editing: Editing?) {\n",
+            "    init(context: AccountContext?, theme: PresentationTheme, tab: HorizontalTabsComponent.Tab, isSelected: Bool, editing: Editing?, aorusSelectedAccent: UIColor? = nil) {\n",
+            "tabs accent init",
+        )
     text = _replace_once(
         text,
         "        self.isSelected = isSelected\n",
@@ -621,18 +658,32 @@ def _patch_profile_tabs_tint(tg: Path) -> None:
         "        if lhs.aorusSelectedAccent != rhs.aorusSelectedAccent {\n            return false\n        }\n",
         "tabs accent equality",
     )
+    item_editing_13_5 = (
+        "                        editing: itemEditing,\n"
+        "                        tintsTitles: component.tintsTitles\n"
+        "                    )),\n"
+    )
     item_editing = (
         "                        editing: itemEditing\n"
         "                    )),\n"
     )
-    if text.count(item_editing) != 2:
+    if text.count(item_editing_13_5) == 2:
+        text = text.replace(
+            item_editing_13_5,
+            "                        editing: itemEditing,\n"
+            "                        tintsTitles: component.tintsTitles,\n"
+            "                        aorusSelectedAccent: component.aorusPageInk\n"
+            "                    )),\n",
+        )
+    elif text.count(item_editing) == 2:
+        text = text.replace(
+            item_editing,
+            "                        editing: itemEditing,\n"
+            "                        aorusSelectedAccent: component.aorusPageInk\n"
+            "                    )),\n",
+        )
+    else:
         raise RuntimeError("ProfilePersonalization: missing tab item copies anchor")
-    text = text.replace(
-        item_editing,
-        "                        editing: itemEditing,\n"
-        "                        aorusSelectedAccent: component.aorusPageInk\n"
-        "                    )),\n",
-    )
     text = _replace_once(
         text,
         "                    .foregroundColor: component.theme.chat.inputPanel.panelControlColor\n"

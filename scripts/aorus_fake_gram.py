@@ -119,7 +119,11 @@ def patch(tg: Path) -> None:
     if "let aorusLocalGramPurchase" not in text:
         text = replace(text, "            if let resellTooEarlyTimestamp = self.resellTooEarlyTimestamp {", '''            let aorusLocalGramPurchase = AorusFakeGramStore.isEnabled && (acceptedPrice?.currency == .ton || (acceptedPrice == nil && uniqueGift.resellAmounts?.contains(where: { $0.currency == .ton }) == true))
             if let resellTooEarlyTimestamp = self.resellTooEarlyTimestamp, !aorusLocalGramPurchase {''', "local gift form cooldown")
-        text = replace(text, "            guard let _ = self.buyForm else {", "            guard self.buyForm != nil || aorusLocalGramPurchase else {", "local gift form gate")
+        buy_form_13_5 = "            guard self.buyForm != nil || uniqueGift.flags.contains(.isOnchainSale) else {"
+        if buy_form_13_5 in text:
+            text = replace(text, buy_form_13_5, "            guard self.buyForm != nil || uniqueGift.flags.contains(.isOnchainSale) || aorusLocalGramPurchase else {", "local gift form gate")
+        else:
+            text = replace(text, "            guard let _ = self.buyForm else {", "            guard self.buyForm != nil || aorusLocalGramPurchase else {", "local gift form gate")
         path.write_text(text)
 
     path = tg / "submodules/TelegramUI/Components/Stars/StarsTransactionsScreen/Sources/StarsTransactionsScreen.swift"

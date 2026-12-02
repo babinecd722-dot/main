@@ -1308,16 +1308,26 @@ def patch_forward_preserved_deleted(tg: Path) -> None:
     text = path.read_text(encoding="utf-8")
     if "aorusPreservedDeleted" in text:
         return
-    helper = "private func forwardedMessageToBeReuploaded(transaction: Transaction, id: MessageId) -> Message? {"
+    helper_13_5 = "func forwardedMessageToBeReuploaded(transaction: Transaction, id: MessageId) -> Message? {"
+    helper_old = "private func forwardedMessageToBeReuploaded(transaction: Transaction, id: MessageId) -> Message? {"
+    helper = helper_13_5 if text.count(helper_13_5) == 1 else helper_old
     definition = 'private func aorusPreservedDeleted(_ message: Message) -> Bool {\n    return message.text.hasSuffix("\\u{2063}\\u{2064}")\n}\n\n'
-    decision = "        if message.id.namespace != Namespaces.Message.Cloud && !Namespaces.Message.allEphemeral.contains(message.id.namespace) {"
+    decision_13_5 = "        if forwardSourceId(transaction: transaction, sourceMessage: message) == nil {"
+    decision_old = "        if message.id.namespace != Namespaces.Message.Cloud && !Namespaces.Message.allEphemeral.contains(message.id.namespace) {"
+    is_13_5_dec = text.count(decision_13_5) == 1
+    decision = decision_13_5 if is_13_5_dec else decision_old
+    decision_repl = (
+        "        if aorusPreservedDeleted(message) || forwardSourceId(transaction: transaction, sourceMessage: message) == nil {"
+        if is_13_5_dec
+        else "        if aorusPreservedDeleted(message) || (message.id.namespace != Namespaces.Message.Cloud && !Namespaces.Message.allEphemeral.contains(message.id.namespace)) {"
+    )
     anchor = "                    var text = sourceMessage.text\n"
     attributes = "attributes: forwardCopyRequestedAttributes(sourceAttributes: sourceMessage.attributes, forwardAttributes: forwardAttributes, hidesCaption: hidesCaption)"
     for value in (helper, decision, anchor, attributes):
         if text.count(value) != 1:
             raise RuntimeError(f"ForwardDeleted: 13.0 anchor is not unique: {value[:90]}")
     text = text.replace(helper, definition + helper, 1)
-    text = text.replace(decision, "        if aorusPreservedDeleted(message) || (message.id.namespace != Namespaces.Message.Cloud && !Namespaces.Message.allEphemeral.contains(message.id.namespace)) {", 1)
+    text = text.replace(decision, decision_repl, 1)
     text = text.replace(anchor,
         "                    let aorusDeleted = aorusPreservedDeleted(sourceMessage)\n"
         "                    if aorusDeleted, let media = sourceMessage.media.first { mediaReference = .standalone(media: media) }\n"
@@ -1325,7 +1335,7 @@ def patch_forward_preserved_deleted(tg: Path) -> None:
         "                    var text = aorusDeleted ? String(sourceMessage.text.dropLast(2)) : sourceMessage.text\n", 1)
     text = text.replace(attributes, attributes.replace("sourceMessage.attributes", "aorusSourceAttributes"), 1)
     path.write_text(text, encoding="utf-8")
-    print("ForwardDeleted: preserved messages use the native 13.0 forwarding flow")
+    print("ForwardDeleted: preserved messages use the native forwarding flow")
 
 
 def patch_deleted_messages_interception(tg: Path) -> None:
@@ -1775,7 +1785,7 @@ def patch_client_spoof_app_version(tg: Path) -> None:
         tg / "submodules/BuildConfig/Sources/BuildConfig.swift",
         tg / "Telegram/Telegram-iOS/BuildConfig.swift",
     ]
-    official_version = "13.2"
+    official_version = "13.5"
 
     for vpath in version_candidates:
         if not vpath.is_file():
@@ -2021,9 +2031,9 @@ def patch_max_media_quality(tg: Path) -> None:
             )
             t = t.replace(needle, replacement, 1)
             t = t.replace(
-                "        let maxSize = CGSize(width: qualityPreset.maximumDimensions, height: qualityPreset.maximumDimensions)\n",
-                "        let maxDimension: CGFloat = (aorusMaxMediaQuality && qualityPreset == .compressedVeryHigh) ? 2160.0 : qualityPreset.maximumDimensions\n"
-                "        let maxSize = CGSize(width: maxDimension, height: maxDimension)\n",
+                "            let maxSize = CGSize(width: qualityPreset.maximumDimensions, height: qualityPreset.maximumDimensions)\n",
+                "            let maxDimension: CGFloat = (aorusMaxMediaQuality && qualityPreset == .compressedVeryHigh) ? 1920.0 : qualityPreset.maximumDimensions\n"
+                "            let maxSize = CGSize(width: maxDimension, height: maxDimension)\n",
                 1,
             )
             t = t.replace(
@@ -2034,7 +2044,7 @@ def patch_max_media_quality(tg: Path) -> None:
                 "        if isAvatar {\n",
                 "        audioNumberOfChannels = qualityPreset.audioChannelsCount\n"
                 "        if aorusMaxMediaQuality && qualityPreset == .compressedVeryHigh {\n"
-                "            videoBitrate = max(videoBitrate, 12000)\n"
+                "            videoBitrate = max(videoBitrate, 8500)\n"
                 "            audioBitrate = max(audioBitrate, 128)\n"
                 "            audioNumberOfChannels = max(audioNumberOfChannels, 2)\n"
                 "        }\n"
@@ -2042,7 +2052,7 @@ def patch_max_media_quality(tg: Path) -> None:
                 "        useHEVC = false\n"
                 "    } else {\n"
                 "        if aorusMaxMediaQuality && !isAvatar && !isSticker {\n"
-                "            let maxSize = CGSize(width: 2160.0, height: 2160.0)\n"
+                "            let maxSize = CGSize(width: 1920.0, height: 1920.0)\n"
                 "            var resultSize = values.originalDimensions.cgSize\n"
                 "            if let cropRect = values.cropRect, !cropRect.isEmpty {\n"
                 "                resultSize = targetSize(cropSize: cropRect.size.aspectFitted(maxSize), rotateSideward: values.cropOrientation?.isSideward ?? false)\n"
@@ -2051,10 +2061,28 @@ def patch_max_media_quality(tg: Path) -> None:
                 "            }\n"
                 "            width = Int(resultSize.width)\n"
                 "            height = Int(resultSize.height)\n"
-                "            videoBitrate = max(videoBitrate, 12000)\n"
+                "            videoBitrate = max(videoBitrate, 8500)\n"
                 "            audioBitrate = max(audioBitrate, 128)\n"
                 "            audioNumberOfChannels = max(audioNumberOfChannels, 2)\n"
                 "        } else if isAvatar {\n",
+                1,
+            )
+            # Cap keyframe interval to <= 2s so phone-recorded videos seek and
+            # play smoothly both while streaming and when cached on disk.
+            t = t.replace(
+                "            AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main_AutoLevel\n"
+                "        ]\n",
+                "            AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main_AutoLevel,\n"
+                "            AVVideoMaxKeyFrameIntervalDurationKey: 2.0\n"
+                "        ]\n",
+                1,
+            )
+            t = t.replace(
+                "            AVVideoH264EntropyModeKey: AVVideoH264EntropyModeCABAC\n"
+                "        ]\n",
+                "            AVVideoH264EntropyModeKey: AVVideoH264EntropyModeCABAC,\n"
+                "            AVVideoMaxKeyFrameIntervalDurationKey: 2.0\n"
+                "        ]\n",
                 1,
             )
         if t != orig:
@@ -3146,7 +3174,7 @@ def patch_chat_context_menu_media_metadata(tg: Path) -> None:
 
 
 def patch_chat_message_tap_gestures(tg: Path) -> None:
-    """Double-tap-to-copy and triple-tap-to-delete on message bubbles.
+    """Double-tap-to-copy and triple-tap-to-delete on message bubbles and standalone items.
 
     Both are opt-in (gated by aorusgram_feature_double_copy /
     aorusgram_feature_triple_delete) so when off the native tap behaviour
@@ -3154,75 +3182,373 @@ def patch_chat_message_tap_gestures(tg: Path) -> None:
 
     The shared TapLongTapOrDoubleTapGestureRecognizer only emits .tap and
     .doubleTap, so a triple tap surfaces as a .tap landing shortly after a
-    .doubleTap — we detect that timing window. When both options are on, the
-    double-tap copy is deferred ~0.45s so a pending third tap can cancel it and
-    delete instead, keeping the two gestures cleanly distinct.
+    .doubleTap — we detect that timing window.
+
+    Fixes applied for deleted messages (\\u{2063}\\u{2064}) and all message kinds:
+      1. When triple-tap-delete is on and double-tap-copy is off, defer native
+         double-tap reactions by 0.38s (and skip them entirely on already-deleted
+         messages) so Tap 2 never pops a reaction/context menu that eats Tap 3.
+      2. In `recognizer.tapActionAtPoint`, return `.waitForSingleTap` immediately
+         during the post-double-tap window so Tap 3 fires with zero 0.16s delay,
+         and return `.waitForDoubleTap` on deleted media/links so Tap 1+2 can
+         form a `.doubleTap`.
+      3. Delete already-deleted messages locally (`.forLocalPeer`) via
+         `.startStandalone()` and include full album groups when appropriate;
+         strip `\\u{2063}\\u{2064}` before double-tap copying.
+      4. Also support triple-tap delete on deleted file bubbles
+         (`ChatMessageInteractiveFileNode`), stickers (`ChatMessageStickerItemNode`,
+         `ChatMessageAnimatedStickerItemNode`), and round videos
+         (`ChatMessageInstantVideoItemNode`, `ChatMessageInteractiveInstantVideoNode`).
     """
     path = tg / "submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift"
     if not path.is_file():
         print("TapGestures: ChatMessageBubbleItemNode.swift not found, skip")
         return
     t = path.read_text(encoding="utf-8")
-    sentinel = "// AorusGram: tap gestures v2"
-    if sentinel in t:
-        print("TapGestures: already injected")
-        return
+    sentinel = "// AorusGram: tap gestures v3"
+    if sentinel not in t:
+        # 1) Stored state, injected just before the gesture handler.
+        method_anchor = "    @objc private func tapLongTapOrDoubleTapGesture(_ recognizer: TapLongTapOrDoubleTapGestureRecognizer) {"
+        if method_anchor not in t:
+            raise RuntimeError("TapGestures: method anchor not found in ChatMessageBubbleItemNode.swift")
+        state_decl = (
+            "    " + sentinel + "\n"
+            "    private var _agLastDoubleTapTime: Double = 0\n"
+            "    private var _agPendingCopy: DispatchWorkItem?\n"
+            "    private var _agPendingDoubleTap: DispatchWorkItem?\n"
+            + method_anchor
+        )
+        t = t.replace(method_anchor, state_decl, 1)
 
-    # 1) Stored state, injected just before the gesture handler.
-    method_anchor = "    @objc private func tapLongTapOrDoubleTapGesture(_ recognizer: TapLongTapOrDoubleTapGestureRecognizer) {"
-    if method_anchor not in t:
-        print("TapGestures: method anchor not found — skipped")
-        return
-    state_decl = (
-        "    " + sentinel + "\n"
-        "    private var _agLastDoubleTapTime: Double = 0\n"
-        "    private var _agPendingCopy: DispatchWorkItem?\n"
-        + method_anchor
-    )
-    t = t.replace(method_anchor, state_decl, 1)
+        # 2) Recognizer tapActionAtPoint: instant Tap 3 + allow double-tap on deleted media/links.
+        tap_action_anchor = (
+            "                for contentNode in strongSelf.contentNodes {\n"
+            "                    let contentNodePoint = strongSelf.view.convert(point, to: contentNode.view)\n"
+            "                    let tapAction = contentNode.tapActionAtPoint(contentNodePoint, gesture: .tap, isEstimating: true)\n"
+            "                    switch tapAction.content {\n"
+            "                    case .none:\n"
+            "                        if let _ = strongSelf.item?.controllerInteraction.tapMessage {\n"
+            "                            return .waitForSingleTap\n"
+            "                        }\n"
+            "                        break\n"
+            "                    case .ignore:\n"
+            "                        return .fail\n"
+            "                    case .url, .phone, .peerMention, .textMention, .botCommand, .hashtag, .instantPage, .wallpaper, .theme, .call, .conferenceCall, .openMessage, .timecode, .bankCard, .tonAddress, .tooltip, .openPollResults, .copy, .largeEmoji, .customEmoji, .date, .custom, .externalInstantPage:\n"
+            "                        return .waitForSingleTap\n"
+            "                    }\n"
+            "                }\n"
+        )
+        tap_action_replacement = (
+            "                let _agTripleDeleteRec = UserDefaults.standard.bool(forKey: \"aorusgram_feature_triple_delete\")\n"
+            "                if _agTripleDeleteRec && CFAbsoluteTimeGetCurrent() - strongSelf._agLastDoubleTapTime < 0.85 {\n"
+            "                    return .waitForSingleTap\n"
+            "                }\n"
+            "                let _agDeletedItemRec = strongSelf.item?.message.text.hasSuffix(\"\\u{2063}\\u{2064}\") ?? false\n"
+            "                for contentNode in strongSelf.contentNodes {\n"
+            "                    let contentNodePoint = strongSelf.view.convert(point, to: contentNode.view)\n"
+            "                    let tapAction = contentNode.tapActionAtPoint(contentNodePoint, gesture: .tap, isEstimating: true)\n"
+            "                    switch tapAction.content {\n"
+            "                    case .none:\n"
+            "                        if let _ = strongSelf.item?.controllerInteraction.tapMessage {\n"
+            "                            return .waitForSingleTap\n"
+            "                        }\n"
+            "                        break\n"
+            "                    case .ignore:\n"
+            "                        return .fail\n"
+            "                    case .url, .phone, .peerMention, .textMention, .botCommand, .hashtag, .instantPage, .wallpaper, .theme, .call, .conferenceCall, .openMessage, .timecode, .bankCard, .tonAddress, .tooltip, .openPollResults, .copy, .largeEmoji, .customEmoji, .date, .custom, .externalInstantPage:\n"
+            "                        return (_agTripleDeleteRec && _agDeletedItemRec) ? .waitForDoubleTap : .waitForSingleTap\n"
+            "                    }\n"
+            "                }\n"
+        )
+        if tap_action_anchor not in t:
+            raise RuntimeError("TapGestures: tapActionAtPoint anchor not found in ChatMessageBubbleItemNode.swift")
+        t = t.replace(tap_action_anchor, tap_action_replacement, 1)
 
-    # 2) Handling, injected at the very start of the `.ended` branch.
-    ended_anchor = (
-        "        case .ended:\n"
-        "            if let (gesture, location) = recognizer.lastRecognizedGestureAndLocation, let item = self.item {\n"
-    )
-    if ended_anchor not in t:
-        print("TapGestures: .ended anchor not found — skipped (state decl already applied)")
+        # 3) Handling, injected at the very start of the `.ended` branch.
+        ended_anchor = (
+            "        case .ended:\n"
+            "            if let (gesture, location) = recognizer.lastRecognizedGestureAndLocation, let item = self.item {\n"
+        )
+        if ended_anchor not in t:
+            raise RuntimeError("TapGestures: .ended anchor not found in ChatMessageBubbleItemNode.swift")
+        injection = (
+            ended_anchor
+            + "                let _agUD = UserDefaults.standard\n"
+            + "                let _agDoubleCopy = _agUD.bool(forKey: \"aorusgram_feature_double_copy\")\n"
+            + "                let _agTripleDelete = _agUD.bool(forKey: \"aorusgram_feature_triple_delete\")\n"
+            + "                if _agDoubleCopy || _agTripleDelete {\n"
+            + "                    if case .doubleTap = gesture {\n"
+            + "                        self._agLastDoubleTapTime = CFAbsoluteTimeGetCurrent()\n"
+            + "                        self._agPendingCopy?.cancel(); self._agPendingCopy = nil\n"
+            + "                        self._agPendingDoubleTap?.cancel(); self._agPendingDoubleTap = nil\n"
+            + "                        if _agDoubleCopy {\n"
+            + "                            let _agRawText = item.message.text\n"
+            + "                            let _agText = _agRawText.hasSuffix(\"\\u{2063}\\u{2064}\") ? String(_agRawText.dropLast(2)) : _agRawText\n"
+            + "                            let _agCopy = { if !_agText.isEmpty { item.controllerInteraction.copyText(_agText) } }\n"
+            + "                            if _agTripleDelete {\n"
+            + "                                let _agWI = DispatchWorkItem(block: _agCopy)\n"
+            + "                                self._agPendingCopy = _agWI\n"
+            + "                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: _agWI)\n"
+            + "                            } else {\n"
+            + "                                _agCopy()\n"
+            + "                            }\n"
+            + "                            self.mainContainerNode.cancelGesture()\n"
+            + "                            return\n"
+            + "                        } else if _agTripleDelete {\n"
+            + "                            self.mainContainerNode.cancelGesture()\n"
+            + "                            if !item.message.text.hasSuffix(\"\\u{2063}\\u{2064}\") {\n"
+            + "                                let _agDT = DispatchWorkItem { [weak self] in\n"
+            + "                                    guard let strongSelf = self, let currentItem = strongSelf.item else { return }\n"
+            + "                                    if let action = strongSelf.gestureRecognized(gesture: .doubleTap, location: location, recognizer: nil) {\n"
+            + "                                        switch action {\n"
+            + "                                        case let .action(f): f.action()\n"
+            + "                                        case let .optionalAction(f): f()\n"
+            + "                                        case let .openContextMenu(openContextMenu):\n"
+            + "                                            if canAddMessageReactions(message: EngineMessage(openContextMenu.tapMessage)) {\n"
+            + "                                                currentItem.controllerInteraction.updateMessageReaction(openContextMenu.tapMessage, .default, false, nil)\n"
+            + "                                            } else {\n"
+            + "                                                currentItem.controllerInteraction.openMessageContextMenu(openContextMenu.tapMessage, openContextMenu.selectAll, strongSelf, openContextMenu.subFrame, nil, nil)\n"
+            + "                                            }\n"
+            + "                                        }\n"
+            + "                                    } else if canAddMessageReactions(message: EngineMessage(currentItem.message)) {\n"
+            + "                                        currentItem.controllerInteraction.updateMessageReaction(currentItem.message, .default, false, nil)\n"
+            + "                                    }\n"
+            + "                                }\n"
+            + "                                self._agPendingDoubleTap = _agDT\n"
+            + "                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.38, execute: _agDT)\n"
+            + "                            }\n"
+            + "                            return\n"
+            + "                        }\n"
+            + "                    } else if case .tap = gesture, _agTripleDelete, CFAbsoluteTimeGetCurrent() - self._agLastDoubleTapTime < 0.85 {\n"
+            + "                        self._agLastDoubleTapTime = 0\n"
+            + "                        self._agPendingCopy?.cancel(); self._agPendingCopy = nil\n"
+            + "                        self._agPendingDoubleTap?.cancel(); self._agPendingDoubleTap = nil\n"
+            + "                        let _agAlreadyDeleted = item.message.text.hasSuffix(\"\\u{2063}\\u{2064}\")\n"
+            + "                        let _agTargetIds: [MessageId]\n"
+            + "                        if case let .group(messages) = item.content {\n"
+            + "                            let _agDeletedIds = messages.map(\\.0).filter { $0.text.hasSuffix(\"\\u{2063}\\u{2064}\") }.map(\\.id)\n"
+            + "                            _agTargetIds = _agDeletedIds.isEmpty ? [item.message.id] : _agDeletedIds\n"
+            + "                        } else {\n"
+            + "                            _agTargetIds = [item.message.id]\n"
+            + "                        }\n"
+            + "                        UIImpactFeedbackGenerator(style: .light).impactOccurred()\n"
+            + "                        let _ = item.context.engine.messages.deleteMessagesInteractively(messageIds: _agTargetIds, type: _agAlreadyDeleted ? .forLocalPeer : .forEveryone).startStandalone()\n"
+            + "                        return\n"
+            + "                    }\n"
+            + "                }\n"
+        )
+        t = t.replace(ended_anchor, injection, 1)
         path.write_text(t, encoding="utf-8")
-        return
-    injection = (
-        ended_anchor
-        + "                let _agUD = UserDefaults.standard\n"
-        + "                let _agDoubleCopy = _agUD.bool(forKey: \"aorusgram_feature_double_copy\")\n"
-        + "                let _agTripleDelete = _agUD.bool(forKey: \"aorusgram_feature_triple_delete\")\n"
-        + "                if _agDoubleCopy || _agTripleDelete {\n"
-        + "                    if case .doubleTap = gesture {\n"
-        + "                        self._agLastDoubleTapTime = CFAbsoluteTimeGetCurrent()\n"
-        + "                        self._agPendingCopy?.cancel(); self._agPendingCopy = nil\n"
-        + "                        if _agDoubleCopy {\n"
-        + "                            let _agText = item.message.text\n"
-        + "                            let _agCopy = { if !_agText.isEmpty { item.controllerInteraction.copyText(_agText) } }\n"
-        + "                            if _agTripleDelete {\n"
-        + "                                let _agWI = DispatchWorkItem(block: _agCopy)\n"
-        + "                                self._agPendingCopy = _agWI\n"
-        + "                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: _agWI)\n"
-        + "                            } else {\n"
-        + "                                _agCopy()\n"
-        + "                            }\n"
-        + "                            self.mainContainerNode.cancelGesture()\n"
-        + "                            return\n"
-        + "                        }\n"
-        + "                    } else if case .tap = gesture, _agTripleDelete, CFAbsoluteTimeGetCurrent() - self._agLastDoubleTapTime < 0.6 {\n"
-        + "                        self._agLastDoubleTapTime = 0\n"
-        + "                        self._agPendingCopy?.cancel(); self._agPendingCopy = nil\n"
-        + "                        let _ = item.context.engine.messages.deleteMessagesInteractively(messageIds: [item.message.id], type: .forEveryone).start()\n"
-        + "                        return\n"
-        + "                    }\n"
-        + "                }\n"
-    )
-    t = t.replace(ended_anchor, injection, 1)
-    path.write_text(t, encoding="utf-8")
-    print("TapGestures: injected double-tap-copy / triple-tap-delete")
+        print("TapGestures: injected v3 double-tap-copy / triple-tap-delete into ChatMessageBubbleItemNode")
+    else:
+        print("TapGestures: ChatMessageBubbleItemNode already patched")
+
+    # --- ChatMessageInteractiveFileNode: allow triple-tap deletion on deleted file bubbles ---
+    file_path = tg / "submodules/TelegramUI/Components/Chat/ChatMessageInteractiveFileNode/Sources/ChatMessageInteractiveFileNode.swift"
+    if file_path.is_file():
+        ft = file_path.read_text(encoding="utf-8")
+        file_sentinel = "// AorusGram: deleted file triple-tap delete v1"
+        if file_sentinel not in ft:
+            f_anchor = (
+                "    @objc private func fileTap(_ recognizer: UITapGestureRecognizer) {\n"
+                "        if case .ended = recognizer.state {\n"
+                "            if let streamingCacheStatusFrame = self.streamingCacheStatusFrame, streamingCacheStatusFrame.contains(recognizer.location(in: self.view)) {\n"
+                "                self.cacheProgressPressed()\n"
+                "            } else {\n"
+                "                self.progressPressed()\n"
+                "            }\n"
+                "        }\n"
+                "    }\n"
+            )
+            f_replacement = (
+                "    " + file_sentinel + "\n"
+                "    private var _agFileTapCount: Int = 0\n"
+                "    private var _agFileLastTapTime: Double = 0\n"
+                "    private var _agFilePendingTap: DispatchWorkItem?\n"
+                "    @objc private func fileTap(_ recognizer: UITapGestureRecognizer) {\n"
+                "        if case .ended = recognizer.state {\n"
+                "            let location = recognizer.location(in: self.view)\n"
+                "            if UserDefaults.standard.bool(forKey: \"aorusgram_feature_triple_delete\"),\n"
+                "               let context = self.context,\n"
+                "               let message = self.message,\n"
+                "               message.text.hasSuffix(\"\\u{2063}\\u{2064}\") {\n"
+                "                let now = CFAbsoluteTimeGetCurrent()\n"
+                "                if now - self._agFileLastTapTime < 0.65 {\n"
+                "                    self._agFileTapCount += 1\n"
+                "                } else {\n"
+                "                    self._agFileTapCount = 1\n"
+                "                }\n"
+                "                self._agFileLastTapTime = now\n"
+                "                self._agFilePendingTap?.cancel()\n"
+                "                self._agFilePendingTap = nil\n"
+                "                if self._agFileTapCount >= 3 {\n"
+                "                    self._agFileTapCount = 0\n"
+                "                    self._agFileLastTapTime = 0\n"
+                "                    UIImpactFeedbackGenerator(style: .light).impactOccurred()\n"
+                "                    let _ = context.engine.messages.deleteMessagesInteractively(messageIds: [message.id], type: .forLocalPeer).startStandalone()\n"
+                "                    return\n"
+                "                }\n"
+                "                if self._agFileTapCount == 1 {\n"
+                "                    let work = DispatchWorkItem { [weak self] in\n"
+                "                        guard let strongSelf = self else { return }\n"
+                "                        strongSelf._agFileTapCount = 0\n"
+                "                        if let streamingCacheStatusFrame = strongSelf.streamingCacheStatusFrame, streamingCacheStatusFrame.contains(location) {\n"
+                "                            strongSelf.cacheProgressPressed()\n"
+                "                        } else {\n"
+                "                            strongSelf.progressPressed()\n"
+                "                        }\n"
+                "                    }\n"
+                "                    self._agFilePendingTap = work\n"
+                "                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: work)\n"
+                "                }\n"
+                "                return\n"
+                "            }\n"
+                "            if let streamingCacheStatusFrame = self.streamingCacheStatusFrame, streamingCacheStatusFrame.contains(location) {\n"
+                "                self.cacheProgressPressed()\n"
+                "            } else {\n"
+                "                self.progressPressed()\n"
+                "            }\n"
+                "        }\n"
+                "    }\n"
+            )
+            if f_anchor not in ft:
+                raise RuntimeError("TapGestures: fileTap anchor not found in ChatMessageInteractiveFileNode.swift")
+            ft = ft.replace(f_anchor, f_replacement, 1)
+            file_path.write_text(ft, encoding="utf-8")
+            print("TapGestures: injected deleted-file triple-tap delete into ChatMessageInteractiveFileNode")
+
+    # --- Stickers (static & animated): support triple-tap delete on normal & deleted stickers ---
+    for rel, rec_anchor, rec_inject, ended_a, body_indent, has_item_binding in [
+        (
+            "submodules/TelegramUI/Components/Chat/ChatMessageStickerItemNode/Sources/ChatMessageStickerItemNode.swift",
+            "                if let item = strongSelf.item, item.presentationData.largeEmoji && messageIsEligibleForLargeEmoji(EngineMessage(item.message)) {\n",
+            "                if UserDefaults.standard.bool(forKey: \"aorusgram_feature_triple_delete\") && CFAbsoluteTimeGetCurrent() - strongSelf._agLastDoubleTapTime < 0.85 {\n"
+            "                    return .waitForSingleTap\n"
+            "                }\n"
+            "                if let item = strongSelf.item, item.presentationData.largeEmoji && messageIsEligibleForLargeEmoji(EngineMessage(item.message)) {\n",
+            "        case .ended:\n"
+            "            if let (gesture, location) = recognizer.lastRecognizedGestureAndLocation {\n",
+            "                ",
+            False,
+        ),
+        (
+            "submodules/TelegramUI/Components/Chat/ChatMessageAnimatedStickerItemNode/Sources/ChatMessageAnimatedStickerItemNode.swift",
+            "                if strongSelf.telegramFile == nil {\n",
+            "                if UserDefaults.standard.bool(forKey: \"aorusgram_feature_triple_delete\") && CFAbsoluteTimeGetCurrent() - strongSelf._agLastDoubleTapTime < 0.85 {\n"
+            "                    return .waitForSingleTap\n"
+            "                }\n"
+            "                if strongSelf.telegramFile == nil {\n",
+            "        case .ended:\n"
+            "            if let item = self.item, let (gesture, location) = recognizer.lastRecognizedGestureAndLocation {\n",
+            "                ",
+            True,
+        ),
+    ]:
+        sp = tg / rel
+        if not sp.is_file():
+            continue
+        st = sp.read_text(encoding="utf-8")
+        ssent = "// AorusGram: sticker triple-tap delete v1"
+        if ssent in st:
+            continue
+        s_method = "    @objc private func tapLongTapOrDoubleTapGesture(_ recognizer: TapLongTapOrDoubleTapGestureRecognizer) {"
+        if s_method not in st or rec_anchor not in st or ended_a not in st:
+            raise RuntimeError(f"TapGestures: anchor not found in {sp.name}")
+        st = st.replace(
+            s_method,
+            "    " + ssent + "\n"
+            "    private var _agLastDoubleTapTime: Double = 0\n"
+            "    private var _agPendingDoubleTap: DispatchWorkItem?\n"
+            + s_method,
+            1,
+        )
+        st = st.replace(rec_anchor, rec_inject, 1)
+        s_inject = (
+            ended_a
+            + f"{body_indent}if UserDefaults.standard.bool(forKey: \"aorusgram_feature_triple_delete\"), let _agItem = self.item {{\n"
+            + f"{body_indent}    if case .doubleTap = gesture {{\n"
+            + f"{body_indent}        self._agLastDoubleTapTime = CFAbsoluteTimeGetCurrent()\n"
+            + f"{body_indent}        self._agPendingDoubleTap?.cancel(); self._agPendingDoubleTap = nil\n"
+            + f"{body_indent}        self.containerNode.cancelGesture()\n"
+            + f"{body_indent}        if !_agItem.message.text.hasSuffix(\"\\u{{2063}}\\u{{2064}}\") {{\n"
+            + f"{body_indent}            let _agDT = DispatchWorkItem {{ [weak self] in\n"
+            + f"{body_indent}                guard let strongSelf = self, let curItem = strongSelf.item else {{ return }}\n"
+            + f"{body_indent}                if canAddMessageReactions(message: EngineMessage(curItem.message)) {{\n"
+            + f"{body_indent}                    curItem.controllerInteraction.updateMessageReaction(curItem.message, .default, false, nil)\n"
+            + f"{body_indent}                }}\n"
+            + f"{body_indent}            }}\n"
+            + f"{body_indent}            self._agPendingDoubleTap = _agDT\n"
+            + f"{body_indent}            DispatchQueue.main.asyncAfter(deadline: .now() + 0.38, execute: _agDT)\n"
+            + f"{body_indent}        }}\n"
+            + f"{body_indent}        return\n"
+            + f"{body_indent}    }} else if case .tap = gesture, CFAbsoluteTimeGetCurrent() - self._agLastDoubleTapTime < 0.85 {{\n"
+            + f"{body_indent}        self._agLastDoubleTapTime = 0\n"
+            + f"{body_indent}        self._agPendingDoubleTap?.cancel(); self._agPendingDoubleTap = nil\n"
+            + f"{body_indent}        let _agAlreadyDeleted = _agItem.message.text.hasSuffix(\"\\u{{2063}}\\u{{2064}}\")\n"
+            + f"{body_indent}        UIImpactFeedbackGenerator(style: .light).impactOccurred()\n"
+            + f"{body_indent}        let _ = _agItem.context.engine.messages.deleteMessagesInteractively(messageIds: [_agItem.message.id], type: _agAlreadyDeleted ? .forLocalPeer : .forEveryone).startStandalone()\n"
+            + f"{body_indent}        return\n"
+            + f"{body_indent}    }}\n"
+            + f"{body_indent}}}\n"
+        )
+        st = st.replace(ended_a, s_inject, 1)
+        sp.write_text(st, encoding="utf-8")
+        print(f"TapGestures: injected triple-tap delete into {sp.name}")
+
+    # --- Round videos (ChatMessageInteractiveInstantVideoNode): triple-tap delete on deleted round videos ---
+    rv_path = tg / "submodules/TelegramUI/Components/Chat/ChatMessageInteractiveInstantVideoNode/Sources/ChatMessageInteractiveInstantVideoNode.swift"
+    if rv_path.is_file():
+        rv = rv_path.read_text(encoding="utf-8")
+        rv_sent = "// AorusGram: round-video triple-tap delete v1"
+        if rv_sent not in rv:
+            rv_rec_anchor = (
+                "        recognizer.tapActionAtPoint = { point in\n"
+                "            return .waitForSingleTap\n"
+                "        }\n"
+            )
+            rv_rec_new = (
+                "        recognizer.tapActionAtPoint = { [weak self] _ in\n"
+                "            if let strongSelf = self, UserDefaults.standard.bool(forKey: \"aorusgram_feature_triple_delete\"), strongSelf.item?.message.text.hasSuffix(\"\\u{2063}\\u{2064}\") == true {\n"
+                "                if CFAbsoluteTimeGetCurrent() - strongSelf._agLastDoubleTapTime < 0.85 {\n"
+                "                    return .waitForSingleTap\n"
+                "                }\n"
+                "                return .waitForDoubleTap\n"
+                "            }\n"
+                "            return .waitForSingleTap\n"
+                "        }\n"
+            )
+            rv_method = "    @objc private func tapLongTapOrDoubleTapGesture(_ recognizer: TapLongTapOrDoubleTapGestureRecognizer) {"
+            rv_ended = (
+                "            case .ended:\n"
+                "                if let (gesture, location) = recognizer.lastRecognizedGestureAndLocation {\n"
+            )
+            if rv_rec_anchor not in rv or rv_method not in rv or rv_ended not in rv:
+                raise RuntimeError("TapGestures: anchor not found in ChatMessageInteractiveInstantVideoNode.swift")
+            rv = rv.replace(rv_rec_anchor, rv_rec_new, 1)
+            rv = rv.replace(
+                rv_method,
+                "    " + rv_sent + "\n"
+                "    private var _agLastDoubleTapTime: Double = 0\n"
+                + rv_method,
+                1,
+            )
+            rv_inject = (
+                rv_ended
+                + "                    if UserDefaults.standard.bool(forKey: \"aorusgram_feature_triple_delete\"), let _agItem = self.item, _agItem.message.text.hasSuffix(\"\\u{2063}\\u{2064}\") {\n"
+                + "                        if case .doubleTap = gesture {\n"
+                + "                            self._agLastDoubleTapTime = CFAbsoluteTimeGetCurrent()\n"
+                + "                            return\n"
+                + "                        } else if case .tap = gesture, CFAbsoluteTimeGetCurrent() - self._agLastDoubleTapTime < 0.85 {\n"
+                + "                            self._agLastDoubleTapTime = 0\n"
+                + "                            UIImpactFeedbackGenerator(style: .light).impactOccurred()\n"
+                + "                            let _ = _agItem.context.engine.messages.deleteMessagesInteractively(messageIds: [_agItem.message.id], type: .forLocalPeer).startStandalone()\n"
+                + "                            return\n"
+                + "                        }\n"
+                + "                    }\n"
+            )
+            rv = rv.replace(rv_ended, rv_inject, 1)
+            rv_path.write_text(rv, encoding="utf-8")
+            print("TapGestures: injected deleted round-video triple-tap delete into ChatMessageInteractiveInstantVideoNode")
 
 
 def patch_chat_context_menu_hide_name_forward(tg: Path) -> None:
@@ -4449,7 +4775,7 @@ def patch_anti_spoof_delete_preflight(tg: Path) -> None:
         "    return account.postbox.transaction { transaction -> [MessageId] in\n"
         "        return messageIds.filter { id in\n"
         "            guard let msg = transaction.getMessage(id) else { return false }\n"
-        "            return !msg.flags.contains(.Incoming) && !msg.text.isEmpty && !msg.text.hasPrefix(\"Сообщение удалено\")\n"
+        "            return !msg.flags.contains(.Incoming) && !msg.text.isEmpty && !msg.text.hasPrefix(\"Сообщение удалено\") && !msg.text.hasSuffix(\"\\u{2063}\\u{2064}\")\n"
         "        }\n"
         "    }\n"
         "    |> mapToSignal { (outgoingIds: [MessageId]) -> Signal<Void, NoError> in\n"
@@ -7268,43 +7594,139 @@ def patch_call_proxy(tg: Path) -> None:
 
 
 def patch_tgcalls_v2_set_proxy(tg: Path) -> None:
-    """Apply the SOCKS5 proxy to the v2 allocator, matching v1 NetworkManager.
+    """Forward the SOCKS5 proxy into ReflectorPort under WebRTC M159.
 
-    NativeNetworkingImpl stores `_proxy` but upstream v2 never forwards it to the
-    allocator, so ReflectorPort sees an empty `proxy()`. The UDP transport patch uses
-    that value to establish RFC 1928 UDP ASSOCIATE. Direct calls remain unchanged.
+    WebRTC M159 removed PortAllocator::set_proxy() and Port::proxy(), while
+    NativeNetworkingImpl still stores `std::optional<Proxy> _proxy`. Forward `_proxy`
+    through ReflectorRelayPortFactory into ReflectorPort::proxy_ (defaulting to
+    `std::nullopt` so direct calls and existing callers stay untouched).
     """
-    path = tg / "submodules/TgVoipWebrtc/tgcalls/tgcalls/v2/NativeNetworkingImpl.cpp"
-    if not path.is_file():
-        print("tgcalls set_proxy: NativeNetworkingImpl.cpp not found — skip")
+    v2_dir = tg / "submodules/TgVoipWebrtc/tgcalls/tgcalls/v2"
+    native_path = v2_dir / "NativeNetworkingImpl.cpp"
+    factory_h = v2_dir / "ReflectorRelayPortFactory.h"
+    factory_cpp = v2_dir / "ReflectorRelayPortFactory.cpp"
+    port_h = v2_dir / "ReflectorPort.h"
+    port_cpp = v2_dir / "ReflectorPort.cpp"
+    if not all(p.is_file() for p in (native_path, factory_h, factory_cpp, port_h, port_cpp)):
+        print("tgcalls set_proxy: v2 sources not found — skip")
         return
-    t = path.read_text(encoding="utf-8")
-    if "AorusGram: apply SOCKS5 proxy to the port allocator" in t:
-        print("tgcalls set_proxy: already patched")
-        return
-    anchor = "    _portAllocator->set_step_delay(cricket::kMinimumStepDelay);\n"
-    inject = (
-        anchor
-        + "\n"
-        + "    // AorusGram: apply SOCKS5 proxy to the port allocator so reflector media can\n"
-        + "    // use the call proxy. v1 NetworkManager::start() does\n"
-        + "    // this; v2 omitted it, leaving Port::proxy() empty. Only when a proxy is\n"
-        + "    // configured — direct calls are untouched.\n"
-        + "    if (_proxy) {\n"
-        + "        rtc::ProxyInfo proxyInfo;\n"
-        + "        proxyInfo.type = rtc::ProxyType::PROXY_SOCKS5;\n"
-        + "        proxyInfo.address = rtc::SocketAddress(_proxy->host, _proxy->port);\n"
-        + "        proxyInfo.username = _proxy->login;\n"
-        + "        proxyInfo.password = rtc::CryptString(CryptStringImpl(_proxy->password));\n"
-        + "        _portAllocator->set_proxy(\"t/1.0\", proxyInfo);\n"
-        + "    }\n"
-    )
-    if anchor in t:
-        t = t.replace(anchor, inject, 1)
-        path.write_text(t, encoding="utf-8")
-        print("tgcalls set_proxy: applied SOCKS5 proxy to v2 port allocator")
-    else:
-        print("tgcalls set_proxy: WARNING set_step_delay anchor not found — NOT applied")
+
+    # 1. NativeNetworkingImpl.cpp — pass _proxy into ReflectorRelayPortFactory
+    nt = native_path.read_text(encoding="utf-8")
+    if "AorusGram: apply SOCKS5 proxy to the port allocator" not in nt:
+        old_factory = (
+            '    _relayPortFactory.reset(new ReflectorRelayPortFactory(_rtcServers, standaloneReflectorMode, standaloneReflectorRoleId, _underlyingSocketFactory, getCustomParameterBoolDefaultTrue(_customParameters, "network_reflector_resolve_remote_candidate_ip")));\n'
+        )
+        new_factory = (
+            '    // AorusGram: apply SOCKS5 proxy to the port allocator (forwarded directly into ReflectorPort on WebRTC M159).\n'
+            '    _relayPortFactory.reset(new ReflectorRelayPortFactory(_rtcServers, standaloneReflectorMode, standaloneReflectorRoleId, _underlyingSocketFactory, getCustomParameterBoolDefaultTrue(_customParameters, "network_reflector_resolve_remote_candidate_ip"), _proxy));\n'
+        )
+        if old_factory not in nt:
+            raise RuntimeError("tgcalls set_proxy: ReflectorRelayPortFactory creation anchor not found in NativeNetworkingImpl.cpp")
+        native_path.write_text(nt.replace(old_factory, new_factory, 1), encoding="utf-8")
+
+    # 2. ReflectorRelayPortFactory.h
+    fht = factory_h.read_text(encoding="utf-8")
+    if "std::optional<Proxy> _proxy;" not in fht:
+        fht = fht.replace("#include <cstdint>\n", "#include <cstdint>\n#include <optional>\n", 1)
+        old_ctor_h = "    ReflectorRelayPortFactory(std::vector<RtcServer> servers, bool standaloneReflectorMode, uint32_t standaloneReflectorRoleId, webrtc::SocketFactory *underlyingSocketFactory, bool resolveRemoteCandidateIp);\n"
+        new_ctor_h = "    ReflectorRelayPortFactory(std::vector<RtcServer> servers, bool standaloneReflectorMode, uint32_t standaloneReflectorRoleId, webrtc::SocketFactory *underlyingSocketFactory, bool resolveRemoteCandidateIp, std::optional<Proxy> proxy = std::nullopt);\n"
+        if old_ctor_h not in fht:
+            raise RuntimeError("tgcalls set_proxy: ReflectorRelayPortFactory.h ctor anchor not found")
+        fht = fht.replace(old_ctor_h, new_ctor_h, 1)
+        old_mem_h = "    bool _resolveRemoteCandidateIp = false;\n"
+        if old_mem_h not in fht:
+            raise RuntimeError("tgcalls set_proxy: ReflectorRelayPortFactory.h member anchor not found")
+        fht = fht.replace(old_mem_h, old_mem_h + "    std::optional<Proxy> _proxy;\n", 1)
+        factory_h.write_text(fht, encoding="utf-8")
+
+    # 3. ReflectorRelayPortFactory.cpp
+    fct = factory_cpp.read_text(encoding="utf-8")
+    if "_proxy(std::move(proxy))" not in fct:
+        old_ctor_c = (
+            "ReflectorRelayPortFactory::ReflectorRelayPortFactory(std::vector<RtcServer> servers, bool standaloneReflectorMode, uint32_t standaloneReflectorRoleId, webrtc::SocketFactory *underlyingSocketFactory, bool resolveRemoteCandidateIp) :\n"
+            "_servers(servers),\n"
+            "_standaloneReflectorMode(standaloneReflectorMode),\n"
+            "_standaloneReflectorRoleId(standaloneReflectorRoleId),\n"
+            "_underlyingSocketFactory(underlyingSocketFactory),\n"
+            "_resolveRemoteCandidateIp(resolveRemoteCandidateIp) {\n"
+        )
+        new_ctor_c = (
+            "ReflectorRelayPortFactory::ReflectorRelayPortFactory(std::vector<RtcServer> servers, bool standaloneReflectorMode, uint32_t standaloneReflectorRoleId, webrtc::SocketFactory *underlyingSocketFactory, bool resolveRemoteCandidateIp, std::optional<Proxy> proxy) :\n"
+            "_servers(servers),\n"
+            "_standaloneReflectorMode(standaloneReflectorMode),\n"
+            "_standaloneReflectorRoleId(standaloneReflectorRoleId),\n"
+            "_underlyingSocketFactory(underlyingSocketFactory),\n"
+            "_resolveRemoteCandidateIp(resolveRemoteCandidateIp),\n"
+            "_proxy(std::move(proxy)) {\n"
+        )
+        if old_ctor_c not in fct:
+            raise RuntimeError("tgcalls set_proxy: ReflectorRelayPortFactory.cpp ctor anchor not found")
+        fct = fct.replace(old_ctor_c, new_ctor_c, 1)
+        fct = fct.replace(
+            "auto port = ReflectorPort::Create(std::move(args), _underlyingSocketFactory, udp_socket, id, relativePriority, _standaloneReflectorMode, _standaloneReflectorRoleId, _resolveRemoteCandidateIp);",
+            "auto port = ReflectorPort::Create(std::move(args), _underlyingSocketFactory, udp_socket, id, relativePriority, _standaloneReflectorMode, _standaloneReflectorRoleId, _resolveRemoteCandidateIp, _proxy);",
+            1,
+        )
+        fct = fct.replace(
+            "auto port = ReflectorPort::Create(std::move(args), _underlyingSocketFactory, min_port, max_port, id, relativePriority, _standaloneReflectorMode, _standaloneReflectorRoleId, _resolveRemoteCandidateIp);",
+            "auto port = ReflectorPort::Create(std::move(args), _underlyingSocketFactory, min_port, max_port, id, relativePriority, _standaloneReflectorMode, _standaloneReflectorRoleId, _resolveRemoteCandidateIp, _proxy);",
+            1,
+        )
+        factory_cpp.write_text(fct, encoding="utf-8")
+
+    # 4. ReflectorPort.h
+    pht = port_h.read_text(encoding="utf-8")
+    if "std::optional<Proxy> proxy_;" not in pht:
+        pht = pht.replace("#include <memory>\n", "#include <memory>\n#include <optional>\n", 1)
+        pht = pht.replace('#include "rtc_base/ssl_certificate.h"\n', '#include "rtc_base/ssl_certificate.h"\n#include "Instance.h"\n', 1)
+        pht = pht.replace(
+            "        bool resolveRemoteCandidateIp\n    ) {\n",
+            "        bool resolveRemoteCandidateIp,\n        std::optional<Proxy> proxy = std::nullopt\n    ) {\n",
+            2,
+        )
+        pht = pht.replace(
+            "return absl::WrapUnique(new ReflectorPort(std::move(args), underlying_socket_factory, socket, serverId, server_priority, standaloneReflectorMode, standaloneReflectorRoleId, resolveRemoteCandidateIp));",
+            "return absl::WrapUnique(new ReflectorPort(std::move(args), underlying_socket_factory, socket, serverId, server_priority, standaloneReflectorMode, standaloneReflectorRoleId, resolveRemoteCandidateIp, std::move(proxy)));",
+            1,
+        )
+        pht = pht.replace(
+            "return absl::WrapUnique(new ReflectorPort(std::move(args), underlying_socket_factory, min_port, max_port, serverId, server_priority, standaloneReflectorMode, standaloneReflectorRoleId, resolveRemoteCandidateIp));",
+            "return absl::WrapUnique(new ReflectorPort(std::move(args), underlying_socket_factory, min_port, max_port, serverId, server_priority, standaloneReflectorMode, standaloneReflectorRoleId, resolveRemoteCandidateIp, std::move(proxy)));",
+            1,
+        )
+        pht = pht.replace(
+            "                  bool resolveRemoteCandidateIp);\n",
+            "                  bool resolveRemoteCandidateIp,\n                  std::optional<Proxy> proxy = std::nullopt);\n",
+            2,
+        )
+        old_port_mem = "    bool resolve_remote_candidate_ip_ = false;\n"
+        if old_port_mem not in pht:
+            raise RuntimeError("tgcalls set_proxy: ReflectorPort.h member anchor not found")
+        pht = pht.replace(old_port_mem, old_port_mem + "    std::optional<Proxy> proxy_;\n", 1)
+        port_h.write_text(pht, encoding="utf-8")
+
+    # 5. ReflectorPort.cpp
+    pct = port_cpp.read_text(encoding="utf-8")
+    if "proxy_(std::move(proxy))" not in pct:
+        old_pctor = (
+            "                             bool resolveRemoteCandidateIp)\n"
+        )
+        new_pctor = (
+            "                             bool resolveRemoteCandidateIp,\n"
+            "                             std::optional<Proxy> proxy)\n"
+        )
+        if pct.count(old_pctor) != 2:
+            raise RuntimeError(f"tgcalls set_proxy: ReflectorPort.cpp ctor anchor count={pct.count(old_pctor)}")
+        pct = pct.replace(old_pctor, new_pctor, 2)
+        old_pinit = "resolve_remote_candidate_ip_(resolveRemoteCandidateIp) {\n"
+        new_pinit = "resolve_remote_candidate_ip_(resolveRemoteCandidateIp),\nproxy_(std::move(proxy)) {\n"
+        if pct.count(old_pinit) != 2:
+            raise RuntimeError(f"tgcalls set_proxy: ReflectorPort.cpp init anchor count={pct.count(old_pinit)}")
+        pct = pct.replace(old_pinit, new_pinit, 2)
+        port_cpp.write_text(pct, encoding="utf-8")
+
+    print("tgcalls set_proxy: forwarded SOCKS5 proxy into ReflectorPort (WebRTC M159)")
 
 
 SOCKS5_CLIENT_CLASS = r"""// AorusGram: SOCKS5 client socket for the reflector TCP media leg.
@@ -7685,6 +8107,20 @@ def patch_intro_brand_logo(tg: Path) -> None:
     t = t.replace(old, new, 1)
     # The render loop is started again whenever the app returns to the foreground. It has
     # nothing to draw any more, so it never runs at all.
+    timer_old_13_5 = (
+        "- (void)startTimer\n"
+        "{\n"
+        "#if TARGET_OS_MACCATALYST\n"
+        "    // Catalyst: the intro logo is static (no GL animation), so there is no render loop to drive.\n"
+        "    return;\n"
+        "#endif\n"
+        "    if (_updateAndRenderTimer == nil)\n"
+        "    {\n"
+        "        _updateAndRenderTimer = [NSTimer timerWithTimeInterval:1.0f / 60.0f target:self selector:@selector(updateAndRender) userInfo:nil repeats:true];\n"
+        "        [[NSRunLoop mainRunLoop] addTimer:_updateAndRenderTimer forMode:NSRunLoopCommonModes];\n"
+        "    }\n"
+        "}\n"
+    )
     timer_old = (
         "- (void)startTimer\n"
         "{\n"
@@ -7695,9 +8131,10 @@ def patch_intro_brand_logo(tg: Path) -> None:
         "    }\n"
         "}\n"
     )
-    if t.count(timer_old) != 1:
+    active_timer_old = timer_old_13_5 if t.count(timer_old_13_5) == 1 else timer_old
+    if t.count(active_timer_old) != 1:
         raise RuntimeError("IntroLogo: render timer anchor not found")
-    t = t.replace(timer_old, (
+    t = t.replace(active_timer_old, (
         "- (void)startTimer\n"
         "{\n"
         "    // AorusGram: the logo slot holds a still picture, not a GL scene, so nothing is redrawn\n"
@@ -8993,8 +9430,13 @@ def patch_aorus_accent_theme(tg: Path) -> None:
     # Telegram also builds the theme of the other appearance itself, for the light/dark preview
     # in a chat's theme sheet, in the wallpaper gallery and in Appearance. Those show the
     # accent theme too, or the preview would show a theme the app never does.
+    chat_look_path = tg / "submodules/TelegramPresentationData/Sources/ChatLook.swift"
     previews = [
         (
+            "submodules/TelegramPresentationData/Sources/ChatLook.swift",
+            "mediaBox",
+            " " * 16,
+        ) if chat_look_path.is_file() else (
             "submodules/TelegramUI/Sources/ChatController.swift",
             "accountManager.mediaBox",
             " " * 28,
@@ -10177,9 +10619,22 @@ def patch_local_premium(tg: Path) -> None:
     acc_ctx = tg / "submodules/TelegramUI/Sources/AccountContext.swift"
     if acc_ctx.is_file():
         t = acc_ctx.read_text(encoding="utf-8")
+        anchor_13_5 = "        self.isPremium = premium?.isPremium ?? false\n"
         anchor = "        self.isPremium = false\n"
         if "AorusGramPremium.registerCurrentAccount" in t:
             print("Premium: AccountContextImpl already patched")
+        elif anchor_13_5 in t:
+            t = t.replace(
+                anchor_13_5,
+                "        AorusGramPremium.registerCurrentAccount(account.peerId.id._internalGetInt64Value()) // AorusGram local premium\n"
+                "        AorusGramPremium.restoreEmojiStatus(account: account) // AorusGram: restore worn fake gift\n"
+                "        AorusGramPremium.restoreAppearance(account: account) // AorusGram: restore profile colors\n"
+                "        AorusGramPremium.observeFakeGiftsSwitch(account: account) // AorusGram: follow the local gifts switch\n"
+                "        self.isPremium = AorusGramPremium.isEnabled || (premium?.isPremium ?? false)\n",
+                1,
+            )
+            acc_ctx.write_text(t, encoding="utf-8")
+            print("Premium: patched AccountContextImpl (register own account + isPremium = true)")
         elif anchor in t:
             t = t.replace(
                 anchor,
@@ -10228,11 +10683,17 @@ def patch_local_premium(tg: Path) -> None:
                 "            self.audioTranscriptionTrial = audioTranscriptionTrial\n"
                 "        })\n"
             )
+            method_anchor_13_5 = (
+                "    deinit {\n"
+                "        MessageWidgetAppConfiguration.set(nil, owner: self.messageWidgetSwitchesOwner)\n"
+            )
             # 13.1.1 opens deinit with the wallet's transfer tasks.
             method_anchor = (
                 "    deinit {\n"
                 "        if self.walletContext != nil {\n"
             )
+            if method_anchor_13_5 in t:
+                method_anchor = method_anchor_13_5
             deinit_anchor = (
                 "        self.userLimitsConfigurationDisposable?.dispose()\n"
                 "        self.peerNameColorsConfigurationDisposable?.dispose()\n"
@@ -13529,7 +13990,9 @@ def patch_fake_gifts(tg: Path) -> None:
         print("FakeGifts: PeerInfoGiftsCoverComponent.swift not found — skip avatar pins")
 
     # 5) Profile pane tab strip — show fake gifts in the "Gifts" tab preview (first 3).
-    pane = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoPaneContainerNode.swift"
+    pane = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoPanes/Sources/PeerInfoPaneContainerNode.swift"
+    if not pane.is_file():
+        pane = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoPaneContainerNode.swift"
     if pane.is_file():
         t = pane.read_text(encoding="utf-8")
         if "AorusFakeGiftsStore.profileWrappers" in t:
@@ -13610,7 +14073,9 @@ def patch_fake_gifts(tg: Path) -> None:
     #     when there are visible local fakes too; with fakes disabled or all removed (and
     #     no real gifts) it stays hidden — native "no gifts = no tab", now fake-aware. Only
     #     the isMyProfile branch is touched, so other users' profiles are unaffected.
-    pdata = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoData.swift"
+    pdata = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/PeerInfoData.swift"
+    if not pdata.is_file():
+        pdata = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoData.swift"
     if pdata.is_file():
         t = pdata.read_text(encoding="utf-8")
         gifts_anchor = (
@@ -14692,20 +15157,34 @@ def patch_saved_messages_gift_upgrade(tg: Path) -> None:
     gifts = tg / "submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift"
     s = gifts.read_text(encoding="utf-8")
     if "AorusFakeGiftsStore.setProfileVisibility(reference: reference, added)" not in s:
+        anchor_13_5 = (
+            "func _internal_updateStarGiftAddedToProfile(account: Account, reference: StarGiftReference, added: Bool) -> Signal<Never, NoError> {\n"
+            "    return requestStarGiftAddedToProfile(account: account, reference: reference, added: added)\n"
+        )
         anchor = (
             "func _internal_updateStarGiftAddedToProfile(account: Account, reference: StarGiftReference, added: Bool) -> Signal<Never, NoError> {\n"
             "    var flags: Int32 = 0\n"
         )
-        if s.count(anchor) != 1:
-            raise RuntimeError(f"SavedGiftUpgrade: profile toggle anchor found {s.count(anchor)} times")
-        s = s.replace(anchor, (
-            "func _internal_updateStarGiftAddedToProfile(account: Account, reference: StarGiftReference, added: Bool) -> Signal<Never, NoError> {\n"
-            "    // AorusGram: a local gift is shown or hidden locally; the server has never heard of it.\n"
-            "    if AorusFakeGiftsStore.setProfileVisibility(reference: reference, added) {\n"
-            "        return .complete()\n"
-            "    }\n"
-            "    var flags: Int32 = 0\n"
-        ), 1)
+        if s.count(anchor_13_5) == 1:
+            s = s.replace(anchor_13_5, (
+                "func _internal_updateStarGiftAddedToProfile(account: Account, reference: StarGiftReference, added: Bool) -> Signal<Never, NoError> {\n"
+                "    // AorusGram: a local gift is shown or hidden locally; the server has never heard of it.\n"
+                "    if AorusFakeGiftsStore.setProfileVisibility(reference: reference, added) {\n"
+                "        return .complete()\n"
+                "    }\n"
+                "    return requestStarGiftAddedToProfile(account: account, reference: reference, added: added)\n"
+            ), 1)
+        elif s.count(anchor) == 1:
+            s = s.replace(anchor, (
+                "func _internal_updateStarGiftAddedToProfile(account: Account, reference: StarGiftReference, added: Bool) -> Signal<Never, NoError> {\n"
+                "    // AorusGram: a local gift is shown or hidden locally; the server has never heard of it.\n"
+                "    if AorusFakeGiftsStore.setProfileVisibility(reference: reference, added) {\n"
+                "        return .complete()\n"
+                "    }\n"
+                "    var flags: Int32 = 0\n"
+            ), 1)
+        else:
+            raise RuntimeError("SavedGiftUpgrade: profile toggle anchor found 0 times")
         gifts.write_text(s, encoding="utf-8")
         print("SavedGiftUpgrade: local gifts shown and hidden locally")
 
@@ -16453,16 +16932,23 @@ def patch_bypass_copy_protection(tg: Path) -> None:
         )
         if old2a in t:
             t = t.replace(old2a, new2a, 1); changed = True
-        old2b = (
-            "                if !message.isCopyProtected() && !self.peerIsCopyProtected "
-            "&& message.paidContent == nil, let media = self.contextAndMedia?.1 {"
-        )
-        new2b = (
-            "                if !message.isCopyProtected() && !self.peerIsCopyProtected "
-            f"&& (message.paidContent == nil || {_licensed_flag_expr(_AG_K_BYPASS_PAID)}), let media = self.contextAndMedia?.1 {{"
-        )
-        if old2b in t:
-            t = t.replace(old2b, new2b, 1); changed = True
+        for old2b, new2b in (
+            (
+                "                if !message.isCopyProtected() && !message.containsSecretMedia && !self.peerIsCopyProtected "
+                "&& message.paidContent == nil, let media = self.contextAndMedia?.1 {",
+                "                if !message.isCopyProtected() && !message.containsSecretMedia && !self.peerIsCopyProtected "
+                f"&& (message.paidContent == nil || {_licensed_flag_expr(_AG_K_BYPASS_PAID)}), let media = self.contextAndMedia?.1 {{",
+            ),
+            (
+                "                if !message.isCopyProtected() && !self.peerIsCopyProtected "
+                "&& message.paidContent == nil, let media = self.contextAndMedia?.1 {",
+                "                if !message.isCopyProtected() && !self.peerIsCopyProtected "
+                f"&& (message.paidContent == nil || {_licensed_flag_expr(_AG_K_BYPASS_PAID)}), let media = self.contextAndMedia?.1 {{",
+            ),
+        ):
+            if old2b in t:
+                t = t.replace(old2b, new2b, 1); changed = True
+                break
         if changed:
             img_item.write_text(t, encoding="utf-8")
             print("CopyProtect: patched ChatImageGalleryItem — paidContent gated")
@@ -16478,31 +16964,50 @@ def patch_bypass_copy_protection(tg: Path) -> None:
     if vid_item.is_file():
         t = vid_item.read_text(encoding="utf-8")
         changed = False
-        old3a = (
-            "                if let (message, maybeFile, _) = strongSelf.contentInfo(), "
-            "let file = maybeFile, !message.isCopyProtected() && !item.peerIsCopyProtected "
-            "&& message.paidContent == nil {"
-        )
-        new3a = (
-            "                if let (message, maybeFile, _) = strongSelf.contentInfo(), "
-            "let file = maybeFile, !message.isCopyProtected() && !item.peerIsCopyProtected "
-            f"&& (message.paidContent == nil || {_licensed_flag_expr(_AG_K_BYPASS_PAID)}) {{"
-        )
-        if old3a in t:
-            t = t.replace(old3a, new3a, 1); changed = True
-        old3b = (
-            "                if let (message, _, _) = strongSelf.contentInfo(), "
-            "let image = message.media.first(where: { $0 is TelegramMediaImage }) as? TelegramMediaImage, "
-            "!message.isCopyProtected() && !item.peerIsCopyProtected && message.paidContent == nil {"
-        )
-        new3b = (
-            "                if let (message, _, _) = strongSelf.contentInfo(), "
-            "let image = message.media.first(where: { $0 is TelegramMediaImage }) as? TelegramMediaImage, "
-            "!message.isCopyProtected() && !item.peerIsCopyProtected "
-            f"&& (message.paidContent == nil || {_licensed_flag_expr(_AG_K_BYPASS_PAID)}) {{"
-        )
-        if old3b in t:
-            t = t.replace(old3b, new3b, 1); changed = True
+        for old3a, new3a in (
+            (
+                "                if let (message, maybeFile, _) = strongSelf.contentInfo(), "
+                "let file = maybeFile, !message.isCopyProtected() && !message.containsSecretMedia && !item.peerIsCopyProtected "
+                "&& message.paidContent == nil {",
+                "                if let (message, maybeFile, _) = strongSelf.contentInfo(), "
+                "let file = maybeFile, !message.isCopyProtected() && !message.containsSecretMedia && !item.peerIsCopyProtected "
+                f"&& (message.paidContent == nil || {_licensed_flag_expr(_AG_K_BYPASS_PAID)}) {{",
+            ),
+            (
+                "                if let (message, maybeFile, _) = strongSelf.contentInfo(), "
+                "let file = maybeFile, !message.isCopyProtected() && !item.peerIsCopyProtected "
+                "&& message.paidContent == nil {",
+                "                if let (message, maybeFile, _) = strongSelf.contentInfo(), "
+                "let file = maybeFile, !message.isCopyProtected() && !item.peerIsCopyProtected "
+                f"&& (message.paidContent == nil || {_licensed_flag_expr(_AG_K_BYPASS_PAID)}) {{",
+            ),
+        ):
+            if old3a in t:
+                t = t.replace(old3a, new3a, 1); changed = True
+                break
+        for old3b, new3b in (
+            (
+                "                if let (message, _, _) = strongSelf.contentInfo(), "
+                "let image = message.effectiveMedia.first(where: { $0 is TelegramMediaImage }) as? TelegramMediaImage, "
+                "!message.isCopyProtected() && !message.containsSecretMedia && !item.peerIsCopyProtected && message.paidContent == nil {",
+                "                if let (message, _, _) = strongSelf.contentInfo(), "
+                "let image = message.effectiveMedia.first(where: { $0 is TelegramMediaImage }) as? TelegramMediaImage, "
+                "!message.isCopyProtected() && !message.containsSecretMedia && !item.peerIsCopyProtected "
+                f"&& (message.paidContent == nil || {_licensed_flag_expr(_AG_K_BYPASS_PAID)}) {{",
+            ),
+            (
+                "                if let (message, _, _) = strongSelf.contentInfo(), "
+                "let image = message.media.first(where: { $0 is TelegramMediaImage }) as? TelegramMediaImage, "
+                "!message.isCopyProtected() && !item.peerIsCopyProtected && message.paidContent == nil {",
+                "                if let (message, _, _) = strongSelf.contentInfo(), "
+                "let image = message.media.first(where: { $0 is TelegramMediaImage }) as? TelegramMediaImage, "
+                "!message.isCopyProtected() && !item.peerIsCopyProtected "
+                f"&& (message.paidContent == nil || {_licensed_flag_expr(_AG_K_BYPASS_PAID)}) {{",
+            ),
+        ):
+            if old3b in t:
+                t = t.replace(old3b, new3b, 1); changed = True
+                break
         if changed:
             vid_item.write_text(t, encoding="utf-8")
             print("CopyProtect: patched UniversalVideoGalleryItem — paidContent gated")
@@ -16512,6 +17017,120 @@ def patch_bypass_copy_protection(tg: Path) -> None:
             print("CopyProtect: WARNING — UniversalVideoGalleryItem anchors not found")
     else:
         print("CopyProtect: UniversalVideoGalleryItem.swift not found")
+
+    # 4) ChatItemGalleryFooterContentNode — unwrap TelegramMediaPaidContent in actionButtonPressed()
+    #    and lift hasExternalShare gate so tapping Share/Save on paid photos/videos saves to Camera Roll.
+    footer_item = tg / "submodules/GalleryUI/Sources/ChatItemGalleryFooterContentNode.swift"
+    if footer_item.is_file():
+        t = footer_item.read_text(encoding="utf-8")
+        changed = False
+        old4a = (
+            "                        var media = messages[0].media.first\n"
+            "                        if let poll = media as? TelegramMediaPoll {\n"
+        )
+        new4a = (
+            "                        var media = messages[0].media.first\n"
+            f"                        if let paidContent = media as? TelegramMediaPaidContent, {_licensed_flag_expr(_AG_K_BYPASS_PAID)} {{\n"
+            "                            let paidIdx = paidMediaIndexForSubject(strongSelf.mediaSubject) ?? 0\n"
+            "                            if paidIdx < paidContent.extendedMedia.count, case let .full(fullMedia) = paidContent.extendedMedia[paidIdx] {\n"
+            "                                media = fullMedia\n"
+            "                            } else {\n"
+            "                                for extMedia in paidContent.extendedMedia {\n"
+            "                                    if case let .full(fullMedia) = extMedia {\n"
+            "                                        media = fullMedia\n"
+            "                                        break\n"
+            "                                    }\n"
+            "                                }\n"
+            "                            }\n"
+            "                        }\n"
+            "                        if let poll = media as? TelegramMediaPoll {\n"
+        )
+        if old4a in t:
+            t = t.replace(old4a, new4a, 1); changed = True
+        old4b = (
+            "                            if let image = media as? TelegramMediaImage {\n"
+            "                                subject = .image(image.representations.map({ ImageRepresentationWithReference(representation: $0, reference: .media(media: .message(message: MessageReference(messages[0]._asMessage()), media: m), resource: $0.resource)) }))\n"
+        )
+        new4b = (
+            "                            if let image = media as? TelegramMediaImage {\n"
+            "                                subject = .image(image.representations.map({ ImageRepresentationWithReference(representation: $0, reference: .media(media: .message(message: MessageReference(messages[0]._asMessage()), media: m), resource: $0.resource)) }))\n"
+            "                                if messages[0].media.first is TelegramMediaPaidContent {\n"
+            "                                    preferredAction = .saveToCameraRoll\n"
+            "                                    actionCompletionText = strongSelf.presentationData.strings.Gallery_ImageSaved\n"
+            "                                }\n"
+        )
+        if old4b in t:
+            t = t.replace(old4b, new4b, 1); changed = True
+        old4c = (
+            "                        for media in currentMessage.media {\n"
+            "                            if let _ = media as? TelegramMediaPaidContent {\n"
+            "                                hasExternalShare = false\n"
+            "                                break\n"
+        )
+        new4c = (
+            "                        for media in currentMessage.media {\n"
+            f"                            if let _ = media as? TelegramMediaPaidContent, !{_licensed_flag_expr(_AG_K_BYPASS_PAID)} {{\n"
+            "                                hasExternalShare = false\n"
+            "                                break\n"
+        )
+        if old4c in t:
+            t = t.replace(old4c, new4c, 1); changed = True
+        if changed:
+            footer_item.write_text(t, encoding="utf-8")
+            print("CopyProtect: patched ChatItemGalleryFooterContentNode — paid media save/share unwrapped")
+
+    # 5) ChatInterfaceStateContextMenus — allow saving paid photos/videos directly from the chat context menu
+    ctx_menu = tg / "submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift"
+    if ctx_menu.is_file():
+        t = ctx_menu.read_text(encoding="utf-8")
+        old5 = (
+            "        if resourceAvailable, !message.containsSecretMedia && !isCopyProtected {\n"
+            "            var mediaReference: AnyMediaReference?\n"
+            "            var isVideo = false\n"
+            "            for media in message.effectiveMedia {\n"
+        )
+        new5 = (
+            f"        let aorusPaidSaveUnlocked = message.paidContent != nil && {_licensed_flag_expr(_AG_K_BYPASS_PAID)}\n"
+            "        if (resourceAvailable || aorusPaidSaveUnlocked), !message.containsSecretMedia && !isCopyProtected {\n"
+            "            var mediaReference: AnyMediaReference?\n"
+            "            var isVideo = false\n"
+            "            var aorusPaidRefs: [AnyMediaReference] = []\n"
+            "            for media in message.effectiveMedia {\n"
+            "                if let paidContent = media as? TelegramMediaPaidContent, aorusPaidSaveUnlocked {\n"
+            "                    for extMedia in paidContent.extendedMedia {\n"
+            "                        if case let .full(fullMedia) = extMedia {\n"
+            "                            if let image = fullMedia as? TelegramMediaImage, let _ = largestImageRepresentation(image.representations) {\n"
+            "                                aorusPaidRefs.append(AnyMediaReference.message(message: MessageReference(message), media: image))\n"
+            "                            } else if let file = fullMedia as? TelegramMediaFile, file.isVideo {\n"
+            "                                aorusPaidRefs.append(AnyMediaReference.message(message: MessageReference(message), media: file))\n"
+            "                                isVideo = true\n"
+            "                            }\n"
+            "                        }\n"
+            "                    }\n"
+            "                    if mediaReference == nil, let firstRef = aorusPaidRefs.first {\n"
+            "                        mediaReference = firstRef\n"
+            "                    }\n"
+            "                    break\n"
+            "                }\n"
+        )
+        old5b = (
+            "                    let _ = (saveToCameraRoll(context: context, userLocation: .peer(message.id.peerId), mediaReference: mediaReference)\n"
+            "                             |> deliverOnMainQueue).startStandalone(completed: {\n"
+        )
+        new5b = (
+            "                    let aorusSaveSignal: Signal<Float, NoError>\n"
+            "                    if aorusPaidRefs.count > 1 {\n"
+            "                        aorusSaveSignal = combineLatest(aorusPaidRefs.map { saveToCameraRoll(context: context, userLocation: .peer(message.id.peerId), mediaReference: $0) }) |> map { _ in 1.0 }\n"
+            "                    } else {\n"
+            "                        aorusSaveSignal = saveToCameraRoll(context: context, userLocation: .peer(message.id.peerId), mediaReference: mediaReference)\n"
+            "                    }\n"
+            "                    let _ = (aorusSaveSignal\n"
+            "                             |> deliverOnMainQueue).startStandalone(completed: {\n"
+        )
+        if "aorusPaidSaveUnlocked" not in t and old5 in t and old5b in t:
+            t = t.replace(old5, new5, 1).replace(old5b, new5b, 1)
+            ctx_menu.write_text(t, encoding="utf-8")
+            print("CopyProtect: patched ChatInterfaceStateContextMenus — paid media save added to chat menu")
 
 
 def patch_bypass_channel_copy_protection(tg: Path) -> None:
@@ -16787,10 +17406,10 @@ def patch_bypass_protection_residue(tg: Path) -> None:
             "                            isCopyProtectionEnabled = cachedUserData.flags.contains(.copyProtectionEnabled) || cachedUserData.flags.contains(.myCopyProtectionEnabled)\n",
             f"                            isCopyProtectionEnabled = {lock_expr} && (cachedUserData.flags.contains(.copyProtectionEnabled) || cachedUserData.flags.contains(.myCopyProtectionEnabled)) {marker}\n",
         )]),
-        ("submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoData.swift", [(
-            "func peerInfoIsCopyProtected(data: PeerInfoScreenData, sharedMediaFromForumTopic: (EnginePeer.Id, Int64)?) -> Bool {\n",
-            "func peerInfoIsCopyProtected(data: PeerInfoScreenData, sharedMediaFromForumTopic: (EnginePeer.Id, Int64)?) -> Bool {\n"
-            f"    guard {lock_expr} else {{ {marker}\n"
+        ("submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/PeerInfoData.swift" if (tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/PeerInfoData.swift").is_file() else "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoData.swift", [(
+            "public func peerInfoIsCopyProtected(data: PeerInfoScreenData, sharedMediaFromForumTopic: (EnginePeer.Id, Int64)?) -> Bool {\n" if (tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/PeerInfoData.swift").is_file() else "func peerInfoIsCopyProtected(data: PeerInfoScreenData, sharedMediaFromForumTopic: (EnginePeer.Id, Int64)?) -> Bool {\n",
+            ("public func peerInfoIsCopyProtected(data: PeerInfoScreenData, sharedMediaFromForumTopic: (EnginePeer.Id, Int64)?) -> Bool {\n" if (tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/PeerInfoData.swift").is_file() else "func peerInfoIsCopyProtected(data: PeerInfoScreenData, sharedMediaFromForumTopic: (EnginePeer.Id, Int64)?) -> Bool {\n")
+            + f"    guard {lock_expr} else {{ {marker}\n"
             "        return false\n"
             "    }\n",
         )]),
@@ -16974,261 +17593,227 @@ def patch_view_once_save_button(tg: Path) -> None:
 
 
 def patch_view_once_direct_save_button(tg: Path) -> None:
-    """Inject a custom '⬇ Save' button into SecretMediaPreviewController.
+    """Add a native Liquid Glass 'Save' button right beside Share in the view-once viewer.
 
-    When the BYPASS_ONCE toggle is ON, a dedicated Save button appears over the
-    view-once media viewer.  Tapping it copies the media file to a safe temp path
-    and writes it directly to the Photos library — no share sheet required.
+    When BYPASS_ONCE is ON, ChatItemGalleryFooterContentNode appends a native
+    GlassControlGroupComponent.Item (using Telegram's 30pt 'Media Editor/SaveIcon')
+    into `leftControlItems` alongside 'forward' (Share), so Save and Share share the
+    exact same native Liquid Glass pill, touch feedback, and HUD fade — no custom
+    UIButton or UIVisualEffectView blur hack. Classic interface (AorusOldInterface)
+    mirrors the same action via `aorusSaveButton`.
 
-    Works for both view-once VIDEO (uses TempBox temp file) and VIEW-ONCE PHOTO
-    (looks up the cached resource path via completedResourcePath).
-
-    Six independent patches to SecretMediaPreviewController.swift:
-      P1 – add 'import Photos'
-      P2 – clear _ag_vo_path at the start of new-message processing
-      P3 – store video temp-file path when toggle is ON
-      P4 – store image resource path when toggle is ON (before galleryItemForEntry)
-      P5 – call _aorusInjectVOSaveButton() at end of viewDidAppear
-      P6 – append _aorusInjectVOSaveButton() and _aorusVOSave() methods to the class
+    SecretMediaPreviewController still caches `_ag_vo_path` for view-once videos
+    (TempBox path) and photos (completedResourcePath) as a fast fallback; Save also
+    resolves resources directly from `currentMessage` and shows Telegram's native
+    `.mediaSaved` UndoOverlayController toast.
     """
     SENTINEL = "// __aorus_vo_direct__"
+    once = _AG_K_BYPASS_ONCE
+
+    # Part 1 — SecretMediaPreviewController: keep path caching (P2–P4) as fallback for temp video files
     f = tg / "submodules/GalleryUI/Sources/SecretMediaPreviewController.swift"
     if not f.is_file():
         print("VODirectSave: SecretMediaPreviewController.swift not found")
         return
     t = f.read_text(encoding="utf-8")
-    if SENTINEL in t:
-        print("VODirectSave: already patched")
+    if SENTINEL not in t:
+        old2 = (
+            "                self.currentNodeMessageId = message.id\n"
+            "                var tempFilePath: String?"
+        )
+        new2 = (
+            "                self.currentNodeMessageId = message.id\n"
+            f'                UserDefaults.standard.removeObject(forKey: "_ag_vo_path")  {SENTINEL}\n'
+            "                var tempFilePath: String?"
+        )
+        if old2 in t:
+            t = t.replace(old2, new2, 1)
+        else:
+            print("VODirectSave: WARNING — P2 clear-path anchor not found")
+
+        old3 = (
+            "                            self.tempFile = tempFile\n"
+            "                            tempFilePath = tempFile.path\n"
+            "                            self.currentNodeMessageIsVideo = true"
+        )
+        new3 = (
+            "                            self.tempFile = tempFile\n"
+            "                            tempFilePath = tempFile.path\n"
+            "                            self.currentNodeMessageIsVideo = true\n"
+            f'                            if {_licensed_flag_expr(once)} {{ UserDefaults.standard.set(tempFilePath, forKey: "_ag_vo_path") }}  {SENTINEL}'
+        )
+        if old3 in t:
+            t = t.replace(old3, new3, 1)
+        else:
+            print("VODirectSave: WARNING — P3 video-path anchor not found")
+
+        old4 = (
+            "                let entry = GalleryEntry(entry: MessageHistoryEntry("
+            "message: message, isRead: false, location: nil, monthLocation: nil, "
+            "attributes: MutableMessageHistoryEntryAttributes(authorIsContact: false)))"
+        )
+        new4 = (
+            f'                if {_licensed_flag_expr(once)} && tempFilePath == nil {{  {SENTINEL}\n'
+            "                    for _m in message.media { if let _img = _m as? TelegramMediaImage,"
+            " let _rep = largestImageRepresentation(_img.representations),"
+            " let _p = self.context.engine.resources.completedResourcePath("
+            'id: EngineMediaResource.Id(_rep.resource.id)) { UserDefaults.standard.set(_p, forKey: "_ag_vo_path"); break } }\n'
+            "                }\n"
+            "                let entry = GalleryEntry(entry: MessageHistoryEntry("
+            "message: message, isRead: false, location: nil, monthLocation: nil, "
+            "attributes: MutableMessageHistoryEntryAttributes(authorIsContact: false)))"
+        )
+        if old4 in t:
+            t = t.replace(old4, new4, 1)
+        else:
+            print("VODirectSave: WARNING — P4 image-path anchor not found")
+
+        f.write_text(t, encoding="utf-8")
+        print("VODirectSave: SecretMediaPreviewController path cache updated (native footer button)")
+    else:
+        print("VODirectSave: SecretMediaPreviewController already patched")
+
+    # Part 2 — ChatItemGalleryFooterContentNode: native Liquid Glass Save button next to Share
+    footer = tg / "submodules/GalleryUI/Sources/ChatItemGalleryFooterContentNode.swift"
+    if not footer.is_file():
+        raise RuntimeError("VODirectSave: ChatItemGalleryFooterContentNode.swift not found")
+    ft = footer.read_text(encoding="utf-8")
+    if "aorusSaveViewOnceMediaPressed" in ft:
+        print("VODirectSave: ChatItemGalleryFooterContentNode already patched")
         return
 
-    once = _AG_K_BYPASS_ONCE
-
-    # P1 — import Photos (required; fail-fast if not found)
-    old1 = "import TooltipUI\nimport TelegramNotices"
-    new1 = f"import TooltipUI\nimport TelegramNotices\nimport Photos  {SENTINEL}"
-    if old1 not in t:
-        print("VODirectSave: WARNING — Photos import anchor not found; skipping")
-        return
-    t = t.replace(old1, new1, 1)
-
-    # P2 — clear stale _ag_vo_path at start of new-message block
-    old2 = (
-        "                self.currentNodeMessageId = message.id\n"
-        "                var tempFilePath: String?"
-    )
-    new2 = (
-        "                self.currentNodeMessageId = message.id\n"
-        '                UserDefaults.standard.removeObject(forKey: "_ag_vo_path")  // __aorus_vo_direct__\n'
-        "                var tempFilePath: String?"
-    )
-    if old2 in t:
-        t = t.replace(old2, new2, 1)
-    else:
-        print("VODirectSave: WARNING — P2 clear-path anchor not found")
-
-    # P3 — store video temp path in UserDefaults
-    old3 = (
-        "                            self.tempFile = tempFile\n"
-        "                            tempFilePath = tempFile.path\n"
-        "                            self.currentNodeMessageIsVideo = true"
-    )
-    new3 = (
-        "                            self.tempFile = tempFile\n"
-        "                            tempFilePath = tempFile.path\n"
-        "                            self.currentNodeMessageIsVideo = true\n"
-        f'                            if {_licensed_flag_expr(once)} {{ UserDefaults.standard.set(tempFilePath, forKey: "_ag_vo_path") }}  // __aorus_vo_direct__'
-    )
-    if old3 in t:
-        t = t.replace(old3, new3, 1)
-    else:
-        print("VODirectSave: WARNING — P3 video-path anchor not found")
-
-    # P4 — store image resource path before galleryItemForEntry (photo case)
-    old4 = (
-        "                let entry = GalleryEntry(entry: MessageHistoryEntry("
-        "message: message, isRead: false, location: nil, monthLocation: nil, "
-        "attributes: MutableMessageHistoryEntryAttributes(authorIsContact: false)))"
-    )
-    new4 = (
-        f'                if {_licensed_flag_expr(once)} && tempFilePath == nil {{  // __aorus_vo_direct__\n'
-        "                    for _m in message.media { if let _img = _m as? TelegramMediaImage,"
-        " let _rep = largestImageRepresentation(_img.representations),"
-        " let _p = self.context.engine.resources.completedResourcePath("
-        'id: EngineMediaResource.Id(_rep.resource.id)) { UserDefaults.standard.set(_p, forKey: "_ag_vo_path"); break } }\n'
-        "                }\n"
-        "                let entry = GalleryEntry(entry: MessageHistoryEntry("
-        "message: message, isRead: false, location: nil, monthLocation: nil, "
-        "attributes: MutableMessageHistoryEntryAttributes(authorIsContact: false)))"
-    )
-    if old4 in t:
-        t = t.replace(old4, new4, 1)
-    else:
-        print("VODirectSave: WARNING — P4 image-path anchor not found")
-
-    # P5 — call _aorusInjectVOSaveButton() at end of viewDidAppear
-    old5 = "            })\n        }\n    }\n    \n    private func dismiss(forceAway: Bool) {"
-    new5 = (
-        "            })\n"
-        "        }\n"
-        "        self._aorusInjectVOSaveButton()  // __aorus_vo_direct__\n"
-        "    }\n"
-        "    \n"
-        "    private func dismiss(forceAway: Bool) {"
-    )
-    if old5 in t:
-        t = t.replace(old5, new5, 1)
-    else:
-        print("VODirectSave: WARNING — P5 viewDidAppear anchor not found")
-
-    # P6 — append save button methods to the class body
-    old6 = (
-        "    override public func dismiss(completion: (() -> Void)? = nil) {\n"
-        "        self.presentingViewController?.dismiss(animated: false, completion: completion)\n"
-        "    }\n"
-        "}"
-    )
-    _s = SENTINEL
-    new_methods = (
-        "\n"
-        f"    // {_s}\n"
-        # ── _aorusInjectVOSaveButton ──────────────────────────────────────────
-        # Places a circular glass "save" button immediately to the RIGHT of the
-        # native share button, inside the SAME footer container. Because it is a
-        # sibling of the share button, it inherits the footer's show/hide fade
-        # automatically — no manual alpha syncing, no clobbering of
-        # controlsVisibilityChanged (the source of the previous timing bugs).
-        #
-        # Works for both the photo and the video view-once HUD: each lays out a
-        # circular share button in the lower area, which we locate by geometry
-        # and anchor to. A short retry loop (0.2s × up to 15) bridges the gap
-        # between viewDidAppear and the footer finishing layout.
-        #
-        # The icon is an explicit UIImageView subview (not UIButton's internal
-        # imageView), so it always renders on first paint — this fixes the
-        # "icon only appears after the HUD is toggled" glitch.
-        "    private var _agVOTries: Int = 0\n"
-        f"    @objc private func _aorusInjectVOSaveButton() {{\n"
-        f'        guard {_licensed_flag_expr(once)} else {{ return }}\n'
-        "        self._agVOTries = 0\n"
-        "        self._aorusVOPlaceSaveButton()\n"
-        "    }\n"
-        "\n"
-        f"    @objc private func _aorusVOPlaceSaveButton() {{\n"
-        f'        guard {_licensed_flag_expr(once)} else {{ return }}\n'
-        "        guard self.view.viewWithTag(0xA0530BEB) == nil else { return }\n"
-        "        // Find the native share button INSIDE the gallery footer node.\n"
-        "        // The footer exists for both photo and video view-once and holds\n"
-        "        // the share button regardless of whether the controls are shown,\n"
-        "        // so this is reliable where a whole-screen geometry scan was not.\n"
-        "        let _agRoot: UIView = self.controllerNode.footerNode.view\n"
-        "        var _agShare: UIView?\n"
-        "        var _agBestX = CGFloat.greatestFiniteMagnitude\n"
-        "        var _agQ: [UIView] = [_agRoot]\n"
-        "        while !_agQ.isEmpty {\n"
-        "            let _agV = _agQ.removeFirst()\n"
-        "            let _agF = _agV.convert(_agV.bounds, to: _agRoot)\n"
-        "            if _agV !== _agRoot && _agF.width >= 30 && _agF.width <= 80\n"
-        "                && abs(_agF.width - _agF.height) < 14 {\n"
-        "                if _agF.minX < _agBestX { _agBestX = _agF.minX; _agShare = _agV }\n"
+    glass_anchor = (
+        "                leftControlItems.append(GlassControlGroupComponent.Item(\n"
+        "                    id: AnyHashable(\"forward\"),\n"
+        "                    content: .icon(\"Chat/Input/Accessory Panels/MessageSelectionForward\"),\n"
+        "                    action: { [weak self] in\n"
+        "                        guard let self else {\n"
+        "                            return\n"
+        "                        }\n"
+        "                        self.actionButtonPressed()\n"
+        "                    },\n"
+        "                    accessibilityLabel: self.strings.Gallery_VoiceOver_Share\n"
+        "                ))\n"
         "            }\n"
-        "            _agQ.append(contentsOf: _agV.subviews)\n"
+    )
+    glass_add = (
+        "            if buttonsState.displayActionButton && self.aorusCanDirectSaveViewOnce {\n"
+        "                leftControlItems.append(GlassControlGroupComponent.Item(\n"
+        "                    id: AnyHashable(\"aorusSave\"),\n"
+        "                    content: .icon(\"Media Editor/SaveIcon\"),\n"
+        "                    action: { [weak self] in\n"
+        "                        self?.aorusSaveViewOnceMediaPressed()\n"
+        "                    },\n"
+        "                    accessibilityLabel: self.strings.Gallery_MenuSaveToGallery\n"
+        "                ))\n"
+        "            }\n"
+    )
+    if ft.count(glass_anchor) != 1:
+        raise RuntimeError(f"VODirectSave: GlassControlGroup forward anchor found {ft.count(glass_anchor)} times")
+    ft = ft.replace(glass_anchor, glass_anchor + glass_add, 1)
+
+    action_anchor = "    @objc func actionButtonPressed() {\n"
+    save_methods = (
+        f"    private var aorusCanDirectSaveViewOnce: Bool {{  {SENTINEL}\n"
+        "        guard let message = self.currentMessage, message.containsSecretMedia else {\n"
+        "            return false\n"
         "        }\n"
-        "        guard let _agShareBtn = _agShare, let _agHost = _agShareBtn.superview else {\n"
-        "            self._agVOTries += 1\n"
-        "            if self._agVOTries < 20 {\n"
-        "                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in\n"
-        "                    self?._aorusVOPlaceSaveButton()\n"
+        f"        return {_licensed_flag_expr(once)}\n"
+        "    }\n"
+        "\n"
+        "    @objc func aorusSaveViewOnceMediaPressed() {\n"
+        "        guard self.aorusCanDirectSaveViewOnce else { return }\n"
+        "        var resolvedPath: String?\n"
+        "        var isVideo = false\n"
+        "        var preferredExt = \"\"\n"
+        "        if let message = self.currentMessage {\n"
+        "            for media in message.media {\n"
+        "                if let file = media as? TelegramMediaFile {\n"
+        "                    let fileExt = (file.fileName as NSString?)?.pathExtension.lowercased() ?? \"\"\n"
+        "                    if file.isVideo || file.mimeType.hasPrefix(\"video/\") || [\"mp4\", \"mov\", \"m4v\"].contains(fileExt) {\n"
+        "                        isVideo = true\n"
+        "                        preferredExt = [\"mp4\", \"mov\", \"m4v\"].contains(fileExt) ? fileExt : \"mp4\"\n"
+        "                    } else if !fileExt.isEmpty {\n"
+        "                        preferredExt = fileExt\n"
+        "                    }\n"
+        "                    if let cached = UserDefaults.standard.string(forKey: \"_ag_vo_path\"), !cached.isEmpty, FileManager.default.fileExists(atPath: cached) {\n"
+        "                        resolvedPath = cached\n"
+        "                    } else if let path = self.context.account.postbox.mediaBox.completedResourcePath(file.resource, pathExtension: preferredExt.isEmpty ? nil : preferredExt) {\n"
+        "                        resolvedPath = path\n"
+        "                    } else if let path = self.context.account.postbox.mediaBox.completedResourcePath(file.resource) {\n"
+        "                        resolvedPath = path\n"
+        "                    }\n"
+        "                    break\n"
+        "                } else if let image = media as? TelegramMediaImage {\n"
+        "                    isVideo = false\n"
+        "                    preferredExt = \"jpg\"\n"
+        "                    if let rep = largestImageRepresentation(image.representations), let path = self.context.account.postbox.mediaBox.completedResourcePath(rep.resource) {\n"
+        "                        resolvedPath = path\n"
+        "                    } else if let cached = UserDefaults.standard.string(forKey: \"_ag_vo_path\"), !cached.isEmpty, FileManager.default.fileExists(atPath: cached) {\n"
+        "                        resolvedPath = cached\n"
+        "                    }\n"
+        "                    break\n"
         "                }\n"
         "            }\n"
-        "            return\n"
         "        }\n"
-        "        let _agShareFrame = _agShareBtn.frame\n"
-        "        let _agSide = max(40, min(58, _agShareFrame.width))\n"
-        "        let btn = UIButton(type: .custom)\n"
-        "        btn.tag = 0xA0530BEB\n"
-        "        btn.frame = CGRect(x: _agShareFrame.maxX + 10,\n"
-        "                           y: _agShareFrame.midY - _agSide / 2,\n"
-        "                           width: _agSide, height: _agSide)\n"
-        "        btn.autoresizingMask = [.flexibleLeftMargin, .flexibleTopMargin, .flexibleBottomMargin]\n"
-        "        btn.layer.cornerRadius = _agSide / 2\n"
-        "        btn.clipsToBounds = true\n"
-        "        btn.layer.borderWidth = 0.5\n"
-        "        btn.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor\n"
-        "        btn.addTarget(self, action: #selector(_aorusVOSave), for: .touchUpInside)\n"
-        "        let _agBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))\n"
-        "        _agBlur.frame = btn.bounds\n"
-        "        _agBlur.autoresizingMask = [.flexibleWidth, .flexibleHeight]\n"
-        "        _agBlur.isUserInteractionEnabled = false\n"
-        "        let _agDim = UIView(frame: btn.bounds)\n"
-        "        _agDim.autoresizingMask = [.flexibleWidth, .flexibleHeight]\n"
-        "        _agDim.backgroundColor = UIColor(white: 0, alpha: 0.22)\n"
-        "        _agDim.isUserInteractionEnabled = false\n"
-        "        let _agSymCfg = UIImage.SymbolConfiguration(pointSize: 21, weight: .light)\n"
-        "        let _agIcon = UIImageView(image: UIImage(systemName: \"square.and.arrow.down\", withConfiguration: _agSymCfg))\n"
-        "        _agIcon.tintColor = .white\n"
-        "        _agIcon.contentMode = .center\n"
-        "        _agIcon.isUserInteractionEnabled = false\n"
-        "        _agIcon.frame = btn.bounds\n"
-        "        _agIcon.autoresizingMask = [.flexibleWidth, .flexibleHeight]\n"
-        "        btn.addSubview(_agBlur)\n"
-        "        btn.addSubview(_agDim)\n"
-        "        btn.addSubview(_agIcon)\n"
-        "        _agHost.addSubview(btn)\n"
-        "    }\n"
-        "\n"
-        # ── _aorusVOSave ─────────────────────────────────────────────────────
-        # Reads the cached media path at tap time, copies to a temp file,
-        # saves to Photos. Toast is shown on the key UIWindow so it works
-        # even after the gallery controller has been dismissed.
-        "    @objc private func _aorusVOSave() {\n"
-        '        guard let path = UserDefaults.standard.string(forKey: "_ag_vo_path"), !path.isEmpty else { return }\n'
-        "        let srcURL = URL(fileURLWithPath: path)\n"
-        "        let ext = srcURL.pathExtension.lowercased()\n"
-        '        let isVideo = ["mp4", "mov", "m4v"].contains(ext)\n'
-        '        let dstExt = ext.isEmpty ? "bin" : ext\n'
-        '        let dstPath = NSTemporaryDirectory() + "_ag_save_" + UUID().uuidString + "." + dstExt\n'
+        "        if resolvedPath == nil, let cached = UserDefaults.standard.string(forKey: \"_ag_vo_path\"), !cached.isEmpty, FileManager.default.fileExists(atPath: cached) {\n"
+        "            resolvedPath = cached\n"
+        "            let cachedExt = URL(fileURLWithPath: cached).pathExtension.lowercased()\n"
+        "            if [\"mp4\", \"mov\", \"m4v\"].contains(cachedExt) {\n"
+        "                isVideo = true\n"
+        "                preferredExt = cachedExt\n"
+        "            }\n"
+        "        }\n"
+        "        guard let path = resolvedPath else { return }\n"
+        "        let srcExt = URL(fileURLWithPath: path).pathExtension.lowercased()\n"
+        "        let dstExt: String\n"
+        "        if isVideo {\n"
+        "            dstExt = [\"mp4\", \"mov\", \"m4v\"].contains(srcExt) ? srcExt : (preferredExt.isEmpty ? \"mp4\" : preferredExt)\n"
+        "        } else {\n"
+        "            dstExt = !srcExt.isEmpty ? srcExt : (preferredExt.isEmpty ? \"jpg\" : preferredExt)\n"
+        "        }\n"
+        "        let dstPath = NSTemporaryDirectory() + \"_ag_save_\" + UUID().uuidString + \".\" + dstExt\n"
         "        do { try FileManager.default.copyItem(atPath: path, toPath: dstPath) } catch { return }\n"
         "        let dstURL = URL(fileURLWithPath: dstPath)\n"
+        "        let saveVideo = isVideo\n"
         "        let doSave: () -> Void = { [weak self] in\n"
         "            PHPhotoLibrary.shared().performChanges({\n"
-        "                if isVideo {\n"
+        "                if saveVideo {\n"
         "                    PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: dstURL)\n"
-        "                } else if let _d = try? Data(contentsOf: dstURL) {\n"
-        "                    PHAssetCreationRequest.forAsset().addResource(with: .photo, data: _d, options: nil)\n"
+        "                } else if let data = try? Data(contentsOf: dstURL) {\n"
+        "                    PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)\n"
         "                }\n"
         "            }) { success, _ in\n"
-        "                do { try FileManager.default.removeItem(atPath: dstPath) } catch {}\n"
+        "                try? FileManager.default.removeItem(atPath: dstPath)\n"
         "                guard success else { return }\n"
         "                DispatchQueue.main.async {\n"
-        "                    guard let self = self else { return }\n"
-        '                    let _agText = isVideo ? aorusL("Видео сохранено в галерею", "Video saved to gallery") : aorusL("Фото сохранено в галерею", "Photo saved to gallery")\n'
-        "                    self.present(UndoOverlayController(presentationData: self.presentationData, content: .actionSucceeded(title: nil, text: _agText, cancel: nil, destructive: false), elevatedLayout: false, animateInAsReplacement: false, action: { _ in return false }), in: .window(.root))\n"
+        "                    guard let self else { return }\n"
+        "                    let presentationData = self.context.sharedContext.currentPresentationData.with { $0 }\n"
+        "                    let savedText = saveVideo ? presentationData.strings.Gallery_VideoSaved : presentationData.strings.Gallery_ImageSaved\n"
+        "                    let overlay = UndoOverlayController(presentationData: presentationData, content: .mediaSaved(text: savedText), elevatedLayout: true, animateInAsReplacement: false, action: { _ in return true })\n"
+        "                    if let controllerInteraction = self.controllerInteraction {\n"
+        "                        controllerInteraction.presentController(overlay, nil)\n"
+        "                    } else {\n"
+        "                        self.context.sharedContext.mainWindow?.present(overlay, on: .root, blockInteraction: false)\n"
+        "                    }\n"
         "                }\n"
         "            }\n"
         "        }\n"
         "        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in\n"
-        "            if status == .authorized || status == .limited { doSave() } else {\n"
-        "                do { try FileManager.default.removeItem(atPath: dstPath) } catch {}\n"
+        "            if status == .authorized || status == .limited {\n"
+        "                doSave()\n"
+        "            } else {\n"
+        "                try? FileManager.default.removeItem(atPath: dstPath)\n"
         "            }\n"
         "        }\n"
         "    }\n"
+        "\n"
     )
-    new6 = (
-        "    override public func dismiss(completion: (() -> Void)? = nil) {\n"
-        "        self.presentingViewController?.dismiss(animated: false, completion: completion)\n"
-        "    }\n"
-        + new_methods
-        + "}"
-    )
-    if old6 in t:
-        t = t.replace(old6, new6, 1)
-    else:
-        print("VODirectSave: WARNING — P6 class-end anchor not found")
-
-    if "import UndoUI\n" not in t:
-        t = t.replace("import AccountContext\n", "import AccountContext\nimport UndoUI\n", 1)
-    f.write_text(t, encoding="utf-8")
-    print("VODirectSave: SecretMediaPreviewController patched — direct Save button injected")
+    if ft.count(action_anchor) != 1:
+        raise RuntimeError(f"VODirectSave: actionButtonPressed anchor found {ft.count(action_anchor)} times")
+    ft = ft.replace(action_anchor, save_methods + action_anchor, 1)
+    footer.write_text(ft, encoding="utf-8")
+    print("VODirectSave: ChatItemGalleryFooterContentNode patched — native Liquid Glass Save button added")
 
 
 def patch_device_spoof(tg: Path) -> None:
@@ -17394,19 +17979,23 @@ def patch_ghost_mode_hide_listened(tg: Path) -> None:
     if sentinel in t:
         print("HideListened: already injected")
         return
+    anchor_13_5 = ("private func synchronizeConsumeMessageContents(transaction: Transaction, network: Network, "
+                   "stateManager: AccountStateManager, peerId: PeerId, operation: SynchronizeConsumeMessageContentsOperation, "
+                   "once: SyncCoreOutboxAttempt? = nil) -> Signal<Void, NoError> {")
     anchor = ("private func synchronizeConsumeMessageContents(transaction: Transaction, network: Network, "
               "stateManager: AccountStateManager, peerId: PeerId, operation: SynchronizeConsumeMessageContentsOperation) "
               "-> Signal<Void, NoError> {")
-    if t.count(anchor) != 1:
+    active_anchor = anchor_13_5 if t.count(anchor_13_5) == 1 else anchor
+    if t.count(active_anchor) != 1:
         raise RuntimeError("HideListened: synchronizeConsumeMessageContents anchor not found")
-    inject = anchor + "\n" + (
+    inject = active_anchor + "\n" + (
         "    " + sentinel + "\n"
         + _aorus_ghost_active_swift("listened") +
         "    if aorusGhostActive {\n"
         "        return .complete()\n"
         "    }"
     )
-    t = t.replace(anchor, inject, 1)
+    t = t.replace(active_anchor, inject, 1)
     path.write_text(t, encoding="utf-8")
     print("HideListened: playing a voice or video message is not reported under Ghost Mode")
 
@@ -18424,8 +19013,11 @@ def patch_glass_global_toggle(tg: Path) -> None:
     # bypassing GlassBackgroundView, so the global gate above does not reach them. Gate
     # this one too: when glass is off, fall back to a plain systemMaterial blur so the
     # menu stays readable but drops the iOS 26 liquid-glass look.
+    lens = tg / "submodules/TelegramUI/Components/LensTransition/Sources/LensTransitionContainer.swift"
     ctx = tg / "submodules/TelegramUI/Components/ContextControllerImpl/Sources/ContextControllerActionsStackNode.swift"
-    if ctx.is_file():
+    if lens.is_file() and "private let backgroundView = GlassBackgroundView()" in lens.read_text(encoding="utf-8"):
+        print("GlassToggle: context menu uses GlassBackgroundView via LensTransitionContainer (covered by global gate)")
+    elif ctx.is_file():
         ct = ctx.read_text(encoding="utf-8")
         ctx_anchor = "            self.glassView.effect = glassEffectValue\n"
         ctx_repl = (
@@ -18876,6 +19468,13 @@ def patch_mask_picker_round_video(tg: Path) -> None:
         + "        let aorusMaskPicker = Child(AorusMaskPickerComponent.self)\n", 1)
 
     # --------------------------------------------------------------------- placement
+    place_anchor_13_5 = (
+        "                    context.add(flashButton\n"
+        "                        .position(flashFrame.center)\n"
+        "                        .appear(.default(scale: true, alpha: true))\n"
+        "                        .disappear(.default(scale: true, alpha: true))\n"
+        "                    )\n"
+    )
     place_anchor = (
         "                    context.add(flashButton\n"
         "                        .position(CGPoint(x: flipButton.size.width + sideInset + flashButton.size.width / 2.0 + 11.0, y: availableSize.height - flashButton.size.height / 2.0 - 8.0))\n"
@@ -18883,10 +19482,19 @@ def patch_mask_picker_round_video(tg: Path) -> None:
         "                        .disappear(.default(scale: true, alpha: true))\n"
         "                    )\n"
     )
-    if place_anchor not in t:
+    is_13_5_place = place_anchor_13_5 in t
+    if not is_13_5_place and place_anchor not in t:
         raise RuntimeError("MaskPickerRV: flash button placement anchor not found")
-    t = t.replace(place_anchor,
-        place_anchor
+    active_place_anchor = place_anchor_13_5 if is_13_5_place else place_anchor
+    center_expr = (
+        "                        let aorusMaskCentreX = flashFrame.maxX + 11.0 + aorusMaskButtonValue.size.width / 2.0\n"
+        "                        let aorusMaskCentreY = flashFrame.midY\n"
+    ) if is_13_5_place else (
+        "                        let aorusMaskCentreX = flipButton.size.width + sideInset + flashButton.size.width + 11.0 + 11.0 + aorusMaskButtonValue.size.width / 2.0\n"
+        "                        let aorusMaskCentreY = availableSize.height - aorusMaskButtonValue.size.height / 2.0 - 8.0\n"
+    )
+    t = t.replace(active_place_anchor,
+        active_place_anchor
         + "                    \n"
         + "                    " + sentinel + ": third in the row, after the flash button.\n"
         + "                    if AorusMaskCatalogue.isEnabled {\n"
@@ -18912,8 +19520,7 @@ def patch_mask_picker_round_video(tg: Path) -> None:
         + "                        )\n"
         + "                        // Left edge of the flash button plus its width and the same 11pt gap\n"
         + "                        // the flash button leaves after the flip button.\n"
-        + "                        let aorusMaskCentreX = flipButton.size.width + sideInset + flashButton.size.width + 11.0 + 11.0 + aorusMaskButtonValue.size.width / 2.0\n"
-        + "                        let aorusMaskCentreY = availableSize.height - aorusMaskButtonValue.size.height / 2.0 - 8.0\n"
+        + center_expr
         + "                        context.add(aorusMaskBackgroundValue\n"
         + "                            .position(CGPoint(x: aorusMaskCentreX, y: aorusMaskCentreY))\n"
         + "                            .appear(.default(scale: true, alpha: true))\n"
@@ -19530,8 +20137,18 @@ def patch_voice_twin_calls(tg: Path) -> None:
         return
 
     # 3) Add the per-capture DSP instance + refresh counter to WrappedAudioDeviceModuleIOS.
+    mem_anchor_13_5 = "    tgcalls_ios::SharedAudioDeviceMixer _mixer;\n};"
     mem_anchor = "    std::vector<int16_t> _mixAudioSamples;\n};"
-    if mem_anchor in t:
+    if mem_anchor_13_5 in t:
+        t = t.replace(
+            mem_anchor_13_5,
+            "    tgcalls_ios::SharedAudioDeviceMixer _mixer;\n"
+            "    " + sentinel + " — per-capture DSP state\n"
+            "    AorusCallVoiceTwin _aorusVoiceTwin;\n"
+            "    int _aorusVoiceTwinRefresh = 0;\n};",
+            1,
+        )
+    elif mem_anchor in t:
         t = t.replace(
             mem_anchor,
             "    std::vector<int16_t> _mixAudioSamples;\n"
@@ -19541,30 +20158,31 @@ def patch_voice_twin_calls(tg: Path) -> None:
             1,
         )
     else:
-        print("VoiceTwinCalls: WARNING — member anchor not found")
-        return
+        raise RuntimeError("VoiceTwinCalls: member anchor not found in OngoingCallThreadLocalContext.mm")
 
     # 4) Transform the mic PCM in place at the top of both RecordedDataIsAvailable
     #    overloads (only one is invoked by the ADM per build; patching both is safe).
-    inject = (
+    body_prefix = (
         "    ) override {\n"
         "        " + sentinel + "\n"
         "        if ((_aorusVoiceTwinRefresh++ % 50) == 0) { _aorusVoiceTwin.refreshParams(); }\n"
         "        if (_aorusVoiceTwin.enabled()) {\n"
         "            _aorusVoiceTwin.process(const_cast<void *>(audioSamples), nSamples, nBytesPerSample, nChannels, samplesPerSec);\n"
         "        }\n"
-        "        _mutex.Lock();"
     )
-    anchor1 = "        uint32_t& newMicLevel\n    ) override {\n        _mutex.Lock();"
-    anchor2 = "        absl::optional<int64_t> estimatedCaptureTimeNS\n    ) override {\n        _mutex.Lock();"
     n = 0
-    if anchor1 in t:
-        t = t.replace(anchor1, "        uint32_t& newMicLevel\n" + inject, 1); n += 1
-    if anchor2 in t:
-        t = t.replace(anchor2, "        absl::optional<int64_t> estimatedCaptureTimeNS\n" + inject, 1); n += 1
+    for tail, first_stmt in (
+        ("        uint32_t& newMicLevel\n", "        _mixer.forEachTransport("),
+        ("        std::optional<int64_t> estimatedCaptureTimeNS\n", "        _mixer.forEachTransport("),
+        ("        uint32_t& newMicLevel\n", "        _mutex.Lock();"),
+        ("        absl::optional<int64_t> estimatedCaptureTimeNS\n", "        _mutex.Lock();"),
+    ):
+        a = tail + "    ) override {\n" + first_stmt
+        if a in t:
+            t = t.replace(a, tail + body_prefix + first_stmt, 1)
+            n += 1
     if n == 0:
-        print("VoiceTwinCalls: WARNING — no RecordedDataIsAvailable anchor matched")
-        return
+        raise RuntimeError("VoiceTwinCalls: no RecordedDataIsAvailable anchor matched")
 
     mm.write_text(t, encoding="utf-8")
     print(f"VoiceTwinCalls: hooked RecordedDataIsAvailable ({n}/2 overloads)")
@@ -22266,6 +22884,16 @@ def patch_plugin_outgoing_hook_composer(tg: Path) -> None:
             source = source.replace("import AccountContext\n", "import AccountContext\nimport AorusGramUI\n", 1)
         else:
             source = "import AorusGramUI\n" + source
+    anchor_13_5 = (
+        "        self.chatDisplayNode.sendMessages = { [weak self] messages, silentPosting, scheduleTime, repeatPeriod, isAnyMessageTextPartitioned, postpone in\n"
+        "            guard let strongSelf = self else {\n"
+        "                return false\n"
+        "            }\n"
+        "            strongSelf.companionNoteOutgoing(messages)\n"
+        "\n"
+        "            var correlationIds: [Int64] = []\n"
+        "            for message in messages {\n"
+    )
     anchor = (
         "        self.chatDisplayNode.sendMessages = { [weak self] messages, silentPosting, scheduleTime, repeatPeriod, isAnyMessageTextPartitioned, postpone in\n"
         "            guard let strongSelf = self else {\n"
@@ -22275,14 +22903,25 @@ def patch_plugin_outgoing_hook_composer(tg: Path) -> None:
         "            var correlationIds: [Int64] = []\n"
         "            for message in messages {\n"
     )
-    if source.count(anchor) != 1:
+    is_13_5 = source.count(anchor_13_5) == 1
+    if not is_13_5 and source.count(anchor) != 1:
         raise SystemExit("PluginsComposer: sendMessages closure anchor not found")
-    replacement = (
+    header_block = (
+        "        self.chatDisplayNode.sendMessages = { [weak self] messages, silentPosting, scheduleTime, repeatPeriod, isAnyMessageTextPartitioned, postpone in\n"
+        "            guard let strongSelf = self else {\n"
+        "                return false\n"
+        "            }\n"
+    ) if is_13_5 else (
         "        self.chatDisplayNode.sendMessages = { [weak self] messages, silentPosting, scheduleTime, repeatPeriod, isAnyMessageTextPartitioned, postpone in\n"
         "            guard let strongSelf = self else {\n"
         "                return\n"
         "            }\n"
-        "\n"
+    )
+    consumed_return = "                    return true\n" if is_13_5 else "                    return\n"
+    companion_note = "            strongSelf.companionNoteOutgoing(aorusPluginMessages)\n\n" if is_13_5 else "\n"
+    replacement = (
+        header_block
+        + "\n"
         "            // AorusGram plugins: this is the path a typed message takes, so this is\n"
         "            // where commands and outgoing handlers see it. Only human-authored plain\n"
         "            // text in a real conversation enters the chain: media, forwards and\n"
@@ -22325,14 +22964,15 @@ def patch_plugin_outgoing_hook_composer(tg: Path) -> None:
         "                    // already been cleared by the send, so the only thing left is to\n"
         "                    // close the command menu, exactly as a real send would.\n"
         "                    strongSelf.updateChatPresentationInterfaceState(interactive: true, { $0.updatedShowCommands(false) })\n"
-        "                    return\n"
-        "                }\n"
+        + consumed_return
+        + "                }\n"
         "            }\n"
         "\n"
-        "            var correlationIds: [Int64] = []\n"
+        + companion_note
+        + "            var correlationIds: [Int64] = []\n"
         "            for message in aorusPluginMessages {\n"
     )
-    source = source.replace(anchor, replacement, 1)
+    source = source.replace(anchor_13_5 if is_13_5 else anchor, replacement, 1)
 
     for old, new, name in [
         (
@@ -24021,6 +24661,16 @@ def patch_wall_tab(tg: Path) -> None:
                 "\n"
                 "        self.didAppear = true\n"
             )
+            thirteen_five_appear = (
+                "    override public func viewDidAppear(_ animated: Bool) {\n"
+                "        super.viewDidAppear(animated)\n"
+                "        self.forwardSideListAppearance(.didAppear, animated: animated)\n"
+                "        self.prewarmSideListPanel()\n"
+                "        // The chat's unread counters are on screen again: asked again if it was away.\n"
+                "        self.context.account.viewTracker.updateMessageCounterContextShown(context: self.messageCounterContext, isShown: true)\n"
+                "        \n"
+                "        self.didAppear = true\n"
+            )
             thirteen_two_appear = (
                 "    override public func viewDidAppear(_ animated: Bool) {\n"
                 "        super.viewDidAppear(animated)\n"
@@ -24028,7 +24678,18 @@ def patch_wall_tab(tg: Path) -> None:
                 "        \n"
                 "        self.didAppear = true\n"
             )
-            if old not in t and thirteen_two_appear in t:
+            if old not in t and thirteen_five_appear in t:
+                old = thirteen_five_appear
+                new = new.replace(
+                    "        super.viewDidAppear(animated)\n",
+                    "        super.viewDidAppear(animated)\n"
+                    "        self.forwardSideListAppearance(.didAppear, animated: animated)\n"
+                    "        self.prewarmSideListPanel()\n"
+                    "        // The chat's unread counters are on screen again: asked again if it was away.\n"
+                    "        self.context.account.viewTracker.updateMessageCounterContextShown(context: self.messageCounterContext, isShown: true)\n",
+                    1,
+                )
+            elif old not in t and thirteen_two_appear in t:
                 # Telegram 13.2 tells the chat's side list it has appeared first.
                 old = thirteen_two_appear
                 new = new.replace(
@@ -25056,7 +25717,7 @@ def patch_status_edit_delete_icons(tg: Path) -> None:
         "                // value to the device pixel grid below (aorusCapH) so the height never\n"
         "                // lands on a half pixel — a fractional pixel height makes the renderer\n"
         "                // round and drop the glyph below the baseline.\n"
-        "                let aorusRawH = dateFont.capHeight.rounded() + 1.5\n"
+        "                let aorusRawH = dateFont.capHeight.rounded() + 1.0\n"
         "                // Render the symbol oversized so the cropped glyph stays crisp.\n"
         "                let aorusCfg = UIImage.SymbolConfiguration(pointSize: dateFont.pointSize * 2.0, weight: aorusWeight)\n"
         "                guard let aorusSym = UIImage(systemName: aorusName, withConfiguration: aorusCfg) else { return }\n"
@@ -25117,16 +25778,18 @@ def patch_status_edit_delete_icons(tg: Path) -> None:
         "                let aorusPad = max(0.0, (-dateFont.descender).rounded())\n"
         "                let aorusPaddedSize = CGSize(width: aorusGlyphImg.size.width, height: aorusCapH + aorusPad)\n"
         "                let aorusImg = UIGraphicsImageRenderer(size: aorusPaddedSize).image { _ in aorusGlyphImg.draw(in: CGRect(x: 0.0, y: 0.0, width: aorusGlyphImg.size.width, height: aorusCapH)) }.withRenderingMode(.alwaysOriginal)\n"
-        "                // ascent uses the GLYPH height (not the padded height) so the bottom pad\n"
-        "                // never inflates the line — only the visible glyph drives line metrics.\n"
+        "                // Keep ascent within dateFont.ascender AND include .font: dateFont on\n"
+        "                // the leading attachment run so TextNode.calculateLayout reads dateFont\n"
+        "                // at index 0 instead of falling back to 15pt defaultFont (which inflated\n"
+        "                // status height by +4pt and pushed the timestamp down below checkmarks).\n"
         "                let aorusMetrics = UnsafeMutablePointer<CGFloat>.allocate(capacity: 3)\n"
         "                aorusMetrics.initialize(repeating: 0.0, count: 3)\n"
-        "                aorusMetrics[0] = aorusCapH + 2.0\n"
+        "                aorusMetrics[0] = min(dateFont.ascender, aorusCapH + 1.0)\n"
         "                aorusMetrics[1] = 0.0\n"
         "                aorusMetrics[2] = aorusImg.size.width + 5.0\n"
         "                var aorusCallbacks = CTRunDelegateCallbacks(version: kCTRunDelegateCurrentVersion, dealloc: { aorusRef in aorusRef.assumingMemoryBound(to: CGFloat.self).deallocate() }, getAscent: { aorusRef in return aorusRef.assumingMemoryBound(to: CGFloat.self)[0] }, getDescent: { aorusRef in return aorusRef.assumingMemoryBound(to: CGFloat.self)[1] }, getWidth: { aorusRef in return aorusRef.assumingMemoryBound(to: CGFloat.self)[2] })\n"
         "                guard let aorusDelegate = CTRunDelegateCreate(&aorusCallbacks, aorusMetrics) else { aorusMetrics.deallocate(); return }\n"
-        "                aorusDateString.append(NSAttributedString(string: \"\\u{FFFC}\", attributes: [NSAttributedString.Key.attachment: aorusImg, NSAttributedString.Key.foregroundColor: dateColor, NSAttributedString.Key(kCTRunDelegateAttributeName as String): aorusDelegate]))\n"
+        "                aorusDateString.append(NSAttributedString(string: \"\\u{FFFC}\", attributes: [NSAttributedString.Key.font: dateFont, NSAttributedString.Key.attachment: aorusImg, NSAttributedString.Key.foregroundColor: dateColor, NSAttributedString.Key(kCTRunDelegateAttributeName as String): aorusDelegate]))\n"
         "            }\n"
         "            if !aorusCountPrefix.isEmpty {\n"
         "                // Канал: [просмотры] [автор, ] [иконки] [время]\n"
@@ -25315,19 +25978,20 @@ def patch_status_edit_delete_icons(tg: Path) -> None:
             #     media-only message doesn't spawn an empty text bubble (which would push
             #     the time off the photo overlay and hide the trash icon).
             mt_anchors = (
+                "        if (!messageText.isEmpty || (message.attributes.contains(where: { $0 is TypingDraftMessageAttribute }) && richText == nil) || isStoryWithText) && !isUnsupportedMedia {\n",
                 "        if !messageText.isEmpty || message.attributes.contains(where: { $0 is TypingDraftMessageAttribute }) || isUnsupportedMedia || isStoryWithText {\n",
                 "        if !messageText.isEmpty || (message.attributes.contains(where: { $0 is TypingDraftMessageAttribute }) && richText == nil) || isUnsupportedMedia || isStoryWithText {\n",
             )
             mt_anchor = next((value for value in mt_anchors if value in bi), None)
-            if "AorusGram: strip invisible deleted-marker" not in bi and mt_anchor is not None:
+            if "AorusGram: strip invisible deleted-marker" not in bi:
+                if mt_anchor is None:
+                    raise RuntimeError("StatusIcons: messageText anchor not found in ChatMessageBubbleItemNode.swift")
                 bi = bi.replace(
                     mt_anchor,
                     "        // AorusGram: strip invisible deleted-marker so a media-only message keeps its photo overlay status (time + trash) instead of an empty text bubble\n"
                     "        if messageText.hasSuffix(\"\\u{2063}\\u{2064}\") { messageText = String(messageText.dropLast(2)) }\n"
                     + mt_anchor,
                     1)
-            else:
-                print("StatusIcons: messageText anchor not found — skip media-only fix")
 
             # (b) Media dim is now handled by the whole-bubble opacity group above —
             #     the media node lives under clippingNode, itself a child of contentNode,
@@ -28037,13 +28701,21 @@ def patch_gif_wallpaper(tg: Path) -> None:
 
     bsub("import UIKit\n", "import UIKit\nimport AVFoundation\n", "bg-import")
 
-    bsub("    private var validLayout: (CGSize, WallpaperDisplayMode)?\n"
-         "    private var wallpaper: TelegramWallpaper?\n",
-         "    private var validLayout: (CGSize, WallpaperDisplayMode)?\n"
-         "    private var wallpaper: TelegramWallpaper?\n"
-         "    private var aorusGifHost: AorusGifWallpaperHost?\n"
-         "    var aorusForChatDisplay: Bool = false\n"
-         "    public var aorusShowGif: Bool = false\n",
+    bg_prop_13_5 = (
+        "    private var validLayout: (CGSize, WallpaperDisplayMode)?\n"
+        "    private var bubbleBackgroundSourceOutsets = UIEdgeInsets()\n"
+        "    private var wallpaper: TelegramWallpaper?\n"
+    )
+    bg_prop_old = (
+        "    private var validLayout: (CGSize, WallpaperDisplayMode)?\n"
+        "    private var wallpaper: TelegramWallpaper?\n"
+    )
+    bg_prop_anchor = bg_prop_13_5 if bg_prop_13_5 in bt2 else bg_prop_old
+    bsub(bg_prop_anchor,
+         bg_prop_anchor
+         + "    private var aorusGifHost: AorusGifWallpaperHost?\n"
+         + "    var aorusForChatDisplay: Bool = false\n"
+         + "    public var aorusShowGif: Bool = false\n",
          "bg-prop")
 
     # Pass forChatDisplay through to the impl so only the real chat background drives
@@ -28917,6 +29589,7 @@ def patch_poll_results_preview(tg: Path) -> None:
     # chat has not been loaded yet as well.
     # Telegram 13.2 replays the update in ReplayContext.applyUpdateMessagePoll (State/Sync).
     utils = tg / "submodules/TelegramCore/Sources/State/Sync/StateReplay+Messages.swift"
+    poll_case_13_5 = "    func applyUpdateMessagePoll(_ pollId: MediaId, _ apiPoll: Api.Poll?, _ results: Api.PollResults, _ messageId: MessageId?, _ threadId: Int64?) {\n"
     poll_case = "    func applyUpdateMessagePoll(_ pollId: MediaId, _ apiPoll: Api.Poll?, _ results: Api.PollResults) {\n"
     poll_body = "        if let poll = transaction.getMedia(pollId) as? TelegramMediaPoll {\n"
     if not utils.is_file():
@@ -28927,15 +29600,22 @@ def patch_poll_results_preview(tg: Path) -> None:
         raise RuntimeError("PollPreview: neither StateReplay+Messages.swift nor AccountStateManagementUtils.swift exists")
     u = utils.read_text(encoding="utf-8")
     if "AorusPollResultsStore.shared.record(" not in u:
-        anchor = poll_case + poll_body
-        if u.count(anchor) != 1:
-            raise RuntimeError(f"PollPreview: poll update anchor found {u.count(anchor)} times")
-        u = u.replace(anchor, (
-            poll_case +
-            "        // AorusGram: the per-answer counts, kept as they come for polls not yet voted in.\n"
-            "        AorusPollResultsStore.shared.record(pollId: pollId, results: TelegramMediaPollResults(apiResults: results))\n"
-            + poll_body
-        ), 1)
+        if u.count(poll_case_13_5) == 1:
+            u = u.replace(poll_case_13_5, (
+                poll_case_13_5 +
+                "        // AorusGram: the per-answer counts, kept as they come for polls not yet voted in.\n"
+                "        AorusPollResultsStore.shared.record(pollId: pollId, results: TelegramMediaPollResults(apiResults: results))\n"
+            ), 1)
+        else:
+            anchor = poll_case + poll_body
+            if u.count(anchor) != 1:
+                raise RuntimeError(f"PollPreview: poll update anchor found {u.count(anchor)} times")
+            u = u.replace(anchor, (
+                poll_case +
+                "        // AorusGram: the per-answer counts, kept as they come for polls not yet voted in.\n"
+                "        AorusPollResultsStore.shared.record(pollId: pollId, results: TelegramMediaPollResults(apiResults: results))\n"
+                + poll_body
+            ), 1)
         utils.write_text(u, encoding="utf-8")
         print("PollPreview: poll updates keep their counts")
 
@@ -31249,6 +31929,13 @@ def patch_formatting_panel(tg: Path) -> None:
     )
     # Telegram 13.2 ends the layout on the agent composer's own height first; the toolbar is
     # the regular composer's.
+    agent_layout_anchor_13_5 = (
+        "        if isAgentLayout && !isAgentCollapsed {\n"
+        "            return contentHeight + self.agentContainerExtraBottomInset\n"
+        "        }\n"
+        "        return contentHeight\n"
+        "    }\n"
+    )
     agent_layout_anchor = (
         "        if isAgentLayout {\n"
         "            return contentHeight + self.agentContainerExtraBottomInset\n"
@@ -31258,6 +31945,15 @@ def patch_formatting_panel(tg: Path) -> None:
     )
     if layout_anchor in t:
         t = t.replace(layout_anchor, layout_new, 1)
+    elif t.count(agent_layout_anchor_13_5) == 1:
+        t = t.replace(agent_layout_anchor_13_5, (
+            "        if isAgentLayout && !isAgentCollapsed {\n"
+            "            return contentHeight + self.agentContainerExtraBottomInset\n"
+            "        }\n"
+            "        let aorusToolbarOffset = self.aorusLayoutToolbar(transition: transition, panelHeight: contentHeight, width: width, leftInset: leftInset, rightInset: rightInset)\n"
+            "        return contentHeight + aorusToolbarOffset\n"
+            "    }\n"
+        ), 1)
     elif t.count(agent_layout_anchor) == 1:
         t = t.replace(agent_layout_anchor, (
             "        if isAgentLayout {\n"
@@ -31643,7 +32339,18 @@ def patch_device_microphone(tg: Path) -> None:
             }
         })
 '''
-    route_replacement = '''        NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance(), queue: nil, using: { [weak self] _ in
+    route_anchor_13_5 = '''        NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance(), queue: nil, using: { [weak self] notification in
+            let reason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
+            queue.async {
+                if let reason {
+                    managedAudioSessionLog("ManagedAudioSession route change: \\(audioSessionRouteChangeReasonDescription(reason))")
+                }
+                self?.updateCurrentAudioRouteInfo()
+            }
+        })
+'''
+    if route_anchor in t:
+        route_replacement = '''        NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance(), queue: nil, using: { [weak self] _ in
             queue.async {
                 self?.aorusApplyDeviceMicrophoneForCurrentSession()
                 self?.updateCurrentAudioRouteInfo()
@@ -31656,31 +32363,65 @@ def patch_device_microphone(tg: Path) -> None:
             }
         })
 '''
-    if route_anchor not in t:
+        t = t.replace(route_anchor, route_replacement, 1)
+    elif route_anchor_13_5 in t:
+        route_replacement_13_5 = '''        NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance(), queue: nil, using: { [weak self] notification in
+            let reason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
+            queue.async {
+                if let reason {
+                    managedAudioSessionLog("ManagedAudioSession route change: \\(audioSessionRouteChangeReasonDescription(reason))")
+                }
+                self?.aorusApplyDeviceMicrophoneForCurrentSession()
+                self?.updateCurrentAudioRouteInfo()
+            }
+        })
+
+        NotificationCenter.default.addObserver(forName: Notification.Name("aorusgram_settings_changed"), object: nil, queue: nil, using: { [weak self] _ in
+            queue.async {
+                self?.aorusRefreshDeviceMicrophonePreference()
+            }
+        })
+'''
+        t = t.replace(route_anchor_13_5, route_replacement_13_5, 1)
+    else:
         print("DeviceMicrophone: WARNING route observer anchor not found — skipped")
         return
-    t = t.replace(route_anchor, route_replacement, 1)
 
-    # The end of applyVoiceChatOutputModeInCurrentAudioSession. Telegram 13.2 put a function
-    # of its own (preferWiredHeadsetInput) between it and setupOutputMode, so the anchor ends
-    # with the function rather than at what follows it; the log line names it.
+    # The end of applyVoiceChatOutputModeInCurrentAudioSession. Telegram 13.5 delegates to
+    # applyVoiceChatOutputModeToAudioSession in AudioSessionBackend.swift; 13.2 had it inline.
+    voice_output_anchor_13_5 = (
+        '    public func applyVoiceChatOutputModeInCurrentAudioSession(outputMode: AudioSessionOutputMode) {\n'
+        '        applyVoiceChatOutputModeToAudioSession(outputMode: outputMode)\n'
+        '    }\n'
+    )
     voice_output_anchor = (
         '        } catch let e {\n'
         '            managedAudioSessionLog("applyVoiceChatOutputModeInCurrentAudioSession error: \\(e)")\n'
         '        }\n'
         '    }\n'
     )
-    voice_output_replacement = (
-        '        } catch let e {\n'
-        '            managedAudioSessionLog("applyVoiceChatOutputModeInCurrentAudioSession error: \\(e)")\n'
-        '        }\n'
-        '        self.aorusApplyDeviceMicrophoneForCurrentSession()\n'
-        '    }\n'
-    )
-    if voice_output_anchor not in t:
+    if voice_output_anchor_13_5 in t:
+        t = t.replace(
+            voice_output_anchor_13_5,
+            '    public func applyVoiceChatOutputModeInCurrentAudioSession(outputMode: AudioSessionOutputMode) {\n'
+            '        applyVoiceChatOutputModeToAudioSession(outputMode: outputMode)\n'
+            '        self.aorusApplyDeviceMicrophoneForCurrentSession()\n'
+            '    }\n',
+            1,
+        )
+    elif voice_output_anchor in t:
+        t = t.replace(
+            voice_output_anchor,
+            '        } catch let e {\n'
+            '            managedAudioSessionLog("applyVoiceChatOutputModeInCurrentAudioSession error: \\(e)")\n'
+            '        }\n'
+            '        self.aorusApplyDeviceMicrophoneForCurrentSession()\n'
+            '    }\n',
+            1,
+        )
+    else:
         print("DeviceMicrophone: WARNING voice-chat output anchor not found — skipped")
         return
-    t = t.replace(voice_output_anchor, voice_output_replacement, 1)
 
     activate_anchor = (
         '                try self.setupOutputMode(outputMode, type: type)\n'
@@ -31699,6 +32440,109 @@ def patch_device_microphone(tg: Path) -> None:
     t = t.replace(activate_anchor, activate_replacement, 1)
 
     path.write_text(t, encoding="utf-8")
+
+    # Telegram 13.5 uses ConcurrentManagedAudioSession by default, which shares
+    # applyAudioSessionOutputMode / applyVoiceChatOutputModeToAudioSession in AudioSessionBackend.swift.
+    backend_path = tg / "submodules/TelegramAudio/Sources/AudioSessionBackend.swift"
+    if backend_path.is_file():
+        bt = backend_path.read_text(encoding="utf-8")
+        if "aorusApplyBuiltInDeviceMicrophone" not in bt:
+            helper_anchor = "func applyVoiceChatOutputModeToAudioSession(outputMode: AudioSessionOutputMode) {\n"
+            helper_code = '''// AorusGram: shared built-in device microphone preference for both ManagedAudioSession and ConcurrentManagedAudioSession
+func aorusApplyBuiltInDeviceMicrophone(for type: ManagedAudioSessionType? = nil) {
+    guard UserDefaults.standard.bool(forKey: "aorusgram_device_microphone") else {
+        return
+    }
+    if let type {
+        switch type {
+        case .record, .voiceCall, .videoCall:
+            break
+        default:
+            return
+        }
+    }
+    let session = AVAudioSession.sharedInstance()
+    guard let builtInMicrophone = session.availableInputs?.first(where: { $0.portType == .builtInMic }) else {
+        managedAudioSessionLog("DeviceMicrophone: built-in microphone is unavailable")
+        return
+    }
+    guard session.preferredInput?.uid != builtInMicrophone.uid else {
+        return
+    }
+    do {
+        try session.setPreferredInput(builtInMicrophone)
+        managedAudioSessionLog("DeviceMicrophone: preferred input set to built-in microphone")
+    } catch let error {
+        managedAudioSessionLog("DeviceMicrophone: setPreferredInput error \\(error)")
+    }
+}
+
+'''
+            if helper_anchor in bt:
+                bt = bt.replace(helper_anchor, helper_code + helper_anchor, 1)
+                bt = bt.replace(
+                    '    } catch let e {\n'
+                    '        managedAudioSessionLog("applyVoiceChatOutputModeInCurrentAudioSession error: \\(e)")\n'
+                    '    }\n'
+                    '}\n',
+                    '    } catch let e {\n'
+                    '        managedAudioSessionLog("applyVoiceChatOutputModeInCurrentAudioSession error: \\(e)")\n'
+                    '    }\n'
+                    '    aorusApplyBuiltInDeviceMicrophone()\n'
+                    '}\n',
+                    1,
+                )
+                bt = bt.replace(
+                    '    func applyOutputMode(_ outputMode: AudioSessionOutputMode, type: ManagedAudioSessionType, isHeadsetPluggedIn: Bool) throws {\n'
+                    '        try applyAudioSessionOutputMode(outputMode, type: type, isHeadsetPluggedIn: isHeadsetPluggedIn)\n'
+                    '    }\n',
+                    '    func applyOutputMode(_ outputMode: AudioSessionOutputMode, type: ManagedAudioSessionType, isHeadsetPluggedIn: Bool) throws {\n'
+                    '        try applyAudioSessionOutputMode(outputMode, type: type, isHeadsetPluggedIn: isHeadsetPluggedIn)\n'
+                    '        aorusApplyBuiltInDeviceMicrophone(for: type)\n'
+                    '    }\n',
+                    1,
+                )
+                backend_path.write_text(bt, encoding="utf-8")
+
+    concurrent_path = tg / "submodules/TelegramAudio/Sources/ConcurrentManagedAudioSession.swift"
+    if concurrent_path.is_file():
+        ct = concurrent_path.read_text(encoding="utf-8")
+        if "aorusgram_settings_changed" not in ct:
+            c_anchor = '''        self.observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: nil, using: { [weak self] _ in
+            queue.async {
+                self?.updateCurrentAudioRouteInfo()
+            }
+        }))
+'''
+            c_repl = '''        self.observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: nil, using: { [weak self] _ in
+            queue.async {
+                if let type = self?.appliedRoute?.type {
+                    aorusApplyBuiltInDeviceMicrophone(for: type)
+                }
+                self?.updateCurrentAudioRouteInfo()
+            }
+        }))
+        self.observers.append(NotificationCenter.default.addObserver(forName: Notification.Name("aorusgram_settings_changed"), object: nil, queue: nil, using: { [weak self] _ in
+            queue.async {
+                guard let self else { return }
+                if UserDefaults.standard.bool(forKey: "aorusgram_device_microphone") {
+                    if let type = self.appliedRoute?.type {
+                        aorusApplyBuiltInDeviceMicrophone(for: type)
+                    }
+                } else {
+                    let _ = try? AVAudioSession.sharedInstance().setPreferredInput(nil)
+                    self.appliedRoute = nil
+                    self.isConfigurationStale = true
+                    self.update()
+                }
+                self.updateCurrentAudioRouteInfo()
+            }
+        }))
+'''
+            if c_anchor in ct:
+                ct = ct.replace(c_anchor, c_repl, 1)
+                concurrent_path.write_text(ct, encoding="utf-8")
+
     print("DeviceMicrophone: patched central Telegram audio routing")
 
 
@@ -32092,10 +32936,10 @@ def patch_disable_copy_protection(tg: Path) -> None:
         t = footer.read_text(encoding="utf-8")
         anchor = "        if message.isCopyProtected() || peerIsCopyProtected || message.paidContent != nil {\n"
         replacement = (f"        if ({lock_expr} && (message.isCopyProtected() || peerIsCopyProtected)) "
-                       "|| message.paidContent != nil {\n")
+                       f"|| (message.paidContent != nil && !{_licensed_flag_expr(_AG_K_BYPASS_PAID)}) {{\n")
         if anchor in t:
             footer.write_text(t.replace(anchor, replacement, 1), encoding="utf-8")
-            print("CopyProtection: unblocked media-viewer share/forward button")
+            print("CopyProtection: unblocked media-viewer share/forward button (including paid media)")
         elif replacement in t:
             print("CopyProtection: media-viewer footer already patched")
         else:
@@ -32423,6 +33267,8 @@ def main() -> None:
     patch_download_accelerator(tg)
     patch_message_timestamp_seconds(tg)
     patch_max_media_quality(tg)
+    from aorus_video_playback import patch_video_playback_smoothness
+    patch_video_playback_smoothness(tg)
     patch_video_message_rear_camera(tg)
     patch_device_microphone(tg)
     patch_deleted_messages_interception(tg)
@@ -32544,6 +33390,8 @@ def main() -> None:
     patch_show_stories_toggle(tg)
     patch_show_stories_live_refresh(tg)
     patch_chat_lock(tg)
+    from aorus_chat_lock_hardening import patch_chat_lock_hardening
+    patch_chat_lock_hardening(tg)
     patch_stop_words_everywhere(tg)
     patch_bypass_story_screenshot(tg)
     patch_amoled_theme(tg)
@@ -32661,6 +33509,8 @@ def main() -> None:
     from aorus_edit_history import patch_edit_history, patch_one_time_round_video
     patch_edit_history(tg)
     patch_one_time_round_video(tg, _licensed_flag_expr(_AG_K_BYPASS_ONCE), _AG_LICENSE_LOCK_KEY)
+    from aorus_view_once_burn import patch_view_once_burn
+    patch_view_once_burn(tg, _licensed_flag_expr(_AG_K_BYPASS_ONCE), _AG_LICENSE_LOCK_KEY)
     patch_forward_hide_names_default(tg)
     patch_device_spoof(tg)
     patch_session_platform_icon(tg)
@@ -32740,9 +33590,10 @@ def main() -> None:
     # Last: discovers every file the patches above left calling aorusL() and gives its
     # package the AorusGramUI dep and the import.
     patch_translation_deps(tg)
-    from aorus_telegram13 import patch_camera_selection, patch_bazel9_imports
+    from aorus_telegram13 import patch_camera_selection, patch_bazel9_imports, patch_telegram135_classic_screens
     patch_camera_selection(tg)
     patch_bazel9_imports(tg)
+    patch_telegram135_classic_screens(tg)
     # Last, including after copy-protection/ghost/local-edit generators: a UI
     # cover and a mutable defaults mirror are never a feature authorization.
     from aorus_feature_access import patch as patch_feature_access

@@ -130,6 +130,7 @@ final class LicenseGate {
         } else {
             ud.set(true, forKey: "a7f3d9e1-4b82-4c60-9a15-6f8e2d7c1b04")
         }
+        ud.synchronize()
         aorusInvalidateInterfaceEntitlementCache()
     }
 
@@ -700,6 +701,7 @@ final class LicenseGate {
             normalizeRestoredInterfaceFlags(in: ud)
             AorusRealityManager.shared.startIfAuthorized()
         }
+        ud.synchronize()
 
         // In-memory side effects (Anti-Screenshot, cached manager state, MAX/plugin theme & icon
         // caches) can't be reverted by a raw key write — listeners react on the main thread.

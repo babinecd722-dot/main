@@ -45,6 +45,8 @@ public func aorusPresentRestartNotice(context: AccountContext, controller: ViewC
 // home/lock screen (foreground banners are suppressed by default) where one tap brings
 // the freshly-launched app back.
 private func aorusRestartApp() {
+    UserDefaults.standard.synchronize()
+    CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
     let center = UNUserNotificationCenter.current()
     let content = UNMutableNotificationContent()
     content.title = "AorusGram"
@@ -57,7 +59,9 @@ private func aorusRestartApp() {
     // reopen banner appears; if not, the app simply closes and is reopened by hand.
     center.requestAuthorization(options: [.alert, .sound]) { _, _ in
         center.add(request) { _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                UserDefaults.standard.synchronize()
+                CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
                 exit(0)
             }
         }
