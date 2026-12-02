@@ -76,7 +76,7 @@ private final class AorusPluginMarketTelegramHost: AorusPluginMarketHost {
         let context = self.context
         let _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: Self.peerId(telegramId)))
         |> deliverOnMainQueue).start(next: { [weak self] peer in
-            let open = {
+            let open: () -> Void = {
                 Task { @MainActor [weak self] in
                     guard let peer,
                           let navigation = self?.controller?.navigationController as? NavigationController,

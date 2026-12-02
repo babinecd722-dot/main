@@ -1607,7 +1607,7 @@ public func aorusAdsInfoScreen(context: AccountContext, mode: AdsInfoScreen.Mode
     if AorusOldInterface.isEnabled {
         let classicMode: AorusClassicAdsInfoScreen.Mode
         switch mode {
-        case .channel: classicMode = .channel
+        case .channel, .feed: classicMode = .channel
         case .bot: classicMode = .bot
         case .search: classicMode = .search
         }
