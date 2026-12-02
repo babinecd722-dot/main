@@ -146,7 +146,7 @@ def _patch_direct_fetch_source(tg: Path) -> None:
     )
     new_params_init = (
         "            isDataCachedInRange: @escaping (Range<Int64>) -> Bool,\n"
-        "            openCompleteReader: @escaping () -> ((Int64, UnsafeMutablePointer<UInt8>, Int) -> Int?)?,\n"
+        "            openCompleteReader: @escaping () -> ((Int64, UnsafeMutablePointer<UInt8>, Int) -> Int?)? = { nil },\n"
         "            size: Int64,\n"
     )
     if old_params_init not in t:
@@ -172,7 +172,7 @@ def _patch_direct_fetch_source(tg: Path) -> None:
     )
     new_lookahead_init = (
         "        isDataCachedInRange: @escaping (Range<Int64>) -> Bool,\n"
-        "        openCompleteReader: @escaping () -> ((Int64, UnsafeMutablePointer<UInt8>, Int) -> Int?)?,\n"
+        "        openCompleteReader: @escaping () -> ((Int64, UnsafeMutablePointer<UInt8>, Int) -> Int?)? = { nil },\n"
         "        size: Int64\n"
     )
     if old_lookahead_init not in t:
