@@ -418,7 +418,7 @@ def _wallpaper(tg: Path) -> None:
     text = edit(text, "final class WallpaperOptionBackgroundNode: ASDisplayNode {", "final class WallpaperOptionBackgroundNode: ASDisplayNode {\n    private var aorusClassicBackground: ASDisplayNode?", "wallpaper backdrop cache")
     enable_sat = (
         "    public var enableSaturation: Bool {\n        didSet {\n        }\n    }"
-        if "    public var enableSaturation: Bool {\n        didSet {\n        }\n    }" in text
+        if "    public var enableSaturation: Bool {" in text
         else "    var enableSaturation: Bool {\n        didSet {\n        }\n    }"
     )
     text = edit(text, enable_sat, enable_sat.replace("        didSet {\n        }", "        didSet {\n            (self.aorusClassicBackground as? AorusClassicWallpaperOptionBackgroundNode)?.enableSaturation = self.enableSaturation\n        }"), "wallpaper saturation")

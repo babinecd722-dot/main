@@ -3410,12 +3410,12 @@ def _patch_classic_gallery(tg: Path) -> None:
     text = _read(path)
     title_height_anchor = (
         "        let titleHeight: CGFloat = navigationBarHeight - titleStatusBarHeight - 3.0\n"
-        if "        let titleHeight: CGFloat = navigationBarHeight - titleStatusBarHeight - 3.0\n" in text
+        if "\n        let titleHeight: CGFloat = navigationBarHeight - titleStatusBarHeight -" in text
         else "                let titleHeight: CGFloat = navigationBarHeight - titleStatusBarHeight - 3.0\n"
     )
     title_pos_anchor = (
         "y: titleStatusBarHeight + 4.0), size: bandSize)\n"
-        if "y: titleStatusBarHeight + 4.0), size: bandSize)\n" in text
+        if "), size: bandSize)\n" in text
         else "y: titleStatusBarHeight + 4.0), size: titleSize)\n"
     )
     edits = (
@@ -3435,6 +3435,7 @@ def _patch_classic_gallery(tg: Path) -> None:
 
     path = tg / "submodules/GalleryUI/Sources/GalleryTitleView.swift"
     text = _read(path)
+    is_13_5_tag = "            self.titleBackgroundContainer.isHidden = !isTagShown" in text
     edits = (
         ("private let titleFont = Font.semibold(17.0)\n",
          "private let titleFont = AorusOldInterface.isEnabled ? Font.medium(15.0) : Font.semibold(17.0) // " + MARK + "\n",
@@ -3457,10 +3458,10 @@ def _patch_classic_gallery(tg: Path) -> None:
          "tintColor: .init(kind: .panel), isInteractive: self.content?.action != nil, isVisible: !AorusOldInterface.isEnabled, transition: ComponentTransition(transition)) // " + MARK + "\n",
          "gallery title capsule"),
         ("            self.titleBackgroundContainer.isHidden = !isTagShown\n"
-         if "            self.titleBackgroundContainer.isHidden = !isTagShown\n" in text
+         if is_13_5_tag
          else "            self.titleBackgroundContainer.isHidden = !(self.titleString != nil && self.titleString != \"\")\n",
          "            self.titleBackgroundContainer.isHidden = !isTagShown || AorusOldInterface.isEnabled // " + MARK + "\n"
-         if "            self.titleBackgroundContainer.isHidden = !isTagShown\n" in text
+         if is_13_5_tag
          else "            self.titleBackgroundContainer.isHidden = !(self.titleString != nil && self.titleString != \"\") || AorusOldInterface.isEnabled // " + MARK + "\n",
          "gallery counter pill"),
     )

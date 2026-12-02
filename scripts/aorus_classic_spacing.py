@@ -125,7 +125,7 @@ def _stories(tg: Path) -> None:
         "        // At its position with the grid at offset 0, in its content motion mirror.\n"
         "        let folderTabFrame = CGRect(origin: CGPoint(x: floor((size.width - folderTabSize.width) * 0.5), y: topInset - 21.0), size: folderTabSize)\n"
     )
-    if folder_tab_13_5 in story_text:
+    if "        let folderTabFrame = CGRect(" in story_text:
         folder_tab_old = folder_tab_13_5
         folder_tab_new = (
             "            containerSize: CGSize(width: size.width - (AorusOldInterface.isEnabled ? 0.0 : 6.0) * 2.0, height: 44.0)\n"
@@ -226,7 +226,7 @@ def _card_lists(tg: Path) -> None:
     vm_rel = _PEER_INFO + "PeerInfoVisualMediaPaneNode/Sources/PeerInfoVisualMediaPaneNode.swift"
     vm_text = (tg / vm_rel).read_text(encoding="utf-8")
     vm_edits = []
-    if "\n        let listSideInset = isList ? (sideInset + 16.0) : sideInset\n" in vm_text and "\n                let listSideInset = isList ? (sideInset + 16.0) : sideInset\n" in vm_text:
+    if "\n        let listSideInset = isList" in vm_text and "\n                let listSideInset = isList" in vm_text:
         vm_edits.append((
             "\n        let listSideInset = isList ? (sideInset + 16.0) : sideInset\n",
             "\n        let listSideInset = isList && !AorusOldInterface.isEnabled ? (sideInset + 16.0) : sideInset // " + MARK + "\n",
@@ -254,7 +254,7 @@ def _card_lists(tg: Path) -> None:
         "            self.islandView.isHidden = !isList\n"
         "            self.listMaskView.isHidden = !isList\n"
     )
-    if vm_no_card_13_5 in vm_text:
+    if "            self.islandView.isHidden = !isList" in vm_text:
         vm_edits.append((
             vm_no_card_13_5,
             "            self.listBackgroundView.isHidden = !isList || AorusOldInterface.isEnabled // " + MARK + ": no card\n"

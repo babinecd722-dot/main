@@ -462,7 +462,7 @@ def _chat_list_bar(tg: Path) -> None:
         "                }\n"
         "            } else {\n"
     )
-    if search_height_13_5 in bar_text:
+    if "contentHeight += component.searchAccessoryHeight" in bar_text:
         search_height_old = search_height_13_5
         search_height_new = (
             "            if let activeSearch = component.activeSearch {\n"
