@@ -77,13 +77,15 @@ private final class AorusPluginMarketTelegramHost: AorusPluginMarketHost {
         let _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: Self.peerId(telegramId)))
         |> deliverOnMainQueue).start(next: { [weak self] peer in
             let open = {
-                guard let peer,
-                      let navigation = self?.controller?.navigationController as? NavigationController,
-                      let profile = context.sharedContext.makePeerInfoController(context: context, updatedPresentationData: nil, peer: peer, mode: .generic, avatarInitiallyExpanded: false, fromChat: false, requestsContext: nil) else {
-                    context.sharedContext.applicationBindings.openUrl("tg://user?id=\(telegramId)")
-                    return
+                Task { @MainActor [weak self] in
+                    guard let peer,
+                          let navigation = self?.controller?.navigationController as? NavigationController,
+                          let profile = await context.sharedContext.makePeerInfoController(context: context, updatedPresentationData: nil, peer: peer, mode: .generic, avatarInitiallyExpanded: false, fromChat: false, requestsContext: nil) else {
+                        context.sharedContext.applicationBindings.openUrl("tg://user?id=\(telegramId)")
+                        return
+                    }
+                    navigation.pushViewController(profile)
                 }
-                navigation.pushViewController(profile)
             }
             if let presenter, presenter.presentingViewController != nil {
                 presenter.dismiss(animated: true, completion: open)

@@ -5246,9 +5246,12 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
 
     private func openPeer(_ peerId: PeerId) {
         let _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId)) |> deliverOnMainQueue).start(next: { [weak self] peer in
-            guard let self, let peer,
-                  let controller = self.context.sharedContext.makePeerInfoController(context: self.context, updatedPresentationData: nil, peer: peer, mode: .generic, avatarInitiallyExpanded: false, fromChat: false, requestsContext: nil) else { return }
-            (self.navigationController as? NavigationController)?.pushViewController(controller)
+            guard let self, let peer else { return }
+            Task { @MainActor [weak self] in
+                guard let self,
+                      let controller = await self.context.sharedContext.makePeerInfoController(context: self.context, updatedPresentationData: nil, peer: peer, mode: .generic, avatarInitiallyExpanded: false, fromChat: false, requestsContext: nil) else { return }
+                (self.navigationController as? NavigationController)?.pushViewController(controller)
+            }
         })
     }
 

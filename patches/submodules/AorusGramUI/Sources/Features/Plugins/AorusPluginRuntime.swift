@@ -2336,7 +2336,9 @@ private final class AorusPluginTelegramHost: AorusPluginHostServices {
         }
         switch action {
         case "kick":
-            let _ = (engine.peers.removePeerMember(peerId: chat, memberId: member) |> take(1)).start(completed: {
+            let _ = (engine.peers.removePeerMember(peerId: chat, memberId: member) |> take(1)).start(error: { _ in
+                respond(.success(refused))
+            }, completed: {
                 respond(.success(["ok": NSNumber(value: true)]))
             })
         case "ban":
@@ -2844,16 +2846,18 @@ private final class AorusPluginTelegramHost: AorusPluginHostServices {
                 completion(.failure(AorusPluginRequestError("Chat is not available")))
                 return
             }
-            guard let navigation = self.topNavigationController(),
-                  let controller = self.context.sharedContext.makePeerInfoController(
-                    context: self.context, updatedPresentationData: nil, peer: peer,
-                    mode: .generic, avatarInitiallyExpanded: false, fromChat: false, requestsContext: nil
-                  ) else {
-                completion(.failure(AorusPluginRequestError("Navigation is unavailable")))
-                return
+            Task { @MainActor in
+                guard let navigation = self.topNavigationController(),
+                      let controller = await self.context.sharedContext.makePeerInfoController(
+                        context: self.context, updatedPresentationData: nil, peer: peer,
+                        mode: .generic, avatarInitiallyExpanded: false, fromChat: false, requestsContext: nil
+                      ) else {
+                    completion(.failure(AorusPluginRequestError("Navigation is unavailable")))
+                    return
+                }
+                navigation.pushViewController(controller)
+                completion(.success(()))
             }
-            navigation.pushViewController(controller)
-            completion(.success(()))
         })
     }
 

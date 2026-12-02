@@ -13,8 +13,12 @@ def check_controls(tg: Path, swiftc: str) -> None:
     assert 'textFieldInsets.right += max(0.0, sendActionControlsWidth - 39.0)' in metrics
     assert 'actionControlsWidth: AorusOldInterface.isEnabled ? 0.0 : sendActionControlsWidth)' in metrics
     assert 'sendActionControlsWidth: sendButtonIsLaidOut ? sendActionButtonsSize.width : 0.0' in panel
-    # 13.2 keeps this behind its agent composer's own reserve: `isAgentLayout ? … : (…)`.
-    assert 'sendButtonShown && !AorusOldInterface.isEnabled ? sendActionButtonsSize.width : 0.0' in panel
+    # 13.2 keeps this behind its agent composer's own reserve: `isAgentLayout ? … : (…)`;
+    # 13.5 factors that reserve into `chatTextInputActionControlsWidth(...)`.
+    assert (
+        'sendButtonShown && !AorusOldInterface.isEnabled ? sendActionButtonsSize.width : 0.0' in panel
+        or 'chatTextInputActionControlsWidth(isAgentLayout: isAgentLayout, agentTextRightReserve: self.agentTextRightReserve, sendButtonShown: sendButtonShown && !AorusOldInterface.isEnabled, sendButtonWidth: sendActionButtonsSize.width)' in panel
+    )
     assert 'sendButtonShown && !AorusOldInterface.isEnabled ? effectiveActionButtonsSize.width' not in panel
     classic_reserve = block(panel, '        if AorusOldInterface.isEnabled && sendButtonIsLaidOut {')
     send_frame = re.search(r'sendActionButtonsFrame.origin = (CGPoint\(x: textInputContainerBackgroundFrame.maxX[^\n]+)', panel).group(1)
@@ -111,7 +115,7 @@ print("Gallery, paid composer and tab bounds: \\(checks) assertions passed")
 def check_max_camera(panel: str, swiftc: str) -> None:
     # Compile the installed camera predicate and both measurement expressions. The
     # rich editor can be initialized before its optional presentation state exists.
-    state = re.search(r'    private var presentationInterfaceState: ChatPresentationInterfaceState\?[^\n]*', panel).group(0)
+    state = re.search(r'    (?:private )?var presentationInterfaceState: ChatPresentationInterfaceState\?[^\n]*', panel).group(0)
     reserves = re.findall(r'var accessoryButtonsWidth: CGFloat = (self\.aorusMaxHasCamera\([^\n]+)', panel)
     assert len(reserves) == 2, 'both native measurement paths must reserve the camera slot'
     source = '''import Foundation

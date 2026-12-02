@@ -1920,7 +1920,8 @@ private final class AorusMaxAppearanceSettingsController: ViewController {
                 rank: nil,
                 rankRole: nil,
                 isGiftMessageComposerPreview: false,
-                activateGiftMessageInput: nil
+                activateGiftMessageInput: nil,
+                requestUpdate: nil
             ))
         }
 

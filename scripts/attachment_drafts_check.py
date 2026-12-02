@@ -271,7 +271,7 @@ def geometry_fixture_source(tg):
     """Compile native composer insets and height in their installed declaration order."""
     composer = (tg / 'submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelNode.swift').read_text()
     strip = (tg / 'submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/AorusAttachmentDraftStrip.swift').read_text()
-    start = composer.index('        var textFieldInsets = self.textFieldInsets(metrics: metrics, bottomInset: bottomInset)\n', composer.index('        var effectiveActionButtonsSize = '))
+    start = composer.index('        var textFieldInsets = self.textFieldInsets(metrics: metrics, bottomInset: bottomInset)\n', composer.index('        var liveMicrophoneButtonSize: CGSize?'))
     glass = block(composer, '        if AorusProtectedAccess.isAllowed && mediaRecordingState == nil && !AorusOldInterface.isEnabled {')
     end = composer.index(glass, start) + len(glass)
     segments = [(start, composer[start:end])]
@@ -280,14 +280,17 @@ def geometry_fixture_source(tg):
         segments.append((position, composer[position:composer.index('\n', position)]))
     body = '\n'.join(text for _, text in sorted(segments))
     height = block(strip, '    public static func height(width: CGFloat)')
-    # Telegram 13.2's agent composer sets its own text insets; the strip measures after them.
+    # Telegram 13.2's agent composer sets its own text insets; 13.5 adds collapsed layout and voiceDraftFieldInsets.
     agent = 'isAgentLayout' in body
+    collapsed = 'isAgentCollapsed' in body
+    voice_draft_insets = 'voiceDraftFieldInsets' in body
     agent_member = '    let agentContainerExtraSideInset: CGFloat = 8.0\n' if agent else ''
-    agent_parameter = ', agent: Bool' if agent else ''
-    agent_local = '        let isAgentLayout = agent\n' if agent else ''
-    agent_argument = ', agent: agent' if agent else ''
-    agent_loop = ' for agent in [false, true] {' if agent else ''
-    agent_close = ' }' if agent else ''
+    agent_parameter = (', agent: Bool, collapsed: Bool' if collapsed else ', agent: Bool') if agent else ''
+    agent_local = ('        let isAgentLayout = agent\n        let isAgentCollapsed = collapsed\n' if collapsed else '        let isAgentLayout = agent\n') if agent else ''
+    agent_argument = (', agent: agent, collapsed: collapsed' if collapsed else ', agent: agent') if agent else ''
+    agent_loop = (' for agent in [false, true] { for collapsed in [false, true] {' if collapsed else ' for agent in [false, true] {') if agent else ''
+    agent_close = (' } }' if collapsed else ' }') if agent else ''
+    voice_draft_silence = '        _ = voiceDraftFieldInsets\n' if voice_draft_insets else ''
     entitlement = (tg / 'submodules/AorusFeatureAccess/Sources/AorusProtectedAccess.swift').read_text()
     return entitlement + '''
 import Foundation
@@ -324,7 +327,7 @@ final class Composer {
         self.customLeftAction = controls == 1 ? .empty : (controls == 2 ? .toggleExpanded(false, 0, 0) : nil)
         self.customSecondaryLeftAction = controls == 2 ? .settings(true, 0) : nil
 ''' + body + '''
-        return (textInputWidth, aorusAttachmentHeight)
+''' + voice_draft_silence + '''        return (textInputWidth, aorusAttachmentHeight)
     }
 }
 var checks = 0

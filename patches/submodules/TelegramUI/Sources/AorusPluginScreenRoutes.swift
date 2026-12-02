@@ -58,7 +58,7 @@ func aorusInstallPluginScreenRoutes() {
         case .chats:
             // The Chats tab already drives history preloading; a second root list taking it
             // over would leave preloading bound to this one after it closes.
-            return context.sharedContext.makeChatListController(context: context, location: .chatList(groupId: .root), controlsHistoryPreload: false, hideNetworkActivityStatus: false, previewing: false, enableDebugActions: false)
+            return context.sharedContext.makeChatListController(context: context, location: .chatList(groupId: .root), controlsHistoryPreload: false, hideNetworkActivityStatus: false, previewing: false, enableDebugActions: false, isSideList: false)
         case .contacts:
             let controller = ContactsController(context: context)
             if !isTabRoot {

@@ -113,6 +113,7 @@ def native_menu_source(tg):
     check_initializer_order(effect, 'LensTransitionContainer')
     effect = effect[:effect.index('    public func updateClassicTheme')] + '\n}\n'
     effect = effect.replace('public final class LensTransitionContainer: UIView', 'final class AorusClassicEffectFixture: UIView').replace('GlassBackgroundView', 'AorusClassicFixtureGlassBackgroundView').replace('ContextMenuSourceLease', 'AorusClassicFixtureSourceLease').replace('CrossWindowSourceTake', 'AorusClassicFixtureSourceTake').replace('LiquidMorphTransition', 'AorusClassicFixtureMorph').replace('AorusOldInterface.isEnabled', 'AorusClassicControlledLook.enabled')
+    morph_lifting = block(text, 'public protocol LensTransitionMorphLifting:') + '\n' if 'LensTransitionMorphLifting' in effect else ''
     return '''
 protocol AorusClassicMenuFixtureProtocol { var contentsView: UIView { get } }
 private var sharedIsReduceTransparencyEnabled = UIAccessibility.isReduceTransparencyEnabled
@@ -147,7 +148,7 @@ final class AorusClassicFixtureGlassBackgroundView: UIView {
     }
     required init?(coder: NSCoder) { fatalError() }
 }
-''' + background + '\n' + source + '\n' + effect
+''' + morph_lifting + background + '\n' + source + '\n' + effect
 
 
 def check_classic_sheets(repo: Path, tg: Path, reference: Path | None, swiftc: str):

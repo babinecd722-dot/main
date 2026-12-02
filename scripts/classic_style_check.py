@@ -27,6 +27,7 @@ struct GlassParams { let isDark: Bool; let isTinted: Bool }
 class UIView {}
 protocol AorusPluginGlassBackground: AnyObject {}
 final class GlassView: UIView, AorusPluginGlassBackground {}
+final class GlassBackgroundView: UIView {}
 var checks = 0
 func expect(_ value: Bool, _ message: String) {
     checks += 1
@@ -46,7 +47,7 @@ func expect(_ value: Bool, _ message: String) {
             if not declarations:
                 raise RuntimeError(f"Missing installed style type: {path}:{name}")
             kind = declarations[-1][1].strip()
-            if kind not in ("Bool", "GlassParams?", "UIView & AorusPluginGlassBackground"):
+            if kind not in ("Bool", "GlassParams?", "UIView & AorusPluginGlassBackground", "GlassBackgroundView?"):
                 raise RuntimeError(f"Unverified installed style type: {path}:{name}: {kind}")
             kinds.add(kind)
             prefix = text[:match.start()]
@@ -85,6 +86,14 @@ func expect(_ value: Bool, _ message: String) {
     }}
 }}
 """)
+            elif kind == "GlassBackgroundView?":
+                tests.append(f"""for enabled in [false, true] {{
+    AorusOldInterface.isEnabled = enabled
+    let incoming: GlassBackgroundView? = GlassBackgroundView()
+    let value = {fixture}({name}: incoming)
+    expect(value.{name} === incoming, "{fixture}: glass view identity")
+}}
+""")
             else:
                 tests.append(f"""for enabled in [false, true] {{
     AorusOldInterface.isEnabled = enabled
@@ -93,7 +102,7 @@ func expect(_ value: Bool, _ message: String) {
     expect(value.{name} === incoming, "{fixture}: view identity")
 }}
 """)
-    if kinds != {"Bool", "GlassParams?", "UIView & AorusPluginGlassBackground"}:
+    if not {"Bool", "GlassParams?", "UIView & AorusPluginGlassBackground"}.issubset(kinds):
         raise RuntimeError(f"Installed style coverage is incomplete: {kinds}")
     # A stored style alone is insufficient: media pickers and attachment panels also
     # construct controls from the incoming argument further down the initializer.
