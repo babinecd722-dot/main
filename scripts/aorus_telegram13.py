@@ -227,54 +227,41 @@ def patch_telegram135_classic_screens(tg: Path) -> None:
     (PeerInfoScreenImpl) active on Telegram 13.5 so every AorusGram integration (Chat Lock,
     MAX/Old/2.0 interfaces, Wall, Stories toggle, ConnectionStatus, AorusGram Settings entry,
     Profile Personalization, Fake Gifts) stays on the wired code paths."""
+    from swift_protocol_conformance_check import matching_brace, strip_comments
+
     path = tg / "submodules/TelegramUI/Sources/SharedAccountContext.swift"
-    if not path.is_file():
-        return
-    text = path.read_text(encoding="utf-8")
-    changed = False
-
-    chat_v2_anchor = (
-        "    func latchChatListV2(appConfiguration: AppConfiguration, accountId: AccountRecordId) -> Bool {\n"
-        "        return self.chatListV2Latch.decide {\n"
+    original = path.read_text(encoding="utf-8")
+    text = original
+    routes = (
+        (
+            "    func latchChatListV2(appConfiguration: AppConfiguration, accountId: AccountRecordId) -> Bool {",
+            "        // AorusGram: keep the classic chat list for Chat Lock, interface styles and Wall.\n"
+            "        return self.chatListV2Latch.decide { false }\n"
+            "    }",
+        ),
+        (
+            "    func latchSettingsV2(appConfiguration: AppConfiguration, accountId: AccountRecordId) -> Bool {",
+            "        // AorusGram: keep classic Settings for the AorusGram entry and themes.\n"
+            "        return self.settingsV2Latch.decide { false }\n"
+            "    }",
+        ),
+        (
+            "private func profileScreenRoute(context: AccountContext, peer: EnginePeer) -> ProfileScreenRoute {",
+            "    // AorusGram: keep classic profiles for Interface 2.0, personalization and local gifts.\n"
+            "    return .today\n"
+            "}",
+        ),
     )
-    if chat_v2_anchor in text and "AorusGram: keep classic ChatListControllerImpl" not in text:
-        text = text.replace(
-            chat_v2_anchor,
-            chat_v2_anchor
-            + "            // AorusGram: keep classic ChatListControllerImpl active for Chat Lock, MAX/Old/2.0 UI and Wall.\n"
-            + "            return false\n",
-            1,
-        )
-        changed = True
+    for header, body in routes:
+        if text.count(header) != 1:
+            raise RuntimeError(f"Telegram13.5: classic route is missing or ambiguous: {header.strip()}")
+        opening = text.index(header) + len(header) - 1
+        end = matching_brace(strip_comments(text), opening)
+        if not text[opening:end].endswith("\n" + body.rsplit("\n", 1)[-1]):
+            raise RuntimeError(f"Telegram13.5: classic route has no closing boundary: {header.strip()}")
+        text = text[:opening + 1] + "\n" + body + text[end:]
 
-    settings_v2_anchor = (
-        "    func latchSettingsV2(appConfiguration: AppConfiguration, accountId: AccountRecordId) -> Bool {\n"
-        "        return self.settingsV2Latch.decide {\n"
-    )
-    if settings_v2_anchor in text and "AorusGram: keep classic PeerInfoScreenImpl settings" not in text:
-        text = text.replace(
-            settings_v2_anchor,
-            settings_v2_anchor
-            + "            // AorusGram: keep classic PeerInfoScreenImpl settings active for the AorusGram Settings entry and themes.\n"
-            + "            return false\n",
-            1,
-        )
-        changed = True
-
-    profile_v2_anchor = (
-        "private func profileScreenRoute(context: AccountContext, peer: EnginePeer) -> ProfileScreenRoute {\n"
-    )
-    if profile_v2_anchor in text and "AorusGram: keep classic PeerInfoScreenImpl profile" not in text:
-        text = text.replace(
-            profile_v2_anchor,
-            profile_v2_anchor
-            + "    // AorusGram: keep classic PeerInfoScreenImpl profile active for Interface 2.0, personalization and local gifts.\n"
-            + "    return .today\n",
-            1,
-        )
-        changed = True
-
-    if changed:
+    if text != original:
         path.write_text(text, encoding="utf-8")
-        print("Telegram13.5: latched classic ChatList, Settings, and Profile controllers")
+        print("Telegram13.5: installed classic ChatList, Settings, and Profile routes")
 

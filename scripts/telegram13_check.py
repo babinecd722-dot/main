@@ -9,6 +9,23 @@ import tempfile
 import hashlib
 
 
+def check_classic_screen_routes(tg):
+    from swift_protocol_conformance_check import matching_brace, strip_comments
+
+    source = (tg / "submodules/TelegramUI/Sources/SharedAccountContext.swift").read_text(encoding="utf-8")
+    code = strip_comments(source)
+    for name, expected in (
+        ("latchChatListV2", "return self.chatListV2Latch.decide { false }"),
+        ("latchSettingsV2", "return self.settingsV2Latch.decide { false }"),
+        ("profileScreenRoute", "return .today"),
+    ):
+        opening = code.index("{", code.index(f"func {name}("))
+        end = matching_brace(code, opening)
+        if code[opening + 1:end - 1].strip() != expected:
+            raise RuntimeError(f"Telegram13.5: {name} must route to the classic screen without unreachable code")
+    print("Telegram 13.5 classic chat list, Settings and Profile routes passed")
+
+
 def check_native_send(tg):
     from telegram13_list_check import block
     from aorus_telegram13 import install_native_enqueue_hook
@@ -445,6 +462,7 @@ def main():
     parser.add_argument("telegram_source", type=Path)
     parser.add_argument("--swiftc", default="swiftc")
     args = parser.parse_args()
+    check_classic_screen_routes(args.telegram_source)
     from telegram13_list_check import check_lists
     check_lists(args.telegram_source, args.swiftc)
     from telegram13_proxy_check import check_proxies
