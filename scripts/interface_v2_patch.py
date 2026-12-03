@@ -4385,25 +4385,57 @@ def _patch_pane_container_glass(tg: Path) -> None:
         "        if let (currentSize, currentTopInset, currentSideInset, currentBottomInset, _, currentVisibleHeight, currentIsScrollingLockedAtTop, currentExpandProgress, currentNavigationHeight, currentPresentationData) = self.appliedParams {\n",
         "pane backdrop position hook",
     )
-    text = _replace_once(
-        text,
-        "        self.backgroundColor = backgroundColor\n",
-        "        // AorusGram: under Interface 2.0 the panes continue the page rather than covering\n"
-        "        // it. Cleared rather than tinted here: the screen behind is already painted with\n"
-        "        // the avatar's colour, so transparency inherits it and stays right through a\n"
-        "        // push, when the colour belongs to whichever profile is being laid out.\n"
-        "        let aorusPlainPanes = AorusInterfaceV2Run.isEnabled\n"
-        "        if aorusPlainPanes {\n"
-        "            // Opaque is what an ASDisplayNode is by default, and this one has always had\n"
-        "            // a colour to justify it. Painting nothing while keeping the flag is how a\n"
-        "            // node ends up showing black instead of what is behind it.\n"
-        "            self.isOpaque = false\n"
-        "            self.backgroundColor = nil\n"
-        "        } else {\n"
+    pane_bg_13_5 = (
+        "        if self.drawsBackground {\n"
         "            self.backgroundColor = backgroundColor\n"
-        "        }\n",
-        "pane container background",
+        "        } else if self.backgroundColor != nil {\n"
+        "            self.backgroundColor = nil\n"
+        "        }\n"
     )
+    if pane_bg_13_5 in text:
+        text = _replace_once(
+            text,
+            pane_bg_13_5,
+            "        // AorusGram: under Interface 2.0 the panes continue the page rather than covering\n"
+            "        // it. Cleared rather than tinted here: the screen behind is already painted with\n"
+            "        // the avatar's colour, so transparency inherits it and stays right through a\n"
+            "        // push, when the colour belongs to whichever profile is being laid out.\n"
+            "        let aorusPlainPanes = AorusInterfaceV2Run.isEnabled\n"
+            "        if self.drawsBackground {\n"
+            "        if aorusPlainPanes {\n"
+            "            // Opaque is what an ASDisplayNode is by default, and this one has always had\n"
+            "            // a colour to justify it. Painting nothing while keeping the flag is how a\n"
+            "            // node ends up showing black instead of what is behind it.\n"
+            "            self.isOpaque = false\n"
+            "            self.backgroundColor = nil\n"
+            "        } else {\n"
+            "            self.backgroundColor = backgroundColor\n"
+            "        }\n"
+            "        } else if self.backgroundColor != nil {\n"
+            "            self.backgroundColor = nil\n"
+            "        }\n",
+            "pane container background",
+        )
+    else:
+        text = _replace_once(
+            text,
+            "        self.backgroundColor = backgroundColor\n",
+            "        // AorusGram: under Interface 2.0 the panes continue the page rather than covering\n"
+            "        // it. Cleared rather than tinted here: the screen behind is already painted with\n"
+            "        // the avatar's colour, so transparency inherits it and stays right through a\n"
+            "        // push, when the colour belongs to whichever profile is being laid out.\n"
+            "        let aorusPlainPanes = AorusInterfaceV2Run.isEnabled\n"
+            "        if aorusPlainPanes {\n"
+            "            // Opaque is what an ASDisplayNode is by default, and this one has always had\n"
+            "            // a colour to justify it. Painting nothing while keeping the flag is how a\n"
+            "            // node ends up showing black instead of what is behind it.\n"
+            "            self.isOpaque = false\n"
+            "            self.backgroundColor = nil\n"
+            "        } else {\n"
+            "            self.backgroundColor = backgroundColor\n"
+            "        }\n",
+            "pane container background",
+        )
     text = _replace_once(
         text,
         "        self.tabsBackgroundContainer.update(size: tabContainerFrame.size, isDark: presentationData.theme.overallDarkAppearance, transition: ComponentTransition(transition))\n",
@@ -4658,12 +4690,12 @@ def _patch_pane_page_background(tg: Path) -> None:
             "        // painted with -- the colour the avatar ends on -- carries on through the gifts.\n"
             "        // isOpaque has to go with the colour: a node that keeps the flag while painting\n"
             "        // nothing is how a view ends up black instead of transparent.\n"
+            "        let backgroundColor = self.pageColor ?? presentationData.theme.list.blocksBackgroundColor\n"
             "        let aorusContinuesPage = AorusGlassPane.isEnabled\n"
             "        self.backgroundNode.isOpaque = !aorusContinuesPage\n"
             "        if aorusContinuesPage {\n"
             "            self.backgroundNode.backgroundColor = nil\n"
             "        } else {\n"
-            "            let backgroundColor = self.pageColor ?? presentationData.theme.list.blocksBackgroundColor\n"
             "            if self.receivesPageColor {\n"
             "                peerInfoApplyPageColor(layer: self.backgroundNode.layer, keyPath: \"backgroundColor\", previous: self.backgroundNode.backgroundColor?.cgColor, color: backgroundColor, transition: transition, set: {\n"
             "                    self.backgroundNode.backgroundColor = backgroundColor\n"
@@ -4674,6 +4706,14 @@ def _patch_pane_page_background(tg: Path) -> None:
             "        }\n",
             "gifts pane background",
         )
+        panel_edge_page_13_5 = "        if self.receivesPageColor, let panelEdgeEffectView = self.panelEdgeEffectView {\n"
+        if panel_edge_page_13_5 in text:
+            text = _replace_once(
+                text,
+                panel_edge_page_13_5,
+                "        if !aorusContinuesPage, self.receivesPageColor, let panelEdgeEffectView = self.panelEdgeEffectView {\n",
+                "gifts pane panel edge page color",
+            )
     else:
         text = _replace_once(
             text,
@@ -5449,8 +5489,15 @@ def _patch_media_list_block(tg: Path) -> None:
         "                interaction: self.itemGridBinding.listItemInteraction,\n"
         "                isSelected: self.chatControllerInteraction.selectionState?.selectedIds.contains(item.message.id),\n"
         "                size: CGSize(width: size.width, height: itemView.bounds.height),\n"
-        "                insets: UIEdgeInsets(top: topInset, left: listSideInset, bottom: bottomInset, right: listSideInset)\n"
-        "            )\n"
+        + (
+            "                insets: UIEdgeInsets(top: topInset, left: listSideInset, bottom: bottomInset, right: listSideInset),\n"
+            "                tintsText: self.itemGridBinding.tintsListItems,\n"
+            "                baseTheme: self.itemGridBinding.baseTheme?(),\n"
+            "                tintTransition: nil\n"
+            if "tintsText: self.itemGridBinding.tintsListItems" in text
+            else "                insets: UIEdgeInsets(top: topInset, left: listSideInset, bottom: bottomInset, right: listSideInset)\n"
+        )
+        + "            )\n"
         "        }\n"
         "    }\n"
         "\n"

@@ -78,6 +78,7 @@ def patch_posts_page_ink(tg: Path) -> None:
         self.update(''', 'posts page palette')
     # The album tabs read the pane's own copy of the theme, which is the application's.
     tab_theme_var = 'bandTheme' if 'foreground: AorusOldInterface.isEnabled ? bandTheme.list.itemPrimaryTextColor' in s else 'self.presentationData.theme'
+    tab_theme_fallback = 'bandTheme' if tab_theme_var == 'bandTheme' else 'self.presentationData.theme'
     s = edit(s, f'''        let folderTabSize = folderTab.update(
             transition: folderTabTransition,
             component: AnyComponent(TabSelectorComponent(
@@ -88,8 +89,8 @@ def patch_posts_page_ink(tg: Path) -> None:
                     simple: true
                 ),
                 theme: {tab_theme_var},
-''', '''        // AorusGram: the page's palette, which the last layout derived.
-        let aorusTabTheme = self.currentParams?.presentationData.theme ?? self.presentationData.theme
+''', f'''        // AorusGram: the page's palette, which the last layout derived.
+        let aorusTabTheme = self.currentParams?.presentationData.theme ?? {tab_theme_fallback}
         let folderTabSize = folderTab.update(
             transition: folderTabTransition,
             component: AnyComponent(TabSelectorComponent(
