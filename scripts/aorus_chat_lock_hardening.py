@@ -288,6 +288,18 @@ def _patch_action_options(tg: Path) -> None:
 
 
 def _patch_application_context(tg: Path) -> None:
+    item = tg / "submodules/TelegramUI/Components/Chat/ChatMessageNotificationItem/Sources/ChatMessageNotificationItem.swift"
+    item_source = item.read_text(encoding="utf-8")
+    # Match the stored callback's type so protected overlays can wait for authentication
+    # before taking the banner's contents for the transition.
+    old_type = "expandAction: @escaping (() -> (ASDisplayNode?, () -> Void)) -> Void"
+    new_type = "expandAction: @escaping (@escaping () -> (ASDisplayNode?, () -> Void)) -> Void"
+    if new_type not in item_source:
+        item.write_text(
+            _edit(item_source, old_type, new_type, "ChatMessageNotificationItem expand callback"),
+            encoding="utf-8",
+        )
+
     path = tg / "submodules/TelegramUI/Sources/ApplicationContext.swift"
     t = path.read_text(encoding="utf-8")
     if MARK in t:
@@ -317,8 +329,9 @@ def _patch_application_context(tg: Path) -> None:
         "                                    if let strongSelf = self {\n"
         "                                        let aorusExpandOverlay: () -> Void = {\n"
         "                                            let chatController = ChatControllerImpl(context: strongSelf.context, chatLocation: chatLocation.asChatLocation, mode: .overlay(strongSelf.rootController))\n"
-        "                                            chatController.presentationArguments = ChatControllerOverlayPresentationData(expandData: expandData())\n"
-        "                                            (strongSelf.rootController.viewControllers.last as? ViewController)?.present(chatController, in: .window(.root), with: ChatControllerOverlayPresentationData(expandData: expandData()))\n"
+        "                                            let presentationArguments = ChatControllerOverlayPresentationData(expandData: expandData())\n"
+        "                                            chatController.presentationArguments = presentationArguments\n"
+        "                                            (strongSelf.rootController.viewControllers.last as? ViewController)?.present(chatController, in: .window(.root), with: presentationArguments)\n"
         "                                        }\n"
         "                                        if aorusChatLockRequiresAuth(strongSelf.context.account.id.int64, chatLocation.peerId.toInt64()) {\n"
         "                                            aorusChatLockAuthenticate(strongSelf.context.account.id.int64) { success in\n"

@@ -26,6 +26,61 @@ def check_classic_screen_routes(tg):
     print("Telegram 13.5 classic chat list, Settings and Profile routes passed")
 
 
+def check_notification_expansion(tg, swiftc, work):
+    from swift_protocol_conformance_check import matching_brace, strip_comments
+
+    item = tg / "submodules/TelegramUI/Components/Chat/ChatMessageNotificationItem/Sources/ChatMessageNotificationItem.swift"
+    declaration, = (line for line in item.read_text().splitlines() if "public init(" in line and "expandAction:" in line)
+    callback = declaration.split(", expandAction: ", 1)[1].removesuffix(") {")
+    source = (tg / "submodules/TelegramUI/Sources/ApplicationContext.swift").read_text()
+    opening = source.index("{", source.index("}, expandAction: {"))
+    closure = source[opening:matching_brace(strip_comments(source), opening)]
+    # Compile the installed callback and overlay body together. Parsing alone accepts
+    # a closure that captures a non-escaping parameter across authentication.
+    fixture = work / "NotificationExpansion.swift"
+    fixture.write_text(
+        '''
+class ASDisplayNode {}
+struct ChatControllerOverlayPresentationData {
+    init(expandData: (ASDisplayNode?, () -> Void)) {}
+}
+enum Window { case root }
+enum Presentation { case window(Window) }
+class ViewController {
+    func present(_ controller: ChatControllerImpl, in presentation: Presentation,
+                 with arguments: ChatControllerOverlayPresentationData) {}
+}
+class RootController { var viewControllers: [Any] = [] }
+enum ChatMode { case overlay(RootController) }
+class ChatControllerImpl {
+    var presentationArguments: ChatControllerOverlayPresentationData?
+    init(context: Context, chatLocation: Int, mode: ChatMode) {}
+}
+struct AccountId { var int64: Int64 = 0 }
+struct Account { var id = AccountId() }
+struct Context { var account = Account() }
+struct ChatLocation {
+    var asChatLocation: Int = 0
+    var peerId: Int64 = 0
+}
+extension Int64 { func toInt64() -> Int64 { self } }
+func aorusChatLockRequiresAuth(_ accountId: Int64, _ peerId: Int64) -> Bool { true }
+func aorusChatLockAuthenticate(_ accountId: Int64, _ completion: @escaping (Bool) -> Void) {}
+func notificationItem(expandAction: ''' + callback + ''') {}
+class ApplicationContext {
+    let context = Context(), rootController = RootController()
+    func show(chatLocation: ChatLocation) {
+        notificationItem(expandAction: { [weak self] expandData in
+''' + closure.split("expandData in", 1)[1] + ''')
+    }
+}
+'''
+    )
+    subprocess.run([swiftc, "-warnings-as-errors", "-module-cache-path", str(work / "cache"),
+                    "-c", str(fixture), "-o", str(work / "NotificationExpansion.o")], check=True)
+    print("Telegram 13.5 notification overlay callback compilation passed")
+
+
 def check_native_send(tg):
     from telegram13_list_check import block
     from aorus_telegram13 import install_native_enqueue_hook
@@ -485,6 +540,7 @@ def main():
     toolbar_source = toolbar_test_source(args.telegram_source)
     with tempfile.TemporaryDirectory(prefix="aorus-telegram13-") as directory:
         work = Path(directory)
+        check_notification_expansion(args.telegram_source, args.swiftc, work)
         attachments = work / "AttachmentTests.swift"
         attachments.write_text(attachment_test_source(args.telegram_source))
         subprocess.run([args.swiftc, "-warnings-as-errors", "-module-cache-path", str(work / "cache"), str(attachments), "-o", str(work / "attachment-tests")], check=True)
