@@ -12,6 +12,7 @@ METHODS = (
     'private func recordSeen(',
     'func refreshHoldBack() -> Set<MessageId> {',
     'func refresh(rebuilt: @escaping () -> Void) {',
+    'func markAllRead(rebuilt: @escaping () -> Void) {',
     'private func beginRebuiltFeed(',
     'private func requiredViewingDuration(for message: Message) -> Double {',
 )
@@ -47,6 +48,7 @@ enum AorusWallSettingsStore {
 }
 final class Impl {
     let accountId: Int64 = 7
+    var isNewsFeed = false
     var isVisible = false
     var lastVisibilityTimestamp: Double?
     var previousVisibleMessageIds = Set<MessageId>()
@@ -112,7 +114,8 @@ def check(repo: Path, tg: Path, swiftc: str):
         'self.placedIds = holdBack\n',
         'collectPage(frontier: nil, span: self.windowSpan, shuffled: shuffled)',
         'return shuffled ? score * Double.random(in: 0.35 ... 1.65) : score',
-        'impl.refresh(rebuilt: { [weak self] in',
+        'impl.refresh(rebuilt: rebuilt)',
+        'impl.markAllRead(rebuilt: rebuilt)',
         'controller.chatDisplayNode.historyNode.scrollToEndOfHistory()',
         'controller.scrollToTop = { [weak contents] in',
         # A live update keeps the caption the feed lent a captionless photo or video.

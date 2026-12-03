@@ -83,7 +83,30 @@ public final class AorusGramManager {
     public var hideSearchButton: Bool  = false { didSet { save() } }
     public var hideTabTitles: Bool     = false { didSet { save() } }
     public var compactTabBar: Bool     = false { didSet { save() } }
-    public var wallEnabled: Bool       = true  { didSet { save() } }
+    private enum ChannelTab { case wall, news, hidden }
+    private var channelTab: ChannelTab = .wall
+
+    public var wallEnabled: Bool {
+        get { channelTab == .wall }
+        set {
+            if newValue { setChannelTab(.wall) }
+            else if wallEnabled { setChannelTab(.hidden) }
+        }
+    }
+
+    public var newsFeedEnabled: Bool {
+        get { channelTab == .news }
+        set {
+            if newValue { setChannelTab(.news) }
+            else if newsFeedEnabled { setChannelTab(.hidden) }
+        }
+    }
+
+    private func setChannelTab(_ tab: ChannelTab) {
+        guard channelTab != tab else { return }
+        channelTab = tab
+        save()
+    }
     public var voiceTranscription: Bool = false { didSet { save() } }
     public var translator: Bool        = false { didSet { save() } }
     // Native share button on posts — decoupled from the translator; on by default (stock).
@@ -196,7 +219,15 @@ public final class AorusGramManager {
         ud.set(effective(hideSearchButton),    forKey: "aorusgram_hide_search_button")
         ud.set(effective(hideTabTitles),       forKey: "aorusgram_hide_tab_titles")
         ud.set(effective(compactTabBar),        forKey: "aorusgram_compact_tab_bar")
-        ud.set(effective(wallEnabled),         forKey: "aorusgram_wall_enabled")
+        let wall = effective(wallEnabled)
+        let news = effective(newsFeedEnabled)
+        let channelTabChanged = (ud.object(forKey: "aorusgram_wall_enabled") as? Bool ?? true) != wall
+            || ud.bool(forKey: "aorusgram_news_feed_enabled") != news
+        ud.set(wall, forKey: "aorusgram_wall_enabled")
+        ud.set(news, forKey: "aorusgram_news_feed_enabled")
+        if channelTabChanged {
+            NotificationCenter.default.post(name: Notification.Name("aorusgram_wall_visibility_changed"), object: nil)
+        }
         ud.set(effective(streaks),             forKey: "aorusgram_feature_streaks")
         ud.set(effective(siriShortcuts),       forKey: "aorusgram_feature_siri_shortcuts")
         // MAX draws its avatars round, whatever was chosen for the other interfaces.
@@ -246,7 +277,11 @@ public final class AorusGramManager {
         hideSearchButton    = d["hideSearchButton"]    as? Bool ?? false
         hideTabTitles       = d["hideTabTitles"]       as? Bool ?? false
         compactTabBar       = d["compactTabBar"]       as? Bool ?? false
-        wallEnabled         = d["wallEnabled"]         as? Bool ?? true
+        if d["newsFeedEnabled"] as? Bool == true {
+            channelTab = .news
+        } else {
+            channelTab = (d["wallEnabled"] as? Bool ?? true) ? .wall : .hidden
+        }
         voiceTranscription  = d["voiceTranscription"]  as? Bool ?? false
         translator          = d["translator"]          as? Bool ?? false
         shareButton         = d["shareButton"]         as? Bool ?? true
@@ -319,6 +354,7 @@ public final class AorusGramManager {
             "hideTabTitles":       hideTabTitles,
             "compactTabBar":       compactTabBar,
             "wallEnabled":         wallEnabled,
+            "newsFeedEnabled":     newsFeedEnabled,
             "voiceTranscription":  voiceTranscription,
             "translator":          translator,
             "shareButton":         shareButton,

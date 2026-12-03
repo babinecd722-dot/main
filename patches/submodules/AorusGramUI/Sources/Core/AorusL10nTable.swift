@@ -53,6 +53,10 @@ enum AorusL10nTable {
     ]
 
     private static let it: [String: String] = [
+        "News Feed": "Feed di notizie",
+        "A tab for channel posts. Turns off Wall": "Una scheda con i post dei canali. Disattiva la Bacheca",
+        "Refresh Wall": "Aggiorna bacheca",
+        "Mark All as Read": "Segna tutto come letto",
         "Safe Mode": "Modalità sicura",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "La conversazione non è ancora salvata: l'archivio non è disponibile. Il salvataggio verrà ritentato automaticamente.",
         "The answer is too large to show": "La risposta è troppo grande per essere mostrata",
@@ -1319,6 +1323,10 @@ enum AorusL10nTable {
     ]
 
     private static let pl: [String: String] = [
+        "News Feed": "Kanał aktualności",
+        "A tab for channel posts. Turns off Wall": "Karta z postami z kanałów. Wyłącza Tablicę",
+        "Refresh Wall": "Odśwież tablicę",
+        "Mark All as Read": "Oznacz wszystko jako przeczytane",
         "Safe Mode": "Tryb bezpieczny",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "Rozmowa nie jest jeszcze zapisana: pamięć jest niedostępna. Zapis zostanie ponowiony automatycznie.",
         "The answer is too large to show": "Odpowiedź jest zbyt duża, by ją wyświetlić",
@@ -2585,6 +2593,10 @@ enum AorusL10nTable {
     ]
 
     private static let nl: [String: String] = [
+        "News Feed": "Nieuwsfeed",
+        "A tab for channel posts. Turns off Wall": "Een tabblad met kanaalberichten. Schakelt de Muur uit",
+        "Refresh Wall": "Muur vernieuwen",
+        "Mark All as Read": "Alles als gelezen markeren",
         "Safe Mode": "Veilige modus",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "Het gesprek is nog niet opgeslagen: de opslag is niet beschikbaar. Opslaan wordt automatisch opnieuw geprobeerd.",
         "The answer is too large to show": "Het antwoord is te groot om te tonen",
@@ -3851,6 +3863,10 @@ enum AorusL10nTable {
     ]
 
     private static let ca: [String: String] = [
+        "News Feed": "Fil de notícies",
+        "A tab for channel posts. Turns off Wall": "Una pestanya amb publicacions dels canals. Desactiva el Mur",
+        "Refresh Wall": "Actualitza el mur",
+        "Mark All as Read": "Marca-ho tot com a llegit",
         "Safe Mode": "Mode segur",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "La conversa encara no s'ha desat: l'emmagatzematge no està disponible. Es tornarà a provar de desar automàticament.",
         "The answer is too large to show": "La resposta és massa gran per mostrar-la",
@@ -5117,6 +5133,10 @@ enum AorusL10nTable {
     ]
 
     private static let id: [String: String] = [
+        "News Feed": "Linimasa berita",
+        "A tab for channel posts. Turns off Wall": "Tab untuk kiriman kanal. Menonaktifkan Dinding",
+        "Refresh Wall": "Muat ulang dinding",
+        "Mark All as Read": "Tandai semua sebagai sudah dibaca",
         "Safe Mode": "Mode Aman",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "Percakapan belum tersimpan: penyimpanan tidak tersedia. Penyimpanan akan dicoba lagi secara otomatis.",
         "The answer is too large to show": "Jawaban terlalu besar untuk ditampilkan",
@@ -6383,6 +6403,10 @@ enum AorusL10nTable {
     ]
 
     private static let ms: [String: String] = [
+        "News Feed": "Suapan berita",
+        "A tab for channel posts. Turns off Wall": "Tab untuk siaran saluran. Mematikan Dinding",
+        "Refresh Wall": "Muat semula dinding",
+        "Mark All as Read": "Tandakan semua sebagai sudah dibaca",
         "Safe Mode": "Mod Selamat",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "Perbualan belum disimpan: storan tidak tersedia. Penyimpanan akan dicuba semula secara automatik.",
         "The answer is too large to show": "Jawapan terlalu besar untuk dipaparkan",
@@ -7649,6 +7673,10 @@ enum AorusL10nTable {
     ]
 
     private static let be: [String: String] = [
+        "News Feed": "Стужка навін",
+        "A tab for channel posts. Turns off Wall": "Укладка з допісамі з каналаў. Адключае Сцяну",
+        "Refresh Wall": "Абнавіць сцяну",
+        "Mark All as Read": "Пазначыць усё як прачытанае",
         "Safe Mode": "Бяспечны рэжым",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "Размова яшчэ не захавана: сховішча недаступнае. Захаванне паўторыцца само.",
         "The answer is too large to show": "Адказ занадта вялікі, каб яго паказаць",
@@ -8915,6 +8943,10 @@ enum AorusL10nTable {
     ]
 
     private static let uz: [String: String] = [
+        "News Feed": "Yangiliklar tasmasi",
+        "A tab for channel posts. Turns off Wall": "Kanal postlari uchun varaq. Devorni o‘chiradi",
+        "Refresh Wall": "Devorni yangilash",
+        "Mark All as Read": "Hammasini o‘qilgan deb belgilash",
         "Safe Mode": "Xavfsiz rejim",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "Suhbat hali saqlanmadi: xotira mavjud emas. Saqlash avtomatik ravishda qayta urinib ko‘riladi.",
         "The answer is too large to show": "Javob ko‘rsatish uchun juda katta",
@@ -10181,6 +10213,10 @@ enum AorusL10nTable {
     ]
 
     private static let ko: [String: String] = [
+        "News Feed": "뉴스 피드",
+        "A tab for channel posts. Turns off Wall": "채널 게시물 탭입니다. 담벼락을 끕니다",
+        "Refresh Wall": "담벼락 새로 고침",
+        "Mark All as Read": "모두 읽음으로 표시",
         "Safe Mode": "안전 모드",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "대화가 아직 저장되지 않았습니다. 저장소를 사용할 수 없습니다. 저장은 자동으로 다시 시도됩니다.",
         "The answer is too large to show": "답변이 너무 커서 표시할 수 없습니다",
@@ -11447,6 +11483,10 @@ enum AorusL10nTable {
     ]
 
     private static let ar: [String: String] = [
+        "News Feed": "موجز الأخبار",
+        "A tab for channel posts. Turns off Wall": "علامة تبويب لمنشورات القنوات. تعطّل الحائط",
+        "Refresh Wall": "تحديث الحائط",
+        "Mark All as Read": "تحديد الكل كمقروء",
         "Safe Mode": "الوضع الآمن",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "لم تُحفظ المحادثة بعد: التخزين غير متاح. ستُعاد محاولة الحفظ تلقائيًا.",
         "The answer is too large to show": "الإجابة أكبر من أن تُعرض",
@@ -12713,6 +12753,10 @@ enum AorusL10nTable {
     ]
 
     private static let fa: [String: String] = [
+        "News Feed": "خوراک اخبار",
+        "A tab for channel posts. Turns off Wall": "زبانه‌ای برای پست‌های کانال‌ها. دیوار را غیرفعال می‌کند",
+        "Refresh Wall": "به‌روزرسانی دیوار",
+        "Mark All as Read": "علامت‌گذاری همه به‌عنوان خوانده‌شده",
         "Safe Mode": "حالت امن",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "گفتگو هنوز ذخیره نشده است: فضای ذخیره‌سازی در دسترس نیست. ذخیره خودکار دوباره امتحان می‌شود.",
         "The answer is too large to show": "پاسخ برای نمایش بیش از حد بزرگ است",
@@ -13979,6 +14023,10 @@ enum AorusL10nTable {
     ]
 
     private static let kk: [String: String] = [
+        "News Feed": "Жаңалықтар таспасы",
+        "A tab for channel posts. Turns off Wall": "Арна жазбалары қойындысы. Қабырғаны өшіреді",
+        "Refresh Wall": "Қабырғаны жаңарту",
+        "Mark All as Read": "Барлығын оқылған деп белгілеу",
         "Safe Mode": "Қауіпсіз режим",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "Әңгіме әлі сақталмады: жад қолжетімсіз. Сақтау автоматты түрде қайталанады.",
         "The answer is too large to show": "Жауап көрсету үшін тым үлкен",
@@ -15245,6 +15293,10 @@ enum AorusL10nTable {
     ]
 
     private static let zhHans: [String: String] = [
+        "News Feed": "新闻动态",
+        "A tab for channel posts. Turns off Wall": "显示频道帖子的标签页。会关闭墙",
+        "Refresh Wall": "刷新墙",
+        "Mark All as Read": "全部标记为已读",
         "Safe Mode": "安全模式",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "对话尚未保存：存储不可用。将自动重试保存。",
         "The answer is too large to show": "回答过大，无法显示",
@@ -16512,6 +16564,10 @@ enum AorusL10nTable {
 
 
     private static let zhHant: [String: String] = [
+        "News Feed": "新聞動態",
+        "A tab for channel posts. Turns off Wall": "顯示頻道貼文的分頁。會關閉牆",
+        "Refresh Wall": "重新整理牆",
+        "Mark All as Read": "全部標記為已讀",
         "Safe Mode": "安全模式",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "對話尚未儲存：儲存空間無法使用。將自動重試儲存。",
         "The answer is too large to show": "回答過大，無法顯示",
@@ -17778,6 +17834,10 @@ enum AorusL10nTable {
     ]
 
     private static let ja: [String: String] = [
+        "News Feed": "ニュースフィード",
+        "A tab for channel posts. Turns off Wall": "チャンネルの投稿を表示するタブ。ウォールをオフにします",
+        "Refresh Wall": "ウォールを更新",
+        "Mark All as Read": "すべて既読にする",
         "Safe Mode": "セーフモード",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "会話はまだ保存されていません。ストレージを利用できません。保存は自動的に再試行されます。",
         "The answer is too large to show": "回答が大きすぎて表示できません",
@@ -19044,6 +19104,10 @@ enum AorusL10nTable {
     ]
 
     private static let fi: [String: String] = [
+        "News Feed": "Uutissyöte",
+        "A tab for channel posts. Turns off Wall": "Kanavajulkaisujen välilehti. Poistaa seinän käytöstä",
+        "Refresh Wall": "Päivitä seinä",
+        "Mark All as Read": "Merkitse kaikki luetuiksi",
         "Safe Mode": "Turvatila",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "Keskustelua ei ole vielä tallennettu: tallennustila ei ole käytettävissä. Tallennusta yritetään automaattisesti uudelleen.",
         "The answer is too large to show": "Vastaus on liian suuri näytettäväksi",
@@ -20310,6 +20374,10 @@ enum AorusL10nTable {
     ]
 
     private static let he: [String: String] = [
+        "News Feed": "עדכוני חדשות",
+        "A tab for channel posts. Turns off Wall": "לשונית לפוסטים מערוצים. מכבה את הקיר",
+        "Refresh Wall": "רענון הקיר",
+        "Mark All as Read": "סימון הכול כנקרא",
         "Safe Mode": "מצב בטוח",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "השיחה עדיין לא נשמרה: האחסון אינו זמין. השמירה תנוסה שוב באופן אוטומטי.",
         "The answer is too large to show": "התשובה גדולה מכדי להציג אותה",
@@ -21576,6 +21644,10 @@ enum AorusL10nTable {
     ]
 
     private static let hr: [String: String] = [
+        "News Feed": "Novosti",
+        "A tab for channel posts. Turns off Wall": "Kartica s objavama kanala. Isključuje Zid",
+        "Refresh Wall": "Osvježi zid",
+        "Mark All as Read": "Označi sve kao pročitano",
         "Safe Mode": "Sigurni način rada",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "Razgovor još nije spremljen: pohrana nije dostupna. Spremanje će se automatski ponoviti.",
         "The answer is too large to show": "Odgovor je prevelik za prikaz",
@@ -22842,6 +22914,10 @@ enum AorusL10nTable {
     ]
 
     private static let sr: [String: String] = [
+        "News Feed": "Новости",
+        "A tab for channel posts. Turns off Wall": "Картица са објавама канала. Искључује Зид",
+        "Refresh Wall": "Освежи зид",
+        "Mark All as Read": "Означи све као прочитано",
         "Safe Mode": "Безбедни режим",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "Разговор још није сачуван: складиште није доступно. Чување ће се аутоматски поновити.",
         "The answer is too large to show": "Одговор је превелик за приказ",
@@ -24108,6 +24184,10 @@ enum AorusL10nTable {
     ]
 
     private static let cs: [String: String] = [
+        "News Feed": "Přehled novinek",
+        "A tab for channel posts. Turns off Wall": "Karta s příspěvky z kanálů. Vypne Zeď",
+        "Refresh Wall": "Obnovit zeď",
+        "Mark All as Read": "Označit vše jako přečtené",
         "Safe Mode": "Bezpečný režim",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "Konverzace ještě není uložena: úložiště není dostupné. Uložení se automaticky zopakuje.",
         "The answer is too large to show": "Odpověď je příliš velká na zobrazení",
@@ -25374,6 +25454,10 @@ enum AorusL10nTable {
     ]
 
     private static let sk: [String: String] = [
+        "News Feed": "Prehľad noviniek",
+        "A tab for channel posts. Turns off Wall": "Karta s príspevkami z kanálov. Vypne Stenu",
+        "Refresh Wall": "Obnoviť stenu",
+        "Mark All as Read": "Označiť všetko ako prečítané",
         "Safe Mode": "Bezpečný režim",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "Konverzácia ešte nie je uložená: úložisko nie je dostupné. Uloženie sa automaticky zopakuje.",
         "The answer is too large to show": "Odpoveď je príliš veľká na zobrazenie",
@@ -26640,6 +26724,10 @@ enum AorusL10nTable {
     ]
 
     private static let ro: [String: String] = [
+        "News Feed": "Flux de știri",
+        "A tab for channel posts. Turns off Wall": "O filă pentru postările din canale. Dezactivează Peretele",
+        "Refresh Wall": "Reîmprospătează peretele",
+        "Mark All as Read": "Marchează totul ca citit",
         "Safe Mode": "Mod sigur",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "Conversația nu este încă salvată: spațiul de stocare nu este disponibil. Salvarea va fi reîncercată automat.",
         "The answer is too large to show": "Răspunsul este prea mare pentru a fi afișat",
@@ -27906,6 +27994,10 @@ enum AorusL10nTable {
     ]
 
     private static let hu: [String: String] = [
+        "News Feed": "Hírfolyam",
+        "A tab for channel posts. Turns off Wall": "A csatornabejegyzések lapja. Kikapcsolja a Falat",
+        "Refresh Wall": "Fal frissítése",
+        "Mark All as Read": "Összes megjelölése olvasottként",
         "Safe Mode": "Biztonságos mód",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "A beszélgetés még nincs mentve: a tárhely nem érhető el. A mentést automatikusan újrapróbálja.",
         "The answer is too large to show": "A válasz túl nagy a megjelenítéshez",
@@ -29172,6 +29264,10 @@ enum AorusL10nTable {
     ]
 
     private static let nb: [String: String] = [
+        "News Feed": "Nyhetsstrøm",
+        "A tab for channel posts. Turns off Wall": "En fane for kanalinnlegg. Slår av Veggen",
+        "Refresh Wall": "Oppdater veggen",
+        "Mark All as Read": "Merk alt som lest",
         "Safe Mode": "Sikker modus",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "Samtalen er ikke lagret ennå: lagringen er utilgjengelig. Lagringen prøves på nytt automatisk.",
         "The answer is too large to show": "Svaret er for stort til å vises",
@@ -30438,6 +30534,10 @@ enum AorusL10nTable {
     ]
 
     private static let sv: [String: String] = [
+        "News Feed": "Nyhetsflöde",
+        "A tab for channel posts. Turns off Wall": "En flik för kanalinlägg. Stänger av Väggen",
+        "Refresh Wall": "Uppdatera väggen",
+        "Mark All as Read": "Markera alla som lästa",
         "Safe Mode": "Säkert läge",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "Konversationen är inte sparad än: lagringen är inte tillgänglig. Sparandet försöks igen automatiskt.",
         "The answer is too large to show": "Svaret är för stort för att visas",
@@ -31704,6 +31804,10 @@ enum AorusL10nTable {
     ]
 
     private static let vi: [String: String] = [
+        "News Feed": "Bảng tin",
+        "A tab for channel posts. Turns off Wall": "Tab bài đăng từ các kênh. Tắt Tường",
+        "Refresh Wall": "Làm mới tường",
+        "Mark All as Read": "Đánh dấu tất cả là đã đọc",
         "Safe Mode": "Chế độ an toàn",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "Cuộc trò chuyện chưa được lưu: bộ nhớ không khả dụng. Việc lưu sẽ tự động được thử lại.",
         "The answer is too large to show": "Câu trả lời quá lớn để hiển thị",
@@ -32970,6 +33074,10 @@ enum AorusL10nTable {
     ]
 
     private static let uk: [String: String] = [
+        "News Feed": "Стрічка новин",
+        "A tab for channel posts. Turns off Wall": "Вкладка з дописами каналів. Вимикає Стіну",
+        "Refresh Wall": "Оновити стіну",
+        "Mark All as Read": "Позначити все як прочитане",
         "Safe Mode": "Безпечний режим",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "Розмову ще не збережено: сховище недоступне. Збереження повториться автоматично.",
         "The answer is too large to show": "Відповідь завелика, щоб її показати",
@@ -34245,6 +34353,10 @@ enum AorusL10nTable {
     ]
 
     private static let es: [String: String] = [
+        "News Feed": "Noticias",
+        "A tab for channel posts. Turns off Wall": "Una pestaña con publicaciones de canales. Desactiva el Muro",
+        "Refresh Wall": "Actualizar muro",
+        "Mark All as Read": "Marcar todo como leído",
         "Safe Mode": "Modo seguro",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "La conversación aún no se ha guardado: el almacenamiento no está disponible. Se volverá a intentar guardar automáticamente.",
         "The answer is too large to show": "La respuesta es demasiado grande para mostrarla",
@@ -35520,6 +35632,10 @@ enum AorusL10nTable {
     ]
 
     private static let pt: [String: String] = [
+        "News Feed": "Feed de notícias",
+        "A tab for channel posts. Turns off Wall": "Uma aba com publicações de canais. Desativa o Mural",
+        "Refresh Wall": "Atualizar mural",
+        "Mark All as Read": "Marcar tudo como lido",
         "Safe Mode": "Modo seguro",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "A conversa ainda não foi salva: o armazenamento está indisponível. O salvamento será tentado novamente de forma automática.",
         "The answer is too large to show": "A resposta é grande demais para ser exibida",
@@ -36795,6 +36911,10 @@ enum AorusL10nTable {
     ]
 
     private static let de: [String: String] = [
+        "News Feed": "Newsfeed",
+        "A tab for channel posts. Turns off Wall": "Ein Tab mit Kanalbeiträgen. Deaktiviert die Pinnwand",
+        "Refresh Wall": "Pinnwand aktualisieren",
+        "Mark All as Read": "Alles als gelesen markieren",
         "Safe Mode": "Sicherer Modus",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "Das Gespräch ist noch nicht gespeichert: Der Speicher ist nicht verfügbar. Das Speichern wird automatisch erneut versucht.",
         "The answer is too large to show": "Die Antwort ist zu groß, um sie anzuzeigen",
@@ -38070,6 +38190,10 @@ enum AorusL10nTable {
     ]
 
     private static let fr: [String: String] = [
+        "News Feed": "Fil d’actualité",
+        "A tab for channel posts. Turns off Wall": "Un onglet pour les publications des chaînes. Désactive le Mur",
+        "Refresh Wall": "Actualiser le mur",
+        "Mark All as Read": "Tout marquer comme lu",
         "Safe Mode": "Mode sécurisé",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "La conversation n'est pas encore enregistrée : le stockage est indisponible. L'enregistrement sera retenté automatiquement.",
         "The answer is too large to show": "La réponse est trop volumineuse pour être affichée",
@@ -39345,6 +39469,10 @@ enum AorusL10nTable {
     ]
 
     private static let tr: [String: String] = [
+        "News Feed": "Haber Akışı",
+        "A tab for channel posts. Turns off Wall": "Kanal gönderileri için bir sekme. Duvarı kapatır",
+        "Refresh Wall": "Duvarı yenile",
+        "Mark All as Read": "Tümünü okundu olarak işaretle",
         "Safe Mode": "Güvenli Mod",
         "The conversation isn't saved yet: storage is unavailable. Saving will be retried automatically.": "Sohbet henüz kaydedilmedi: depolama kullanılamıyor. Kaydetme otomatik olarak yeniden denenecek.",
         "The answer is too large to show": "Yanıt gösterilemeyecek kadar büyük",

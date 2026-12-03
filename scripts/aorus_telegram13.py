@@ -265,3 +265,97 @@ def patch_telegram135_classic_screens(tg: Path) -> None:
         path.write_text(text, encoding="utf-8")
         print("Telegram13.5: installed classic ChatList, Settings, and Profile routes")
 
+
+def patch_news_feed_tabs(tg: Path) -> None:
+    application = tg / "submodules/TelegramUI/Sources/ApplicationContext.swift"
+    original_context = application.read_text(encoding="utf-8")
+    context = replace(
+        original_context,
+        "        // `context.isPremium` is the stored account peer's from the context's creation (`AccountInitialData.premium`), so\n"
+        "        // under `news_feed = premium` a Premium account's tab bar is built with News, not given it once the peer is read.\n"
+        "        self.showNewsTab = isNewsFeedEnabled(appConfiguration: context.currentAppConfiguration.with { $0 }, isPremium: context.isPremium)\n",
+        "        // Wait for the account's actual peer flags before using the Premium News API.\n"
+        "        self.showNewsTab = isNewsFeedEnabled(appConfiguration: context.currentAppConfiguration.with { $0 }, isPremium: false)\n",
+        "initial News eligibility",
+    )
+    context = replace(
+        context,
+        "        |> map { peer -> Bool in\n            return peer?.isPremium ?? false\n        }\n",
+        "        |> map { peer -> Bool in\n"
+        "            guard case let .user(user)? = peer else { return false }\n"
+        "            return user.flags.contains(.isPremium)\n"
+        "        }\n",
+        "server-backed News eligibility",
+    )
+    if context != original_context:
+        application.write_text(context, encoding="utf-8")
+
+    root = tg / "submodules/TelegramUI/Sources/TelegramRootController.swift"
+    source = root.read_text(encoding="utf-8")
+    if "private var aorusLocalNewsController:" in source:
+        return
+
+    helper = """    private var aorusLocalNewsController: ViewController?
+
+    private func aorusNewsTab(enabled: Bool, serverAllowsNews: Bool) -> ViewController? {
+        if !enabled || !serverAllowsNews {
+            self.newsController = nil
+        }
+        if !enabled || serverAllowsNews {
+            self.aorusLocalNewsController = nil
+        }
+        guard enabled else { return nil }
+        if serverAllowsNews {
+            if self.newsController == nil {
+                let controller = NewsScreen(context: self.context)
+                controller.tabBarItem.aorusTabIdentifier = "news"
+                self.newsController = controller
+            }
+            return self.newsController
+        }
+        if self.aorusLocalNewsController == nil {
+            let controller = makeAorusWallController(context: self.context, isNewsFeed: true)
+            controller.tabBarItem.aorusTabIdentifier = "news"
+            self.aorusLocalNewsController = controller
+        }
+        return self.aorusLocalNewsController
+    }
+
+"""
+    add = "    public func addRootControllers(showCallsTab: Bool, showNewsTab: Bool) {\n"
+    source = replace(source, add, helper + add, "News tab factory")
+    for old in (
+        "        // Created even when hidden, like the calls tab: `updateRootControllers` shows and hides it.\n"
+        "        let newsController = NewsScreen(context: self.context)\n",
+        "            if showNewsTab {\n                controllers.append(newsController)\n            }\n",
+        "            if showNewsTab, let newsController = self.newsController {\n                controllers.append(newsController)\n            }\n",
+        "        self.newsController = newsController\n",
+        '        newsController.tabBarItem.aorusTabIdentifier = "news"\n',
+    ):
+        if source.count(old) != 1:
+            raise RuntimeError(f"Telegram13.5: unexpected News tab anchor {old.strip()}")
+        source = source.replace(old, "", 1)
+    if source.count("if !showNewsTab {") != 2:
+        raise RuntimeError("Telegram13.5: News and Contacts tab anchors changed")
+    source = source.replace("if !showNewsTab {", "if !aorusNewsEnabled {")
+
+    controller_list = "        var controllers: [ViewController] = []\n"
+    if source.count(controller_list) != 2:
+        raise RuntimeError("Telegram13.5: unexpected number of root tab lists")
+    source = source.replace(
+        controller_list,
+        '        let aorusNewsEnabled = UserDefaults.standard.bool(forKey: "aorusgram_news_feed_enabled")\n'
+        + controller_list,
+    )
+    wall_line = re.compile(r"^        let aorusWallEnabled = (.+)$", re.MULTILINE)
+    source, count = wall_line.subn(
+        r"""        if let news = self.aorusNewsTab(enabled: aorusNewsEnabled, serverAllowsNews: showNewsTab) {
+            controllers.append(news)
+        }
+        let aorusWallEnabled = !aorusNewsEnabled && (\1)""",
+        source,
+    )
+    if count != 2:
+        raise RuntimeError("Telegram13.5: Wall tab anchors changed")
+    root.write_text(source, encoding="utf-8")
+

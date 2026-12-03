@@ -449,6 +449,7 @@ private struct AorusState: Equatable {
     var hideTabTitles: Bool
     var compactTabBar: Bool
     var wallEnabled: Bool
+    var newsFeedEnabled: Bool
     var siriShortcuts: Bool
     var appBadge: String
     var squareAvatars: Bool
@@ -858,6 +859,7 @@ private func aorusPageEntries(_ page: AorusPage, state: AorusState, l10n: AorusL
 
     case .appearance:
         b.block(l10n.uiHeader)
+        b.toggle("newsFeedEnabled", icon("newspaper.fill"), aorusL("Лента новостей", "News Feed"), aorusL("Вкладка с постами из каналов. Отключает Стену", "A tab for channel posts. Turns off Wall"), \.newsFeedEnabled, state)
         b.toggle("interfaceV2", icon("sparkles"), l10n.interfaceV2, aorusL("Новый дизайн всего приложения. Нужен перезапуск", "A new design for the whole app. Needs a restart"), \.interfaceV2, state)
         b.toggle("oldInterface", icon("clock.arrow.2.circlepath"), l10n.oldInterface, aorusL("Классический вид Telegram. Нужен перезапуск", "The classic Telegram look. Needs a restart"), \.oldInterface, state)
         // The MAXimal interface: the whole client as the MAX messenger draws itself
@@ -1259,6 +1261,7 @@ private func aorusStoredState(accountId: Int64) -> AorusState {
         hideTabTitles:       mgr.hideTabTitles,
         compactTabBar:       mgr.compactTabBar,
         wallEnabled:        mgr.wallEnabled,
+        newsFeedEnabled:    mgr.newsFeedEnabled,
         siriShortcuts:      mgr.siriShortcuts,
         appBadge:           UserDefaults.standard.string(forKey: "aorusgram_app_badge") ?? "aorusgram",
         squareAvatars:      mgr.squareAvatars,
@@ -1379,6 +1382,7 @@ private func aorusSettingsPageController(context: AccountContext, shortcutRoutes
         \.hideTabTitles: { mgr.hideTabTitles = $0 },
         \.compactTabBar: { mgr.compactTabBar = $0 },
         \.wallEnabled: { mgr.wallEnabled = $0 },
+        \.newsFeedEnabled: { mgr.newsFeedEnabled = $0 },
         \.siriShortcuts: { mgr.siriShortcuts = $0 },
         \.squareAvatars: { mgr.squareAvatars = $0 },
         \.antiSpoofDeleted: { spoof.antiSpoofDeleted = $0 },
@@ -1540,12 +1544,13 @@ private func aorusSettingsPageController(context: AccountContext, shortcutRoutes
             if keyPath == \AorusState.showStories {
                 NotificationCenter.default.post(name: NSNotification.Name("aorusgram_settings_changed"), object: nil)
             }
-            if keyPath == \AorusState.wallEnabled {
-                UserDefaults.standard.set(s.wallEnabled, forKey: "aorusgram_wall_enabled")
-                NotificationCenter.default.post(
-                    name: NSNotification.Name("aorusgram_wall_visibility_changed"),
-                    object: NSNumber(value: s.wallEnabled)
-                )
+            if keyPath == \AorusState.wallEnabled || keyPath == \AorusState.newsFeedEnabled {
+                updateState { current in
+                    var next = current
+                    next.wallEnabled = mgr.wallEnabled
+                    next.newsFeedEnabled = mgr.newsFeedEnabled
+                    return next
+                }
             }
             // AMOLED re-runs the presentation pipeline via aorusAmoledTrigger, which listens
             // for this notification. Posting it here makes every visible controller — including

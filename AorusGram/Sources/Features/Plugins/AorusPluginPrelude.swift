@@ -2133,7 +2133,7 @@ public enum AorusPluginPrelude {
 
         var tabFeatureIds = freeze([
             'hideCallsTab', 'hideSearchButton',
-            'hideTabTitles', 'compactTabBar', 'wallEnabled'
+            'hideTabTitles', 'compactTabBar', 'wallEnabled', 'newsFeedEnabled'
         ]);
         var tabsApi = freeze({
             list: function () {

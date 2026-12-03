@@ -15,6 +15,15 @@ def main():
     parser.add_argument("--build", required=True)
     args = parser.parse_args()
     with zipfile.ZipFile(args.ipa) as archive:
+        source_extensions = {".swift", ".m", ".mm", ".c", ".cc", ".cpp", ".h", ".swiftinterface", ".swiftmodule"}
+        for entry in archive.namelist():
+            if not entry.startswith("Payload/"):
+                continue
+            path = Path(entry)
+            if (path.suffix.lower() in source_extensions
+                or any(part.endswith(".dSYM") for part in path.parts)
+                or entry.endswith((".js.map", ".css.map"))):
+                raise RuntimeError(f"IPA contains a source or debug artifact: {entry}")
         if archive.testzip() is not None:
             raise RuntimeError("IPA CRC verification failed")
         plists = [name for name in archive.namelist() if name.startswith("Payload/") and name.count("/") == 2 and name.endswith("/Info.plist")]

@@ -337,10 +337,10 @@ final class LicenseStore {
     }
 
     // HMAC-SHA256 with the embedded license key. Never logged.
-    private func sign(_ s: Snapshot) -> String {
+    private func sign(_ s: Snapshot) -> String? {
         return LicenseKeyProvider.withLicenseHmacKey { key in
             LicenseCrypto.hmacSHA256Hex(message: Data(canonicalString(s).utf8), keyBytes: key)
-        } ?? ""
+        }
     }
 
     // MARK: - Persistence
@@ -374,8 +374,8 @@ final class LicenseStore {
     private func writeKeychain(_ snap: Snapshot) -> Bool {
         var s = snap
         s.deviceHash = DeviceFingerprint.deviceHash()
-        s.sig = nil
-        s.sig = sign(s)            // sign over the canonical fields (incl. deviceHash)
+        guard let signature = sign(s) else { return false }
+        s.sig = signature
         guard let data = try? JSONEncoder().encode(s) else { return false }
         // The self-describing envelope, for the same reason the VPN store uses it: `bind`
         // returns plaintext when no Secure Enclave key can be had and the reader cannot
@@ -425,7 +425,10 @@ final class LicenseStore {
         case .absent:
             return .absent
         case let .found(s, needsMigration):
-            guard s.sig == sign(s), s.deviceHash == DeviceFingerprint.deviceHash() else { return .absent }
+            guard let expected = sign(s),
+                  let signature = s.sig,
+                  signature == expected,
+                  s.deviceHash == DeviceFingerprint.deviceHash() else { return .absent }
             return .found(s, needsMigration: needsMigration)
         }
     }

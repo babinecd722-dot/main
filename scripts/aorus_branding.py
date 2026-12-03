@@ -24584,6 +24584,21 @@ def patch_wall_tab(tg: Path) -> None:
 
     if chat_controller.is_file():
         t = chat_controller.read_text(encoding="utf-8")
+        if "contents.presentTabMenu(" not in t:
+            anchor = "    override public func viewDidAppear(_ animated: Bool) {\n"
+            if t.count(anchor) != 1:
+                raise RuntimeError("Wall: chat controller tab context menu anchor changed")
+            menu = """    override public func tabBarItemContextAction(sourceView: ContextExtractedContentContainingView, gesture: ContextGesture) {
+        if case let .customChatContents(contents) = self.subject, let contents = contents as? AorusWallChatContents, !contents.isNewsFeed {
+            contents.presentTabMenu(context: self.context, sourceView: sourceView, gesture: gesture)
+        } else {
+            super.tabBarItemContextAction(sourceView: sourceView, gesture: gesture)
+        }
+    }
+
+"""
+            t = t.replace(anchor, menu + anchor, 1)
+            chat_controller.write_text(t, encoding="utf-8")
         if "AorusGram: Wall reactions" not in t:
             old = (
                 "            if case let .customChatContents(customChatContents) = strongSelf.presentationInterfaceState.subject {\n"
@@ -25079,9 +25094,6 @@ def patch_settings_live_refresh(tg: Path) -> None:
             "            strongSelf.aorusLastWallEnabled = wallEnabled\n"
         )
         new_observer = (
-            "            if let value = notification.object as? NSNumber {\n"
-            "                UserDefaults.standard.set(value.boolValue, forKey: \"aorusgram_wall_enabled\")\n"
-            "            }\n"
             "            let wallEnabled = UserDefaults.standard.object(forKey: \"aorusgram_wall_enabled\") == nil ? true : UserDefaults.standard.bool(forKey: \"aorusgram_wall_enabled\")\n"
             "            strongSelf.aorusLastWallEnabled = wallEnabled\n"
         )
@@ -25117,16 +25129,11 @@ def patch_settings_live_refresh(tg: Path) -> None:
                 print("SettingsLiveRefresh: WARNING — cached Wall observer init anchor not found")
                 return
             wall_observer = (
-                "        self.aorusWallVisibilityObserver = NotificationCenter.default.addObserver(forName: Notification.Name(\"aorusgram_wall_visibility_changed\"), object: nil, queue: OperationQueue.main) { [weak self] notification in\n"
+                "        self.aorusWallVisibilityObserver = NotificationCenter.default.addObserver(forName: Notification.Name(\"aorusgram_wall_visibility_changed\"), object: nil, queue: OperationQueue.main) { [weak self] _ in\n"
                 "            guard let strongSelf = self else {\n"
                 "                return\n"
                 "            }\n"
-                "            if let value = notification.object as? NSNumber {\n"
-                "                UserDefaults.standard.set(value.boolValue, forKey: \"aorusgram_wall_enabled\")\n"
-                "                strongSelf.aorusLastWallEnabled = value.boolValue\n"
-                "            } else {\n"
-                "                strongSelf.aorusLastWallEnabled = UserDefaults.standard.object(forKey: \"aorusgram_wall_enabled\") == nil ? true : UserDefaults.standard.bool(forKey: \"aorusgram_wall_enabled\")\n"
-                "            }\n"
+                "            strongSelf.aorusLastWallEnabled = UserDefaults.standard.object(forKey: \"aorusgram_wall_enabled\") == nil ? true : UserDefaults.standard.bool(forKey: \"aorusgram_wall_enabled\")\n"
                 "            strongSelf.rootController.updateRootControllers(showCallsTab: strongSelf.showCallsTab, showNewsTab: strongSelf.showNewsTab)\n"
                 "        }\n"
                 "\n"
@@ -25216,12 +25223,9 @@ def patch_settings_live_refresh(tg: Path) -> None:
         "                strongSelf.rootController.updateRootControllers(showCallsTab: strongSelf.showCallsTab, showNewsTab: strongSelf.showNewsTab)\n"
         "            }\n"
         "        }\n"
-        "        self.aorusWallVisibilityObserver = NotificationCenter.default.addObserver(forName: Notification.Name(\"aorusgram_wall_visibility_changed\"), object: nil, queue: OperationQueue.main) { [weak self] notification in\n"
+        "        self.aorusWallVisibilityObserver = NotificationCenter.default.addObserver(forName: Notification.Name(\"aorusgram_wall_visibility_changed\"), object: nil, queue: OperationQueue.main) { [weak self] _ in\n"
         "            guard let strongSelf = self else {\n"
         "                return\n"
-        "            }\n"
-        "            if let value = notification.object as? NSNumber {\n"
-        "                UserDefaults.standard.set(value.boolValue, forKey: \"aorusgram_wall_enabled\")\n"
         "            }\n"
         "            let wallEnabled = UserDefaults.standard.object(forKey: \"aorusgram_wall_enabled\") == nil ? true : UserDefaults.standard.bool(forKey: \"aorusgram_wall_enabled\")\n"
         "            strongSelf.aorusLastWallEnabled = wallEnabled\n"
@@ -33591,10 +33595,11 @@ def main() -> None:
     # Last: discovers every file the patches above left calling aorusL() and gives its
     # package the AorusGramUI dep and the import.
     patch_translation_deps(tg)
-    from aorus_telegram13 import patch_camera_selection, patch_bazel9_imports, patch_telegram135_classic_screens
+    from aorus_telegram13 import patch_camera_selection, patch_bazel9_imports, patch_news_feed_tabs, patch_telegram135_classic_screens
     patch_camera_selection(tg)
     patch_bazel9_imports(tg)
     patch_telegram135_classic_screens(tg)
+    patch_news_feed_tabs(tg)
     # Last, including after copy-protection/ghost/local-edit generators: a UI
     # cover and a mutable defaults mirror are never a feature authorization.
     from aorus_feature_access import patch as patch_feature_access

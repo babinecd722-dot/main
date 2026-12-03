@@ -378,9 +378,9 @@ public enum AorusGlassSnapshot {
         let renderer = UIGraphicsImageRenderer(bounds: window.bounds, format: format)
         var drawn = false
         let image = renderer.image { _ in
-            // `true`: it drives a real render pass rather than copying the last committed frame,
-            // and a backdrop filter has nothing to give until something renders it.
-            drawn = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            // The last committed frame already contains the glass that was on screen.
+            // Waiting for a new frame blocks UIKit while it starts the exit transition.
+            drawn = window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
         }
         return drawn ? image : nil
     }

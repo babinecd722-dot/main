@@ -1313,7 +1313,7 @@ def check_plugin_boundary(root: Path, errors: list[str]) -> None:
             fail(errors, f"plugin feature catalog is missing AorusGram settings: {', '.join(missing)}")
         if stale:
             fail(errors, f"plugin feature catalog contains unknown AorusGram settings: {', '.join(stale)}")
-        if "wallEnabled" not in broker_features or "aorusgram_wall_visibility_changed" not in runtime:
+        if not {"wallEnabled", "newsFeedEnabled"} <= broker_features or "aorusgram_wall_visibility_changed" not in manager_text:
             fail(errors, "plugin feature catalog must expose and immediately apply the AorusGram Wall setting")
     controllers = (ui / "AorusPluginControllers.swift").read_text(encoding="utf-8") if (ui / "AorusPluginControllers.swift").is_file() else ""
     if "AorusPluginRuntimeManager.shared.restart(id: record.manifest.id)" not in controllers:

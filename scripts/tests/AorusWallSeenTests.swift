@@ -103,4 +103,24 @@ for step in 10..<14 {
 }
 expect((AorusWallSettingsStore.seen[7] ?? []).contains(pictures[0].id), "a picture looked at for three seconds is read")
 
+let pendingIds = Set(wall.currentMessageIds)
+let beforeMarkAll = seen
+wall.markAllRead(rebuilt: { rebuiltCalls += 1 })
+expect(seen == beforeMarkAll.union(pendingIds), "Mark All as Read records precisely the loaded Wall posts")
+expect(wall.badge == 0, "Mark All as Read clears the badge before rebuilding")
+wall.completeReload([post(-500)])
+expect(rebuiltCalls == 2, "Mark All as Read reports that the new page is ready")
+expect(wall.badge == 1, "Only the new unread posts are counted")
+
+wall.isNewsFeed = true
+let beforeReadingNews = seen
+wall.setVisible(false)
+wall.setVisible(true)
+for _ in 0..<12 {
+    tick(live: [0], readable: [0], in: [post(-500)])
+}
+expect(seen == beforeReadingNews, "Reading in local News does not change Wall's persisted history")
+wall.refresh(rebuilt: {})
+expect(!wall.pendingShuffled && wall.pendingHoldBack.isEmpty, "Local News refresh starts from the newest page")
+
 print("Wall seen tracking: \(checks) checks passed")

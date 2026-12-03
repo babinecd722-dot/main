@@ -2121,11 +2121,13 @@ def main() -> None:
             err.append(f"Wall: single-source badge publication is missing {marker}")
     # A rebuilt feed holds nothing the reader has read, and opens on posts other than those
     # just on screen; Refresh and a tab tap take the top-to-bottom list to its top (Telegram's
-    # tab tap moved it a few screens down). Only reading marks a post seen.
+    # tab tap moved it a few screens down).
     for marker in (
         "let messages = self.beginRebuiltFeed(messages)",
-        "holdBack: self.refreshHoldBack()",
+        "let holdBack = self.isNewsFeed ? Set<MessageId>() : self.refreshHoldBack()",
         "self.placedIds = holdBack",
+        "self.recordSeen(self.currentMessageIds)",
+        "controller.tabBarItemContextActionType = .always",
         "controller.chatDisplayNode.historyNode.scrollToEndOfHistory()",
         "controller.scrollToTop = { [weak contents] in",
     ):

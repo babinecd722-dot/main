@@ -3550,7 +3550,7 @@ private enum AorusPluginFeatureBroker {
         Definition("shareButton", "messages"), Definition("autoReply", "messages"),
         Definition("editLocally", "messages"), Definition("userMessagesInGroup", "messages"),
         Definition("messageSeconds", "messages"), Definition("doubleTapCopy", "messages"),
-        Definition("tripleTapDelete", "messages"), Definition("wallEnabled", "messages"),
+        Definition("tripleTapDelete", "messages"), Definition("wallEnabled", "messages"), Definition("newsFeedEnabled", "appearance"),
         Definition("maxMediaQuality", "media"), Definition("downloadAccel", "media"),
         Definition("voiceTranscription", "media"), Definition("videoMessagesRearCamera", "media"),
         Definition("deviceMicrophone", "media"), Definition("voiceTwinEnabled", "media"),
@@ -3625,6 +3625,7 @@ private enum AorusPluginFeatureBroker {
         case "doubleTapCopy": guard let bool else { return typeError() }; manager.doubleTapCopy = bool
         case "tripleTapDelete": guard let bool else { return typeError() }; manager.tripleTapDelete = bool
         case "wallEnabled": guard let bool else { return typeError() }; manager.wallEnabled = bool
+        case "newsFeedEnabled": guard let bool else { return typeError() }; manager.newsFeedEnabled = bool
         case "maxMediaQuality": guard let bool else { return typeError() }; manager.maxMediaQuality = bool
         case "downloadAccel": guard let bool else { return typeError() }; manager.downloadAccel = bool
         case "voiceTranscription": guard let bool else { return typeError() }; manager.voiceTranscription = bool
@@ -3672,12 +3673,6 @@ private enum AorusPluginFeatureBroker {
         default:
             return .failure(AorusPluginRequestError("Unknown app feature"))
         }
-        if id == "wallEnabled", let enabled = self.value(for: id, manager: manager) as? Bool {
-            NotificationCenter.default.post(
-                name: Notification.Name("aorusgram_wall_visibility_changed"),
-                object: NSNumber(value: enabled)
-            )
-        }
         guard let result = snapshot().first(where: { ($0["id"] as? String) == id }) else {
             return .failure(AorusPluginRequestError("App feature is unavailable"))
         }
@@ -3707,6 +3702,7 @@ private enum AorusPluginFeatureBroker {
         case "doubleTapCopy": return manager.doubleTapCopy
         case "tripleTapDelete": return manager.tripleTapDelete
         case "wallEnabled": return manager.wallEnabled
+        case "newsFeedEnabled": return manager.newsFeedEnabled
         case "maxMediaQuality": return manager.maxMediaQuality
         case "downloadAccel": return manager.downloadAccel
         case "voiceTranscription": return manager.voiceTranscription
