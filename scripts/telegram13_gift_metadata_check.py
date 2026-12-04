@@ -23,7 +23,8 @@ def gift_source(tg):
     profile += block(profiles, 'public func withGift(')
     methods = '\n'.join(block(store, marker) for marker in (
         'public static func key(for gift:', 'private static func dataWithOwner(', 'public static func unlisted(',
-        'public static func addPurchasedGift(', 'public static func wrapper(for stored:'))
+        'public static func addPurchasedGift(', 'public static func wrapper(for stored:',
+        'public static func hasLocalCollectible('))
     purchase = block(store, 'public static func recordLocalGiftMessage(')
     call = balanced(purchase, purchase.index('addPurchasedGift('))
     return STUBS + reference + entities + '''
@@ -69,6 +70,13 @@ public struct StringCodingKey: CodingKey, ExpressibleByStringLiteral {
 public enum GiftModel: Codable {
     public struct Gift: Codable { let id: Int64; let convertStars: Int64 }
     public struct UniqueGift: Codable {
+        struct Flags: OptionSet, Codable {
+            let rawValue: Int
+            static let isOnchainSale = Flags(rawValue: 1 << 0)
+            static let isMySale = Flags(rawValue: 1 << 1)
+            static let isFixedSale = Flags(rawValue: 1 << 2)
+            static let other = Flags(rawValue: 1 << 3)
+        }
         struct Attribute: Codable, Equatable {
             var type: Int = 3
             var recipientPeerId: Int64 = 5
@@ -85,8 +93,12 @@ public enum GiftModel: Codable {
         var attributes = [Attribute()]
         var resellAmounts: [Int64]?
         var resellForTonOnly = false
+        var flags: Flags = []
+        var hostPeerId: Int64?
         func withResellAmounts(_ value: [Int64]?) -> UniqueGift { var copy = self; copy.resellAmounts = value; return copy }
         func withResellForTonOnly(_ value: Bool) -> UniqueGift { var copy = self; copy.resellForTonOnly = value; return copy }
+        func withFlags(_ value: Flags) -> UniqueGift { var copy = self; copy.flags = value; return copy }
+        func withHostPeerId(_ value: Int64?) -> UniqueGift { var copy = self; copy.hostPeerId = value; return copy }
     }
     case generic(Gift), unique(UniqueGift)
     enum CodingKeys: String, CodingKey { case type, value }
@@ -144,12 +156,16 @@ for gift in [generic, unique] { for recipient in [sender, PeerId(2)] { for hidde
 } } } }
 // A collectible bought from resale comes with the seller's listing; it changes hands off sale, and
 // only its owner is offered the transfer.
-let listed = StarGift.unique(StarGift.UniqueGift(id: 12, slug: "gift-12", ownerPeerId: 9, resellAmounts: [100], resellForTonOnly: true))
+let listedGift = StarGift.UniqueGift(id: 12, slug: "gift-12", ownerPeerId: 9, resellAmounts: [100], resellForTonOnly: true, flags: [.isOnchainSale, .isFixedSale, .isMySale, .other], hostPeerId: 9)
+let listed = StarGift.unique(listedGift)
 for recipient in [sender, PeerId(2)] {
+    expect(!AorusFakeGiftsStore.hasLocalCollectible(listedGift, accountPeerId: sender, ownerPeerId: recipient), "a different simulated owner's gift does not block checkout")
     let id = AorusFakeGiftsStore.purchase(gift: listed, accountPeerId: sender, recipientPeerId: recipient, text: "", entities: [], hideName: false)!
+    expect(AorusFakeGiftsStore.hasLocalCollectible(listedGift, accountPeerId: sender, ownerPeerId: recipient), "the same simulated owner cannot be charged again")
     let value = AorusFakeGiftsStore.values.first { $0.instanceId == id }!
     if case let .unique(stored) = try decoder.decode(StarGift.self, from: value.giftData) {
         expect(stored.resellAmounts == nil && !stored.resellForTonOnly, "a collectible bought from resale is stored off sale")
+        expect(stored.flags == [.other] && stored.hostPeerId == nil, "a local receipt detaches the real listing and host")
     } else {
         expect(false, "a collectible is stored as a collectible")
     }

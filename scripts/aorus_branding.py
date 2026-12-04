@@ -12118,7 +12118,6 @@ public enum AorusFakeGiftsStore {
                 updated["ownerPeerId"] = ownerPeerId
                 updated.removeValue(forKey: "ownerName")
                 updated.removeValue(forKey: "ownerAddress")
-                updated.removeValue(forKey: "hostPeerId")
                 return updated
             }
             for (childKey, childValue) in dict {
@@ -12148,7 +12147,7 @@ public enum AorusFakeGiftsStore {
             return gift
         }
         let flags = uniqueGift.flags.subtracting([.isOnchainSale, .isMySale, .isFixedSale])
-        return .unique(uniqueGift.withResellAmounts(nil).withResellForTonOnly(false).withFlags(flags))
+        return .unique(uniqueGift.withResellAmounts(nil).withResellForTonOnly(false).withFlags(flags).withHostPeerId(nil))
     }
 
     // Public: return a copy of the gift whose owner is rewritten to ownerPeerId. Used when
