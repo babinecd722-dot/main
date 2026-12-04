@@ -54,7 +54,6 @@ enum AorusL10nTable {
 
     private static let it: [String: String] = [
         "News Feed": "Feed di notizie",
-        "A tab for channel posts. Turns off Wall": "Una scheda con i post dei canali. Disattiva la Bacheca",
         "Refresh Wall": "Aggiorna bacheca",
         "Mark All as Read": "Segna tutto come letto",
         "Safe Mode": "Modalità sicura",
@@ -1324,7 +1323,6 @@ enum AorusL10nTable {
 
     private static let pl: [String: String] = [
         "News Feed": "Kanał aktualności",
-        "A tab for channel posts. Turns off Wall": "Karta z postami z kanałów. Wyłącza Tablicę",
         "Refresh Wall": "Odśwież tablicę",
         "Mark All as Read": "Oznacz wszystko jako przeczytane",
         "Safe Mode": "Tryb bezpieczny",
@@ -2594,7 +2592,6 @@ enum AorusL10nTable {
 
     private static let nl: [String: String] = [
         "News Feed": "Nieuwsfeed",
-        "A tab for channel posts. Turns off Wall": "Een tabblad met kanaalberichten. Schakelt de Muur uit",
         "Refresh Wall": "Muur vernieuwen",
         "Mark All as Read": "Alles als gelezen markeren",
         "Safe Mode": "Veilige modus",
@@ -3864,7 +3861,6 @@ enum AorusL10nTable {
 
     private static let ca: [String: String] = [
         "News Feed": "Fil de notícies",
-        "A tab for channel posts. Turns off Wall": "Una pestanya amb publicacions dels canals. Desactiva el Mur",
         "Refresh Wall": "Actualitza el mur",
         "Mark All as Read": "Marca-ho tot com a llegit",
         "Safe Mode": "Mode segur",
@@ -5134,7 +5130,6 @@ enum AorusL10nTable {
 
     private static let id: [String: String] = [
         "News Feed": "Linimasa berita",
-        "A tab for channel posts. Turns off Wall": "Tab untuk kiriman kanal. Menonaktifkan Dinding",
         "Refresh Wall": "Muat ulang dinding",
         "Mark All as Read": "Tandai semua sebagai sudah dibaca",
         "Safe Mode": "Mode Aman",
@@ -6404,7 +6399,6 @@ enum AorusL10nTable {
 
     private static let ms: [String: String] = [
         "News Feed": "Suapan berita",
-        "A tab for channel posts. Turns off Wall": "Tab untuk siaran saluran. Mematikan Dinding",
         "Refresh Wall": "Muat semula dinding",
         "Mark All as Read": "Tandakan semua sebagai sudah dibaca",
         "Safe Mode": "Mod Selamat",
@@ -7674,7 +7668,6 @@ enum AorusL10nTable {
 
     private static let be: [String: String] = [
         "News Feed": "Стужка навін",
-        "A tab for channel posts. Turns off Wall": "Укладка з допісамі з каналаў. Адключае Сцяну",
         "Refresh Wall": "Абнавіць сцяну",
         "Mark All as Read": "Пазначыць усё як прачытанае",
         "Safe Mode": "Бяспечны рэжым",
@@ -8944,7 +8937,6 @@ enum AorusL10nTable {
 
     private static let uz: [String: String] = [
         "News Feed": "Yangiliklar tasmasi",
-        "A tab for channel posts. Turns off Wall": "Kanal postlari uchun varaq. Devorni o‘chiradi",
         "Refresh Wall": "Devorni yangilash",
         "Mark All as Read": "Hammasini o‘qilgan deb belgilash",
         "Safe Mode": "Xavfsiz rejim",
@@ -10214,7 +10206,6 @@ enum AorusL10nTable {
 
     private static let ko: [String: String] = [
         "News Feed": "뉴스 피드",
-        "A tab for channel posts. Turns off Wall": "채널 게시물 탭입니다. 담벼락을 끕니다",
         "Refresh Wall": "담벼락 새로 고침",
         "Mark All as Read": "모두 읽음으로 표시",
         "Safe Mode": "안전 모드",
@@ -11484,7 +11475,6 @@ enum AorusL10nTable {
 
     private static let ar: [String: String] = [
         "News Feed": "موجز الأخبار",
-        "A tab for channel posts. Turns off Wall": "علامة تبويب لمنشورات القنوات. تعطّل الحائط",
         "Refresh Wall": "تحديث الحائط",
         "Mark All as Read": "تحديد الكل كمقروء",
         "Safe Mode": "الوضع الآمن",
@@ -12754,7 +12744,6 @@ enum AorusL10nTable {
 
     private static let fa: [String: String] = [
         "News Feed": "خوراک اخبار",
-        "A tab for channel posts. Turns off Wall": "زبانه‌ای برای پست‌های کانال‌ها. دیوار را غیرفعال می‌کند",
         "Refresh Wall": "به‌روزرسانی دیوار",
         "Mark All as Read": "علامت‌گذاری همه به‌عنوان خوانده‌شده",
         "Safe Mode": "حالت امن",
@@ -14024,7 +14013,6 @@ enum AorusL10nTable {
 
     private static let kk: [String: String] = [
         "News Feed": "Жаңалықтар таспасы",
-        "A tab for channel posts. Turns off Wall": "Арна жазбалары қойындысы. Қабырғаны өшіреді",
         "Refresh Wall": "Қабырғаны жаңарту",
         "Mark All as Read": "Барлығын оқылған деп белгілеу",
         "Safe Mode": "Қауіпсіз режим",
@@ -15294,7 +15282,6 @@ enum AorusL10nTable {
 
     private static let zhHans: [String: String] = [
         "News Feed": "新闻动态",
-        "A tab for channel posts. Turns off Wall": "显示频道帖子的标签页。会关闭墙",
         "Refresh Wall": "刷新墙",
         "Mark All as Read": "全部标记为已读",
         "Safe Mode": "安全模式",
@@ -16565,7 +16552,6 @@ enum AorusL10nTable {
 
     private static let zhHant: [String: String] = [
         "News Feed": "新聞動態",
-        "A tab for channel posts. Turns off Wall": "顯示頻道貼文的分頁。會關閉牆",
         "Refresh Wall": "重新整理牆",
         "Mark All as Read": "全部標記為已讀",
         "Safe Mode": "安全模式",
@@ -17835,7 +17821,6 @@ enum AorusL10nTable {
 
     private static let ja: [String: String] = [
         "News Feed": "ニュースフィード",
-        "A tab for channel posts. Turns off Wall": "チャンネルの投稿を表示するタブ。ウォールをオフにします",
         "Refresh Wall": "ウォールを更新",
         "Mark All as Read": "すべて既読にする",
         "Safe Mode": "セーフモード",
@@ -19105,7 +19090,6 @@ enum AorusL10nTable {
 
     private static let fi: [String: String] = [
         "News Feed": "Uutissyöte",
-        "A tab for channel posts. Turns off Wall": "Kanavajulkaisujen välilehti. Poistaa seinän käytöstä",
         "Refresh Wall": "Päivitä seinä",
         "Mark All as Read": "Merkitse kaikki luetuiksi",
         "Safe Mode": "Turvatila",
@@ -20375,7 +20359,6 @@ enum AorusL10nTable {
 
     private static let he: [String: String] = [
         "News Feed": "עדכוני חדשות",
-        "A tab for channel posts. Turns off Wall": "לשונית לפוסטים מערוצים. מכבה את הקיר",
         "Refresh Wall": "רענון הקיר",
         "Mark All as Read": "סימון הכול כנקרא",
         "Safe Mode": "מצב בטוח",
@@ -21645,7 +21628,6 @@ enum AorusL10nTable {
 
     private static let hr: [String: String] = [
         "News Feed": "Novosti",
-        "A tab for channel posts. Turns off Wall": "Kartica s objavama kanala. Isključuje Zid",
         "Refresh Wall": "Osvježi zid",
         "Mark All as Read": "Označi sve kao pročitano",
         "Safe Mode": "Sigurni način rada",
@@ -22915,7 +22897,6 @@ enum AorusL10nTable {
 
     private static let sr: [String: String] = [
         "News Feed": "Новости",
-        "A tab for channel posts. Turns off Wall": "Картица са објавама канала. Искључује Зид",
         "Refresh Wall": "Освежи зид",
         "Mark All as Read": "Означи све као прочитано",
         "Safe Mode": "Безбедни режим",
@@ -24185,7 +24166,6 @@ enum AorusL10nTable {
 
     private static let cs: [String: String] = [
         "News Feed": "Přehled novinek",
-        "A tab for channel posts. Turns off Wall": "Karta s příspěvky z kanálů. Vypne Zeď",
         "Refresh Wall": "Obnovit zeď",
         "Mark All as Read": "Označit vše jako přečtené",
         "Safe Mode": "Bezpečný režim",
@@ -25455,7 +25435,6 @@ enum AorusL10nTable {
 
     private static let sk: [String: String] = [
         "News Feed": "Prehľad noviniek",
-        "A tab for channel posts. Turns off Wall": "Karta s príspevkami z kanálov. Vypne Stenu",
         "Refresh Wall": "Obnoviť stenu",
         "Mark All as Read": "Označiť všetko ako prečítané",
         "Safe Mode": "Bezpečný režim",
@@ -26725,7 +26704,6 @@ enum AorusL10nTable {
 
     private static let ro: [String: String] = [
         "News Feed": "Flux de știri",
-        "A tab for channel posts. Turns off Wall": "O filă pentru postările din canale. Dezactivează Peretele",
         "Refresh Wall": "Reîmprospătează peretele",
         "Mark All as Read": "Marchează totul ca citit",
         "Safe Mode": "Mod sigur",
@@ -27995,7 +27973,6 @@ enum AorusL10nTable {
 
     private static let hu: [String: String] = [
         "News Feed": "Hírfolyam",
-        "A tab for channel posts. Turns off Wall": "A csatornabejegyzések lapja. Kikapcsolja a Falat",
         "Refresh Wall": "Fal frissítése",
         "Mark All as Read": "Összes megjelölése olvasottként",
         "Safe Mode": "Biztonságos mód",
@@ -29265,7 +29242,6 @@ enum AorusL10nTable {
 
     private static let nb: [String: String] = [
         "News Feed": "Nyhetsstrøm",
-        "A tab for channel posts. Turns off Wall": "En fane for kanalinnlegg. Slår av Veggen",
         "Refresh Wall": "Oppdater veggen",
         "Mark All as Read": "Merk alt som lest",
         "Safe Mode": "Sikker modus",
@@ -30535,7 +30511,6 @@ enum AorusL10nTable {
 
     private static let sv: [String: String] = [
         "News Feed": "Nyhetsflöde",
-        "A tab for channel posts. Turns off Wall": "En flik för kanalinlägg. Stänger av Väggen",
         "Refresh Wall": "Uppdatera väggen",
         "Mark All as Read": "Markera alla som lästa",
         "Safe Mode": "Säkert läge",
@@ -31805,7 +31780,6 @@ enum AorusL10nTable {
 
     private static let vi: [String: String] = [
         "News Feed": "Bảng tin",
-        "A tab for channel posts. Turns off Wall": "Tab bài đăng từ các kênh. Tắt Tường",
         "Refresh Wall": "Làm mới tường",
         "Mark All as Read": "Đánh dấu tất cả là đã đọc",
         "Safe Mode": "Chế độ an toàn",
@@ -33075,7 +33049,6 @@ enum AorusL10nTable {
 
     private static let uk: [String: String] = [
         "News Feed": "Стрічка новин",
-        "A tab for channel posts. Turns off Wall": "Вкладка з дописами каналів. Вимикає Стіну",
         "Refresh Wall": "Оновити стіну",
         "Mark All as Read": "Позначити все як прочитане",
         "Safe Mode": "Безпечний режим",
@@ -34354,7 +34327,6 @@ enum AorusL10nTable {
 
     private static let es: [String: String] = [
         "News Feed": "Noticias",
-        "A tab for channel posts. Turns off Wall": "Una pestaña con publicaciones de canales. Desactiva el Muro",
         "Refresh Wall": "Actualizar muro",
         "Mark All as Read": "Marcar todo como leído",
         "Safe Mode": "Modo seguro",
@@ -35633,7 +35605,6 @@ enum AorusL10nTable {
 
     private static let pt: [String: String] = [
         "News Feed": "Feed de notícias",
-        "A tab for channel posts. Turns off Wall": "Uma aba com publicações de canais. Desativa o Mural",
         "Refresh Wall": "Atualizar mural",
         "Mark All as Read": "Marcar tudo como lido",
         "Safe Mode": "Modo seguro",
@@ -36912,7 +36883,6 @@ enum AorusL10nTable {
 
     private static let de: [String: String] = [
         "News Feed": "Newsfeed",
-        "A tab for channel posts. Turns off Wall": "Ein Tab mit Kanalbeiträgen. Deaktiviert die Pinnwand",
         "Refresh Wall": "Pinnwand aktualisieren",
         "Mark All as Read": "Alles als gelesen markieren",
         "Safe Mode": "Sicherer Modus",
@@ -38191,7 +38161,6 @@ enum AorusL10nTable {
 
     private static let fr: [String: String] = [
         "News Feed": "Fil d’actualité",
-        "A tab for channel posts. Turns off Wall": "Un onglet pour les publications des chaînes. Désactive le Mur",
         "Refresh Wall": "Actualiser le mur",
         "Mark All as Read": "Tout marquer comme lu",
         "Safe Mode": "Mode sécurisé",
@@ -39470,7 +39439,6 @@ enum AorusL10nTable {
 
     private static let tr: [String: String] = [
         "News Feed": "Haber Akışı",
-        "A tab for channel posts. Turns off Wall": "Kanal gönderileri için bir sekme. Duvarı kapatır",
         "Refresh Wall": "Duvarı yenile",
         "Mark All as Read": "Tümünü okundu olarak işaretle",
         "Safe Mode": "Güvenli Mod",

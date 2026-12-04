@@ -4,6 +4,7 @@ import SwiftSignalKit
 import Postbox
 import TelegramCore
 import AccountContext
+import AppBundle
 import ContextUI
 import Display
 import AorusGram
@@ -16,7 +17,11 @@ private let aorusWallExcludePeerRequested = Notification.Name("aorusgram.wallExc
 // themed), so a template image would fall back to the inherited tint and always look white.
 // Bake the colour in instead and hand back an `.alwaysOriginal` image, regenerating it
 // whenever the theme changes.
-private var aorusHouseTabImageCache: [UInt32: UIImage] = [:]
+private let aorusHouseTabImageCache: NSCache<NSNumber, UIImage> = {
+    let cache = NSCache<NSNumber, UIImage>()
+    cache.countLimit = 32
+    return cache
+}()
 
 private func aorusFilledHouseTabImage(color: UIColor) -> UIImage? {
     var red: CGFloat = 0.0, green: CGFloat = 0.0, blue: CGFloat = 0.0, alpha: CGFloat = 0.0
@@ -25,7 +30,7 @@ private func aorusFilledHouseTabImage(color: UIColor) -> UIImage? {
         | (UInt32(max(0.0, min(1.0, green)) * 255.0) << 16)
         | (UInt32(max(0.0, min(1.0, blue)) * 255.0) << 8)
         | UInt32(max(0.0, min(1.0, alpha)) * 255.0)
-    if let cached = aorusHouseTabImageCache[key] {
+    if let cached = aorusHouseTabImageCache.object(forKey: NSNumber(value: key)) {
         return cached
     }
 
@@ -56,7 +61,7 @@ private func aorusFilledHouseTabImage(color: UIColor) -> UIImage? {
     let result = image
         .withRenderingMode(.alwaysOriginal)
         .withAlignmentRectInsets(symbol.alignmentRectInsets)
-    aorusHouseTabImageCache[key] = result
+    aorusHouseTabImageCache.setObject(result, forKey: NSNumber(value: key))
     return result
 }
 
@@ -135,17 +140,13 @@ private func aorusWallMessageWithText(from textSource: Message, on target: Messa
 public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
     // Computed, not stored: the language can change while the app is running and a stored
     // copy would keep the title in the old language until the next launch.
-    public var title: String {
-        isNewsFeed ? aorusL("Лента новостей", "News Feed") : AorusL10n.current.wallTitle
-    }
-    let isNewsFeed: Bool
+    public var title: String { AorusL10n.current.wallTitle }
     public let aorusIsWall = true
 
     private final class Impl {
         let queue: Queue
         let context: AccountContext
         let accountId: Int64
-        let isNewsFeed: Bool
 
         private(set) var mergedHistoryView: EngineRawMessageHistoryView?
         private var currentMessageIds: [MessageId] = []
@@ -295,8 +296,7 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
         let searchingPromise = ValuePromise<Bool>(true, ignoreRepeated: true)
         var badgeUpdated: (Int) -> Void = { _ in }
 
-        init(queue: Queue, context: AccountContext, isNewsFeed: Bool) {
-            self.isNewsFeed = isNewsFeed
+        init(queue: Queue, context: AccountContext) {
             self.queue = queue
             self.context = context
             self.accountId = context.account.id.int64
@@ -321,7 +321,7 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
         }
 
         private func updateRecommendationsIfNeeded(forceRefresh: Bool = false) {
-            let enabled = !self.isNewsFeed && AorusWallSettingsStore.showRecommended(accountId: self.accountId)
+            let enabled = AorusWallSettingsStore.showRecommended(accountId: self.accountId)
             let now = ProcessInfo.processInfo.systemUptime
             // Re-run not only when the setting flips, but also periodically: Telegram's
             // recommendation set changes over time, and without this the Wall kept serving
@@ -660,7 +660,6 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
         /// draw from the unread ones each time, still leaning towards the better ones.
         private func collectPage(frontier: MessageIndex?, span: Int32, shuffled: Bool = false) -> Signal<[Message], NoError> {
             let accountId = self.accountId
-            let isNewsFeed = self.isNewsFeed
             let recommendedPeerIds = self.recommendationsEnabled ? self.nextRecommendedScanWindow() : []
             let sourceGeneration = self.sourceGeneration
             let placed = self.placedIds
@@ -672,7 +671,7 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
             }
             return self.context.account.postbox.transaction { transaction -> [Message] in
                 let excluded = AorusWallSettingsStore.excludedPeerIds(accountId: accountId)
-                let seen = isNewsFeed ? Set<MessageId>() : AorusWallSettingsStore.seenMessageIds(accountId: accountId)
+                let seen = AorusWallSettingsStore.seenMessageIds(accountId: accountId)
                 let removed = AorusWallSettingsStore.removedMessageIds(accountId: accountId)
                 let includeArchived = AorusWallSettingsStore.showArchived(accountId: accountId)
 
@@ -683,26 +682,22 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
                     return !excluded.contains(channel.id.toInt64())
                 }
 
-                func subscribedChannels(in group: PeerGroupId) -> [PeerId] {
-                    if isNewsFeed {
-                        return transaction.getChatListPeers(groupId: group, filterPredicate: nil, additionalFilter: { peer in
-                            guard let channel = peer as? TelegramChannel, case .member = channel.participationStatus else {
-                                return false
-                            }
-                            return channelFilter(channel) && !AorusChatLock.isProtected(accountId: accountId, peerId: channel.id.toInt64())
-                        }).map(\.id)
-                    }
-                    return transaction.getUnreadChatListPeerIds(groupId: group, filterPredicate: nil, additionalFilter: channelFilter, stopOnFirstMatch: false)
-                }
-                var peerIds = subscribedChannels(in: .root)
+                var peerIds = transaction.getUnreadChatListPeerIds(
+                    groupId: .root,
+                    filterPredicate: nil,
+                    additionalFilter: channelFilter,
+                    stopOnFirstMatch: false
+                )
                 if includeArchived {
-                    peerIds.append(contentsOf: subscribedChannels(in: Namespaces.PeerGroup.archive))
+                    peerIds.append(contentsOf: transaction.getUnreadChatListPeerIds(
+                        groupId: Namespaces.PeerGroup.archive,
+                        filterPredicate: nil,
+                        additionalFilter: channelFilter,
+                        stopOnFirstMatch: false
+                    ))
                 }
 
                 let now = Int32(Date().timeIntervalSince1970)
-                func pageScore(_ message: Message) -> Double {
-                    return isNewsFeed ? Double(message.timestamp) : aorusWallPageScore(shuffled, message, now: now)
-                }
                 let ceiling = frontier?.timestamp ?? now
                 let floor: Int32 = span > 0 ? max(0, ceiling &- span) : 0
 
@@ -836,7 +831,10 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
                             if let groupKey = message.groupingKey {
                                 let existing = peerGroups[groupKey] ?? []
                                 peerGroups[groupKey] = existing + [message]
-                                let score = pageScore(groupCaptions[groupKey].map { aorusWallMessageWithText(from: $0, on: message) } ?? message)
+                                let score = aorusWallPageScore(shuffled,
+                                    groupCaptions[groupKey].map { aorusWallMessageWithText(from: $0, on: message) } ?? message,
+                                    now: now
+                                )
                                 if let existingIdx = collected.firstIndex(where: { $0.message.groupingKey == groupKey }) {
                                     if score > collected[existingIdx].score {
                                         collected[existingIdx] = (collected[existingIdx].message, score)
@@ -851,7 +849,7 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
                                     uniqueIds.insert(companion.id)
                                     message = aorusWallMessageWithText(from: companion, on: message)
                                 }
-                                collected.append((message, pageScore(message)))
+                                collected.append((message, aorusWallPageScore(shuffled, message, now: now)))
                             }
                             if collected.count >= Impl.candidatesPerChannel {
                                 break
@@ -898,10 +896,10 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
                     subscribedWindow = subscribedPeerIds
                 }
                 for peerId in subscribedWindow {
-                    let readState = isNewsFeed ? nil : transaction.getCombinedPeerReadState(peerId)
-                    if isNewsFeed || readState != nil {
-                        gather(peerId: peerId, rank: 0, readState: readState)
+                    guard let readState = transaction.getCombinedPeerReadState(peerId) else {
+                        continue
                     }
+                    gather(peerId: peerId, rank: 0, readState: readState)
                 }
                 for peerId in recommendedPeerIds {
                     guard buckets[peerId] == nil,
@@ -1412,7 +1410,7 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
         /// while the page is collected, and a post they finish meanwhile is left out of the new
         /// one. Tracking then starts over for the new feed.
         private func beginRebuiltFeed(_ messages: [Message]) -> [Message] {
-            let messages = self.isNewsFeed ? messages : messages.filter { !self.markedInCurrentView.contains($0.id) }
+            let messages = messages.filter { !self.markedInCurrentView.contains($0.id) }
             self.displayedInFeed.removeAll()
             self.previousVisibleMessageIds.removeAll()
             self.lastVisibilityTimestamp = nil
@@ -1669,9 +1667,7 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
             // A read post is seen, which keeps it out of every feed; there is nothing left to
             // hold back.
             self.shownThisSession.subtract(ids)
-            if !self.isNewsFeed {
-                AorusWallSettingsStore.markSeen(ids, accountId: self.accountId)
-            }
+            AorusWallSettingsStore.markSeen(ids, accountId: self.accountId)
             self.publishCurrentBadge()
         }
 
@@ -1686,8 +1682,7 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
         /// fresh draw from what the reader has not read -- new posts and those not read yet --
         /// leaving out what was on screen and what the old feed held.
         func refresh(rebuilt: @escaping () -> Void) {
-            let holdBack = self.isNewsFeed ? Set<MessageId>() : self.refreshHoldBack()
-            self.reload(updateType: .Generic, expandIfEmpty: true, holdBack: holdBack, shuffled: !self.isNewsFeed, rebuilt: rebuilt)
+            self.reload(updateType: .Generic, expandIfEmpty: true, holdBack: self.refreshHoldBack(), shuffled: true, rebuilt: rebuilt)
         }
 
         func markAllRead(rebuilt: @escaping () -> Void) {
@@ -1782,11 +1777,10 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
     private weak var navigationController: ViewController?
     private var observers: [NSObjectProtocol] = []
 
-    public init(context: AccountContext, isNewsFeed: Bool = false) {
-        self.isNewsFeed = isNewsFeed
+    public init(context: AccountContext) {
         let queue = Queue()
         self.impl = QueueLocalObject(queue: queue, generate: {
-            return Impl(queue: queue, context: context, isNewsFeed: isNewsFeed)
+            return Impl(queue: queue, context: context)
         })
         super.init()
 
@@ -2035,15 +2029,15 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
         let language = AorusLang.resolve(presentationData.strings.baseLanguageCode)
         func action(_ title: String, icon: String, markAllRead: Bool) -> ContextMenuItem {
             return .action(ContextMenuActionItem(text: title, icon: { theme in
-                UIImage(systemName: icon)?.withTintColor(theme.contextMenu.primaryColor, renderingMode: .alwaysOriginal)
+                generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/" + icon), color: theme.contextMenu.primaryColor)
             }, action: { [weak self] _, dismiss in
                 dismiss(.dismissWithoutContent)
                 self?.rebuildWall(markAllRead: markAllRead)
             }))
         }
         let items = [
-            action(aorusL("Обновить стену", "Refresh Wall", language), icon: "arrow.clockwise", markAllRead: false),
-            action(aorusL("Прочитать всё", "Mark All as Read", language), icon: "checkmark.circle", markAllRead: true)
+            action(aorusL("Обновить стену", "Refresh Wall", language), icon: "Reload", markAllRead: false),
+            action(aorusL("Прочитать всё", "Mark All as Read", language), icon: "ReadAll", markAllRead: true)
         ]
         let source = AorusWallTabMenuSource(sourceView: sourceView)
         let controller = makeContextController(context: context, presentationData: presentationData, source: .reference(source), items: .single(ContextController.Items(content: .list(items))), recognizer: nil, gesture: gesture)
@@ -2104,13 +2098,13 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
                     controller.navigationItem.leftBarButtonItem = self.makeRefreshItem()
                 }
                 refreshItem = controller.navigationItem.leftBarButtonItem
-                if !self.isNewsFeed && controller.navigationItem.rightBarButtonItem?.image == nil {
+                if controller.navigationItem.rightBarButtonItem?.image == nil {
                     controller.navigationItem.rightBarButtonItem = self.makeSettingsItem()
                 }
             } else {
                 let current = controller.navigationItem.rightBarButtonItems ?? []
                 var items = current
-                if !self.isNewsFeed && !items.contains(where: { $0.action == #selector(AorusWallChatContents.openWallSettings) }) {
+                if !items.contains(where: { $0.action == #selector(AorusWallChatContents.openWallSettings) }) {
                     items.insert(self.makeSettingsItem(), at: 0)
                 }
                 if !items.contains(where: { $0.action == #selector(AorusWallChatContents.refreshWall) }) {
@@ -2126,26 +2120,15 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
             // Language can change at runtime, so refresh the titles here rather than leaving
             // whatever was resolved when the tab was built.
             let aorusL10n = AorusL10n(presentationData.strings.baseLanguageCode)
-            controller.tabBarItem.title = self.title
+            controller.tabBarItem.title = aorusL10n.wallTitle
             refreshItem?.title = aorusL10n.wallRefresh
 
             // The tab bar draws plain images untinted, so recolour the house on theme changes.
             // A plugin's icons reach it the way they reach Telegram's tabs: replaced or styled.
             let tabBarTheme = presentationData.theme.rootController.tabBar
-            self.updateTabImages(controller, colors: (tabBarTheme.iconColor, tabBarTheme.selectedIconColor))
+            controller.tabBarItem.image = AorusPluginIconValues.own(aorusFilledHouseTabImage(color: tabBarTheme.iconColor), named: "AorusGram/Tabs/Wall")
+            controller.tabBarItem.selectedImage = AorusPluginIconValues.own(aorusFilledHouseTabImage(color: tabBarTheme.selectedIconColor), named: "AorusGram/Tabs/Wall")
         })
-    }
-
-    fileprivate func updateTabImages(_ controller: ViewController, colors: (UIColor, UIColor)) {
-        if self.isNewsFeed {
-            let configuration = UIImage.SymbolConfiguration(pointSize: 24.0, weight: .medium)
-            let paper = UIImage(systemName: "newspaper", withConfiguration: configuration)
-            controller.tabBarItem.image = paper?.withTintColor(colors.0, renderingMode: .alwaysOriginal)
-            controller.tabBarItem.selectedImage = paper?.withTintColor(colors.1, renderingMode: .alwaysOriginal)
-        } else {
-            controller.tabBarItem.image = AorusPluginIconValues.own(aorusFilledHouseTabImage(color: colors.0), named: "AorusGram/Tabs/Wall")
-            controller.tabBarItem.selectedImage = AorusPluginIconValues.own(aorusFilledHouseTabImage(color: colors.1), named: "AorusGram/Tabs/Wall")
-        }
     }
 
     private func settingsDidChange() {
@@ -2247,9 +2230,9 @@ private final class AorusWallTabMenuSource: ContextReferenceContentSource {
     }
 }
 
-public func makeAorusWallController(context: AccountContext, isTabRoot: Bool = true, isNewsFeed: Bool = false) -> ViewController {
+public func makeAorusWallController(context: AccountContext, isTabRoot: Bool = true) -> ViewController {
     aorusInstallWallCacheCleanup(context: context)
-    let contents = AorusWallChatContents(context: context, isNewsFeed: isNewsFeed)
+    let contents = AorusWallChatContents(context: context)
     contents.refreshInLeftCorner = isTabRoot
     let controller = context.sharedContext.makeChatController(
         context: context,
@@ -2264,13 +2247,9 @@ public func makeAorusWallController(context: AccountContext, isTabRoot: Bool = t
     // bindNavigation keeps them in place afterwards.
     if isTabRoot {
         controller.navigationItem.leftBarButtonItem = contents.makeRefreshItem()
-        if !isNewsFeed {
-            controller.navigationItem.rightBarButtonItem = contents.makeSettingsItem()
-        }
+        controller.navigationItem.rightBarButtonItem = contents.makeSettingsItem()
     } else {
-        controller.navigationItem.rightBarButtonItems = isNewsFeed
-            ? [contents.makeRefreshItem()]
-            : [contents.makeSettingsItem(), contents.makeRefreshItem()]
+        controller.navigationItem.rightBarButtonItems = [contents.makeSettingsItem(), contents.makeRefreshItem()]
     }
     contents.bindNavigation(controller: controller, context: context)
     // A chat moves a few screens back in its history when its tab is tapped again; the Wall
@@ -2289,11 +2268,12 @@ public func makeAorusWallController(context: AccountContext, isTabRoot: Bool = t
         controller?.tabBarItem.badgeValue = count == 0 ? nil : "\(count)"
     }
 
-    controller.tabBarItem.title = contents.title
-    if isTabRoot && !isNewsFeed {
+    controller.tabBarItem.title = AorusL10n.current.wallTitle
+    if isTabRoot {
         controller.tabBarItemContextActionType = .always
     }
     let tabBarTheme = context.sharedContext.currentPresentationData.with { $0 }.theme.rootController.tabBar
-    contents.updateTabImages(controller, colors: (tabBarTheme.iconColor, tabBarTheme.selectedIconColor))
+    controller.tabBarItem.image = AorusPluginIconValues.own(aorusFilledHouseTabImage(color: tabBarTheme.iconColor), named: "AorusGram/Tabs/Wall")
+    controller.tabBarItem.selectedImage = AorusPluginIconValues.own(aorusFilledHouseTabImage(color: tabBarTheme.selectedIconColor), named: "AorusGram/Tabs/Wall")
     return controller
 }

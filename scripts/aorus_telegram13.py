@@ -292,33 +292,20 @@ def patch_news_feed_tabs(tg: Path) -> None:
 
     root = tg / "submodules/TelegramUI/Sources/TelegramRootController.swift"
     source = root.read_text(encoding="utf-8")
-    if "private var aorusLocalNewsController:" in source:
+    if "private func aorusNativeNewsTab(" in source:
         return
 
-    helper = """    private var aorusLocalNewsController: ViewController?
-
-    private func aorusNewsTab(enabled: Bool, serverAllowsNews: Bool) -> ViewController? {
-        if !enabled || !serverAllowsNews {
+    helper = """    private func aorusNativeNewsTab(enabled: Bool) -> NewsScreen? {
+        guard enabled else {
             self.newsController = nil
+            return nil
         }
-        if !enabled || serverAllowsNews {
-            self.aorusLocalNewsController = nil
-        }
-        guard enabled else { return nil }
-        if serverAllowsNews {
-            if self.newsController == nil {
-                let controller = NewsScreen(context: self.context)
-                controller.tabBarItem.aorusTabIdentifier = "news"
-                self.newsController = controller
-            }
-            return self.newsController
-        }
-        if self.aorusLocalNewsController == nil {
-            let controller = makeAorusWallController(context: self.context, isNewsFeed: true)
+        if self.newsController == nil {
+            let controller = NewsScreen(context: self.context)
             controller.tabBarItem.aorusTabIdentifier = "news"
-            self.aorusLocalNewsController = controller
+            self.newsController = controller
         }
-        return self.aorusLocalNewsController
+        return self.newsController
     }
 
 """
@@ -344,15 +331,17 @@ def patch_news_feed_tabs(tg: Path) -> None:
         raise RuntimeError("Telegram13.5: unexpected number of root tab lists")
     source = source.replace(
         controller_list,
-        '        let aorusNewsEnabled = UserDefaults.standard.bool(forKey: "aorusgram_news_feed_enabled")\n'
+        '        let aorusNewsRequested = UserDefaults.standard.bool(forKey: "aorusgram_news_feed_enabled")\n'
+        '        let aorusNewsEnabled = aorusNewsRequested && showNewsTab\n'
+        '        AorusGramManager.shared.setNewsFeedAvailable(showNewsTab, accountId: self.context.account.id.int64)\n'
         + controller_list,
     )
     wall_line = re.compile(r"^        let aorusWallEnabled = (.+)$", re.MULTILINE)
     source, count = wall_line.subn(
-        r"""        if let news = self.aorusNewsTab(enabled: aorusNewsEnabled, serverAllowsNews: showNewsTab) {
+        """        if let news = self.aorusNativeNewsTab(enabled: aorusNewsEnabled) {
             controllers.append(news)
         }
-        let aorusWallEnabled = !aorusNewsEnabled && (\1)""",
+        let aorusWallEnabled = !aorusNewsEnabled && (aorusNewsRequested || ((UserDefaults.standard.object(forKey: "aorusgram_wall_enabled") as? Bool) ?? true))""",
         source,
     )
     if count != 2:

@@ -40,6 +40,7 @@ enum SubscriptionConfig {
     // Re-check throttle: on foreground only re-hit the API if the last successful
     // check is older than this. active_until still governs real validity.
     static let recheckInterval: TimeInterval = 60 * 30   // 30 minutes
+    static let automaticRetryInterval: TimeInterval = 60
 
     // MARK: - Hardening (anti fake-server / MITM)
     //

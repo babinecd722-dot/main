@@ -34,18 +34,17 @@ def check_channel_tab_selection(tg, swiftc, work):
     root = (tg / "submodules/TelegramUI/Sources/TelegramRootController.swift").read_text()
     if root.count("!aorusNewsEnabled &&") != 2 or root.count("controllers.append(news)") != 2:
         raise RuntimeError("Telegram13.5: initial and live tab composition must exclude Wall while News is enabled")
-    factory = block(root, "private func aorusNewsTab(")
+    if root.count("aorusNewsRequested && showNewsTab") != 2 or "aorusLocalNewsController" in root:
+        raise RuntimeError("Telegram13.5: the News tab must use Telegram's availability and controller")
+    factory = block(root, "private func aorusNativeNewsTab(")
     fixture = work / "ChannelTabSelection.swift"
     fixture.write_text(
         '''
 import Foundation
+extension Notification.Name { static let aorusSettingsChanged = Notification.Name("settingsChanged") }
 final class TabItem { var aorusTabIdentifier: String? }
 class ViewController { let tabBarItem = TabItem() }
 final class NewsScreen: ViewController { init(context: Int) {} }
-func makeAorusWallController(context: Int, isNewsFeed: Bool) -> ViewController {
-    precondition(isNewsFeed)
-    return ViewController()
-}
 final class Manager {
     private func save() {}
 ''' + selection + '''
@@ -53,14 +52,19 @@ final class Manager {
 final class Root {
     let context = 0
     private var newsController: NewsScreen?
-    private var aorusLocalNewsController: ViewController?
 ''' + factory + '''
     func tab(enabled: Bool, eligible: Bool) -> ViewController? {
-        aorusNewsTab(enabled: enabled, serverAllowsNews: eligible)
+        aorusNativeNewsTab(enabled: enabled && eligible)
     }
 }
 let manager = Manager()
 precondition(manager.wallEnabled && !manager.newsFeedEnabled)
+precondition(!manager.isNewsFeedAvailable(accountId: 1))
+manager.setNewsFeedAvailable(true, accountId: 1)
+precondition(manager.isNewsFeedAvailable(accountId: 1))
+precondition(!manager.isNewsFeedAvailable(accountId: 2))
+manager.setNewsFeedAvailable(false, accountId: 1)
+precondition(!manager.isNewsFeedAvailable(accountId: 1))
 manager.newsFeedEnabled = true
 precondition(!manager.wallEnabled && manager.newsFeedEnabled)
 manager.wallEnabled = false
@@ -71,13 +75,11 @@ manager.wallEnabled = false
 precondition(!manager.wallEnabled && !manager.newsFeedEnabled)
 let root = Root()
 precondition(root.tab(enabled: false, eligible: true) == nil)
-let local = root.tab(enabled: true, eligible: false)!
-precondition(!(local is NewsScreen) && local.tabBarItem.aorusTabIdentifier == "news")
-precondition(root.tab(enabled: true, eligible: false) === local)
+precondition(root.tab(enabled: true, eligible: false) == nil)
 let native = root.tab(enabled: true, eligible: true)!
 precondition(native is NewsScreen && native.tabBarItem.aorusTabIdentifier == "news")
 precondition(root.tab(enabled: true, eligible: true) === native)
-precondition(root.tab(enabled: false, eligible: true) == nil)
+precondition(root.tab(enabled: true, eligible: false) == nil)
 precondition(root.tab(enabled: true, eligible: true) !== native)
 '''
     )
@@ -85,7 +87,7 @@ precondition(root.tab(enabled: true, eligible: true) !== native)
     subprocess.run([swiftc, "-warnings-as-errors", "-module-cache-path", str(work / "cache"),
                     str(fixture), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
-    print("Telegram 13.5 exclusive channel tabs and native/local News routes passed")
+    print("Telegram 13.5 exclusive channel tabs and native News eligibility passed")
 
 
 def check_notification_expansion(tg, swiftc, work):

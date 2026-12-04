@@ -24589,7 +24589,7 @@ def patch_wall_tab(tg: Path) -> None:
             if t.count(anchor) != 1:
                 raise RuntimeError("Wall: chat controller tab context menu anchor changed")
             menu = """    override public func tabBarItemContextAction(sourceView: ContextExtractedContentContainingView, gesture: ContextGesture) {
-        if case let .customChatContents(contents) = self.subject, let contents = contents as? AorusWallChatContents, !contents.isNewsFeed {
+        if case let .customChatContents(contents) = self.subject, let contents = contents as? AorusWallChatContents {
             contents.presentTabMenu(context: self.context, sourceView: sourceView, gesture: gesture)
         } else {
             super.tabBarItemContextAction(sourceView: sourceView, gesture: gesture)

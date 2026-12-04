@@ -2124,7 +2124,7 @@ def main() -> None:
     # tab tap moved it a few screens down).
     for marker in (
         "let messages = self.beginRebuiltFeed(messages)",
-        "let holdBack = self.isNewsFeed ? Set<MessageId>() : self.refreshHoldBack()",
+        "holdBack: self.refreshHoldBack()",
         "self.placedIds = holdBack",
         "self.recordSeen(self.currentMessageIds)",
         "controller.tabBarItemContextActionType = .always",

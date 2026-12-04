@@ -34,6 +34,7 @@ final class LicenseGate {
     /// check for the rest of the launch.
     private var inFlightSince: TimeInterval = 0
     private var inFlightGeneration: UInt64 = 0
+    private var lastCheckAttempt: (accountId: Int64?, uptime: TimeInterval)?
     /// A check was asked for while another, or a trial request, was on its way: it runs as
     /// soon as that one is done, so the newer question is never simply dropped.
     private var refreshQueued = false
@@ -220,7 +221,7 @@ final class LicenseGate {
                 // Unknown / not_started — cover with a splash until the first verdict.
                 self.showLoading()
             }
-            self.refresh()
+            self.refresh(automatic: true)
         }
     }
 
@@ -244,7 +245,7 @@ final class LicenseGate {
         if status.allowsAppAccess {
             hideLock()
         }
-        refresh()
+        refresh(automatic: true)
         return true
     }
 
@@ -256,12 +257,10 @@ final class LicenseGate {
         // network is throttled to once every half hour. Nothing checked the date itself,
         // so a subscription that expired twenty minutes ago left the client open with
         // every paid feature on until something else happened to move the gate.
-        enforceLocalExpiry()
-        // pendingRelock: the lock was lifted so the user could reach the bot — always
-        // re-verify now (ignores the throttle) so access is re-locked if still expired.
-        if pendingRelock || lockWindow != nil
+        let needsVerdict = enforceLocalExpiry()
+        if needsVerdict || pendingRelock || lockWindow != nil
             || LicenseStore.shared.needsRecheck(interval: SubscriptionConfig.recheckInterval) {
-            refresh()
+            refresh(automatic: true)
         }
     }
 
@@ -273,12 +272,12 @@ final class LicenseGate {
     /// on returning to the app, and on a timer armed for the exact second the current
     /// licence runs out. Before this the only periodic timer ran after the lock was
     /// already up, so an expiry that happened with the app open was not noticed at all.
-    private func enforceLocalExpiry() {
-        guard started else { return }
+    private func enforceLocalExpiry() -> Bool {
+        guard started else { return false }
         let cached = LicenseStore.shared.effectiveOfflineStatus()
         guard !cached.allowsAppAccess else {
             armExpiryTimer()
-            return
+            return false
         }
         setFeatureAccess(active: false)
         switch cached {
@@ -293,7 +292,7 @@ final class LicenseGate {
         default:
             showExpired(banned: false)
         }
-        refresh()
+        return true
     }
 
     /// Fire once at the second the current licence stops being valid.
@@ -307,7 +306,9 @@ final class LicenseGate {
         // fires while a list is being dragged — the licence does not pause because the
         // user is scrolling.
         let timer = Timer(timeInterval: max(1.0, deadline + 1.0), repeats: false) { [weak self] _ in
-            self?.enforceLocalExpiry()
+            if let self, self.enforceLocalExpiry() {
+                self.refresh(automatic: true)
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         expiryTimer = timer
@@ -315,12 +316,20 @@ final class LicenseGate {
 
     // MARK: - Resolution
 
-    private func refresh() {
+    private func refresh(automatic: Bool = false) {
         guard started else { return }
+        let now = ProcessInfo.processInfo.systemUptime
         // A check that has been on its way for longer than any request may take is given up
         // on: its generation is passed below, so a late answer is dropped.
-        if inFlight, ProcessInfo.processInfo.systemUptime - inFlightSince > SubscriptionConfig.requestDeadline + 5 {
+        if inFlight, now - inFlightSince > SubscriptionConfig.requestDeadline + 5 {
             inFlight = false
+        }
+        if automatic {
+            guard !inFlight, !bootstrapInFlight else { return }
+            if let lastCheckAttempt, lastCheckAttempt.accountId == telegramUserId,
+               now - lastCheckAttempt.uptime < SubscriptionConfig.automaticRetryInterval {
+                return
+            }
         }
         guard !inFlight, !bootstrapInFlight else {
             refreshQueued = true
@@ -333,7 +342,8 @@ final class LicenseGate {
         let uid = telegramUserId
         let generation = Self.beginLicenseGeneration()
         inFlight = true
-        inFlightSince = ProcessInfo.processInfo.systemUptime
+        inFlightSince = now
+        lastCheckAttempt = (uid, now)
         inFlightGeneration = generation
         LicenseAPIClient.shared.check(telegramUserId: uid) { [weak self] result in
             DispatchQueue.main.async {

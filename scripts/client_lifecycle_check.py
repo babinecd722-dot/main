@@ -21,6 +21,89 @@ def declaration(source, marker):
     return source[start:end]
 
 
+def check_license_refresh(repo, swiftc, work):
+    source = (repo / "AorusGram/Sources/Features/Subscription/LicenseGate.swift").read_text()
+    methods = "\n".join(declaration(source, marker) for marker in (
+        "private func refresh(automatic:", "private func runQueuedRefresh()",
+    )).replace("private func refresh(", "func refresh(", 1)
+    methods = methods.replace("ProcessInfo.processInfo.systemUptime", "fixtureUptime")
+    fixture = work / "LicenseRefresh.swift"
+    fixture.write_text('''
+import Foundation
+var fixtureUptime: TimeInterval = 100
+enum SubscriptionConfig {
+    static let requestDeadline: TimeInterval = 25
+    static let automaticRetryInterval: TimeInterval = 60
+}
+enum DeviceFingerprint { static var isIdentityAvailable = true }
+struct LicenseResponse { let status = 1 }
+final class LicenseStore {
+    static let shared = LicenseStore()
+    static func isStorableVerdict(_ response: LicenseResponse) -> Bool { true }
+    func save(response: LicenseResponse, telegramUserId: Int64?) {}
+}
+final class LicenseAPIClient {
+    static let shared = LicenseAPIClient()
+    var accounts: [Int64?] = []
+    var completion: ((Result<LicenseResponse, NSError>) -> Void)?
+    func check(telegramUserId: Int64?, completion: @escaping (Result<LicenseResponse, NSError>) -> Void) {
+        accounts.append(telegramUserId)
+        self.completion = completion
+    }
+    func finish() {
+        let callback = completion
+        completion = nil
+        callback?(.failure(NSError(domain: "fixture", code: 1)))
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02))
+    }
+}
+final class Gate {
+    var started = true
+    var inFlight = false
+    var inFlightSince: TimeInterval = 0
+    var lastCheckAttempt: (accountId: Int64?, uptime: TimeInterval)?
+    var inFlightGeneration: UInt64 = 0
+    var refreshQueued = false
+    var bootstrapInFlight = false
+    var telegramUserId: Int64? = 1
+    static var generation: UInt64 = 0
+    static func beginLicenseGeneration() -> UInt64 { generation += 1; return generation }
+    static func licenseGenerationIsCurrent(_ value: UInt64) -> Bool { value == generation }
+    func applyNetworkFailure() {}
+    func apply(status: Int, response: LicenseResponse) {}
+''' + methods + '''
+}
+let gate = Gate(), api = LicenseAPIClient.shared
+DeviceFingerprint.isIdentityAvailable = false
+gate.refresh(automatic: true)
+precondition(api.accounts.isEmpty)
+DeviceFingerprint.isIdentityAvailable = true
+gate.refresh(automatic: true)
+gate.refresh(automatic: true)
+precondition(api.accounts == [1] && !gate.refreshQueued)
+api.finish()
+fixtureUptime += 59
+gate.refresh(automatic: true)
+precondition(api.accounts == [1])
+fixtureUptime += 1
+gate.refresh(automatic: true)
+precondition(api.accounts == [1, 1])
+gate.telegramUserId = 2
+gate.refresh()
+precondition(gate.refreshQueued && api.accounts == [1, 1])
+api.finish()
+precondition(api.accounts == [1, 1, 2])
+api.finish()
+gate.refresh()
+precondition(api.accounts == [1, 1, 2, 2])
+''')
+    binary = work / "license-refresh"
+    subprocess.run([swiftc, "-warnings-as-errors", "-module-cache-path", str(work / "cache"),
+                    str(fixture), "-o", str(binary)], check=True)
+    subprocess.run([str(binary)], check=True, timeout=10)
+    print("License lifecycle passed: duplicate automatic checks suppressed, account changes and manual retry preserved", flush=True)
+
+
 RELOAD_TEST = r'''
 import Foundation
 #if os(Linux)
@@ -311,6 +394,7 @@ def main():
     print("Input icon routes passed: 7 integration assertions", flush=True)
     with tempfile.TemporaryDirectory(prefix="aorus-client-lifecycle-") as directory:
         work = Path(directory)
+        check_license_refresh(repo, args.swiftc, work)
         launch = work / "Telegram/Telegram-iOS/Base.lproj/LaunchScreen.xib"
         launch.parent.mkdir(parents=True)
         for colour in ['<color key="backgroundColor" systemColor="systemBackgroundColor"/>', '<color key="backgroundColor" red="0.95" green="0.95" blue="0.96" alpha="1"/>']:

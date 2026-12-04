@@ -112,15 +112,4 @@ wall.completeReload([post(-500)])
 expect(rebuiltCalls == 2, "Mark All as Read reports that the new page is ready")
 expect(wall.badge == 1, "Only the new unread posts are counted")
 
-wall.isNewsFeed = true
-let beforeReadingNews = seen
-wall.setVisible(false)
-wall.setVisible(true)
-for _ in 0..<12 {
-    tick(live: [0], readable: [0], in: [post(-500)])
-}
-expect(seen == beforeReadingNews, "Reading in local News does not change Wall's persisted history")
-wall.refresh(rebuilt: {})
-expect(!wall.pendingShuffled && wall.pendingHoldBack.isEmpty, "Local News refresh starts from the newest page")
-
 print("Wall seen tracking: \(checks) checks passed")

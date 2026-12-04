@@ -109,7 +109,15 @@ final class LicenseStore {
             return !isLoadDeferred
         }
         if pending {
-            persistLatest()
+            persistQueue.async { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                let stillPending = self.persistPending
+                self.lock.unlock()
+                if stillPending {
+                    self.persistLatestOnQueue()
+                }
+            }
         }
         return false
     }

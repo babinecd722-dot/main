@@ -450,6 +450,7 @@ private struct AorusState: Equatable {
     var compactTabBar: Bool
     var wallEnabled: Bool
     var newsFeedEnabled: Bool
+    var newsFeedAvailable: Bool
     var siriShortcuts: Bool
     var appBadge: String
     var squareAvatars: Bool
@@ -859,7 +860,6 @@ private func aorusPageEntries(_ page: AorusPage, state: AorusState, l10n: AorusL
 
     case .appearance:
         b.block(l10n.uiHeader)
-        b.toggle("newsFeedEnabled", icon("newspaper.fill"), aorusL("Лента новостей", "News Feed"), aorusL("Вкладка с постами из каналов. Отключает Стену", "A tab for channel posts. Turns off Wall"), \.newsFeedEnabled, state)
         b.toggle("interfaceV2", icon("sparkles"), l10n.interfaceV2, aorusL("Новый дизайн всего приложения. Нужен перезапуск", "A new design for the whole app. Needs a restart"), \.interfaceV2, state)
         b.toggle("oldInterface", icon("clock.arrow.2.circlepath"), l10n.oldInterface, aorusL("Классический вид Telegram. Нужен перезапуск", "The classic Telegram look. Needs a restart"), \.oldInterface, state)
         // The MAXimal interface: the whole client as the MAX messenger draws itself
@@ -911,6 +911,9 @@ private func aorusPageEntries(_ page: AorusPage, state: AorusState, l10n: AorusL
             // order — so the page's rows give way to a note that says so.
             b.replaceWithPlaceholder("maxTabs", aorusL("Вкладки MAX", "MAX Tabs"), aorusL("В MAXимальном интерфейсе вкладки стоят как в MAX: Контакты, Звонки, Чаты и Профиль.", "In the MAXimal interface the tabs are MAX's: Contacts, Calls, Chats and Profile."))
         }
+        b.toggle("newsFeedEnabled", icon("newspaper.fill"), aorusL("Лента новостей", "News Feed"),
+                 state.newsFeedAvailable ? nil : aorusL("Недоступно", "Unavailable"),
+                 \.newsFeedEnabled, state, enabled: state.newsFeedAvailable || state.newsFeedEnabled)
 
     case .wall:
         b.block()
@@ -1262,6 +1265,7 @@ private func aorusStoredState(accountId: Int64) -> AorusState {
         compactTabBar:       mgr.compactTabBar,
         wallEnabled:        mgr.wallEnabled,
         newsFeedEnabled:    mgr.newsFeedEnabled,
+        newsFeedAvailable:  mgr.isNewsFeedAvailable(accountId: accountId),
         siriShortcuts:      mgr.siriShortcuts,
         appBadge:           UserDefaults.standard.string(forKey: "aorusgram_app_badge") ?? "aorusgram",
         squareAvatars:      mgr.squareAvatars,
@@ -1418,6 +1422,9 @@ private func aorusSettingsPageController(context: AccountContext, shortcutRoutes
 
     let arguments = AorusArguments(
         set: { keyPath, value in
+            if keyPath == \AorusState.newsFeedEnabled, value, !mgr.isNewsFeedAvailable(accountId: accountId) {
+                return
+            }
             updateState { current in
                 var next = current
                 next[keyPath: keyPath] = value

@@ -85,6 +85,21 @@ public final class AorusGramManager {
     public var compactTabBar: Bool     = false { didSet { save() } }
     private enum ChannelTab { case wall, news, hidden }
     private var channelTab: ChannelTab = .wall
+    private var accountsWithNewsFeed = Set<Int64>()
+
+    public func setNewsFeedAvailable(_ available: Bool, accountId: Int64) {
+        guard available != isNewsFeedAvailable(accountId: accountId) else { return }
+        if available {
+            accountsWithNewsFeed.insert(accountId)
+        } else {
+            accountsWithNewsFeed.remove(accountId)
+        }
+        NotificationCenter.default.post(name: .aorusSettingsChanged, object: nil)
+    }
+
+    func isNewsFeedAvailable(accountId: Int64) -> Bool {
+        return accountsWithNewsFeed.contains(accountId)
+    }
 
     public var wallEnabled: Bool {
         get { channelTab == .wall }

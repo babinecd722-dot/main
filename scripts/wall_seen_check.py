@@ -48,7 +48,6 @@ enum AorusWallSettingsStore {
 }
 final class Impl {
     let accountId: Int64 = 7
-    var isNewsFeed = false
     var isVisible = false
     var lastVisibilityTimestamp: Double?
     var previousVisibleMessageIds = Set<MessageId>()
