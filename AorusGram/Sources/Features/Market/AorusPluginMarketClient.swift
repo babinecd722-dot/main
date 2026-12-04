@@ -266,9 +266,7 @@ public final class AorusPluginMarketClient {
         guard AorusPluginMarketID.isValid(id) else { return deliver(completion, .failure(.invalid("invalid_id"))) }
         statsJSON(id: id, path: "/v1/plugins/\(id)/vote", body: ["vote": vote.rawValue]) { result in
             completion(result.flatMap { data in
-                guard let stats = AorusPluginMarketStats.response(data),
-                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      json["vote"] as? String == vote.rawValue else { return .failure(.malformedResponse) }
+                guard let stats = AorusPluginMarketStats.response(data, expectedVote: vote) else { return .failure(.malformedResponse) }
                 UserDefaults.standard.set(vote.rawValue, forKey: self.devicePreferencesKey + ".vote." + id)
                 self.publishStats(stats, id: id)
                 return .success(stats)

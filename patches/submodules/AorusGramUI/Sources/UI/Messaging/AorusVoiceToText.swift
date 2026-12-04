@@ -3,6 +3,7 @@ import UIKit
 import Speech
 import AVFoundation
 import TelegramPresentationData
+import AorusGram
 
 // AorusGram "Voice → Text" (dictation) for the chat input.
 //
@@ -14,7 +15,22 @@ import TelegramPresentationData
 // on-device where available.
 
 public enum AorusVoiceToText {
+    private static let enabledKey = "aorusgram_voice_to_text"
     private static let onboardedKey = "aorusgram_voice_to_text_onboarded"
+    public static let changedNotification = Notification.Name("aorusgram.voiceToTextChanged")
+
+    public static var isRequested: Bool {
+        get { UserDefaults.standard.bool(forKey: enabledKey) }
+        set {
+            guard newValue != isRequested else { return }
+            UserDefaults.standard.set(newValue, forKey: enabledKey)
+            NotificationCenter.default.post(name: changedNotification, object: nil)
+        }
+    }
+
+    public static var isEnabled: Bool {
+        return isRequested && AorusLicenseAccess.isAllowed
+    }
 
     public static var isOnboarded: Bool {
         get { UserDefaults.standard.bool(forKey: onboardedKey) }
@@ -24,16 +40,17 @@ public enum AorusVoiceToText {
     // Dictate in the language AorusGram is showing. Only if the device has no recognizer
     // for it does this fall back to the system locale and then to English — the previous
     // version could only ever pick Russian or the system.
-    public static func resolveLocaleIdentifier(isRu: Bool) -> String {
-        let preferred = AorusLang.current.localeIdentifier.replacingOccurrences(of: "_", with: "-")
-        if SFSpeechRecognizer(locale: Locale(identifier: preferred))?.isAvailable == true {
-            return preferred
+    static func makeRecognizer() -> SFSpeechRecognizer? {
+        var seen = Set<String>()
+        for identifier in [AorusLang.current.localeIdentifier, Locale.current.identifier, "en-US"] {
+            let locale = identifier.replacingOccurrences(of: "_", with: "-")
+            if seen.insert(locale).inserted,
+               let recognizer = SFSpeechRecognizer(locale: Locale(identifier: locale)),
+               recognizer.supportsOnDeviceRecognition, recognizer.isAvailable {
+                return recognizer
+            }
         }
-        let system = Locale.current.identifier
-        if SFSpeechRecognizer(locale: Locale(identifier: system))?.isAvailable == true {
-            return system
-        }
-        return "en-US"
+        return nil
     }
 }
 
@@ -240,22 +257,63 @@ public final class AorusVoiceOnboardingController: UIViewController {
 
 // MARK: - Recording session + live overlay
 
+struct AorusDictationTranscript {
+    private var completed = ""
+    private var partial = ""
+    private var lastEnd: TimeInterval?
+
+    var text: String {
+        return [completed, partial].filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    mutating func update(_ text: String, start: TimeInterval?, end: TimeInterval?) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        if let start, let lastEnd, start > lastEnd + 0.3 {
+            advance()
+        }
+        // Empty and truncated updates can arrive while Speech is settling after a pause.
+        if partial != text, !partial.hasPrefix(text) {
+            partial = text
+        }
+        if let end {
+            lastEnd = max(lastEnd ?? 0, end)
+        }
+    }
+
+    mutating func advance() {
+        completed = text
+        partial = ""
+        lastEnd = nil
+    }
+}
+
 public final class AorusVoiceSession {
+    private enum State {
+        case idle, listening, finishing, ended
+    }
+
     private weak var hostView: UIView?
     private weak var anchorView: UIView?
     private let accent: UIColor
     private let isRu: Bool
     private let isDark: Bool
-    private let localeIdentifier: String
 
+    private let audioRequestLock = NSLock()
+    // The audio tap takes a reference here. Only the main queue starts or changes requests.
+    private var audioRequest: SFSpeechAudioBufferRecognitionRequest?
     private var audioEngine: AVAudioEngine?
-    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var ownsAudioSession = false
+    private var recognizer: SFSpeechRecognizer?
     private var recognitionTask: SFSpeechRecognitionTask?
+    private var recognitionRevision = 0
+    private var finishTimeout: DispatchWorkItem?
+    private var insert: ((String) -> Void)?
+    private var interruptionObserver: NSObjectProtocol?
 
     private var overlay: AorusVoiceOverlayView?
-    private var transcript: String = ""
-    private var isCancelled = false
-    private var isFinished = false
+    private var transcript = AorusDictationTranscript()
+    private var state: State = .idle
 
     public init(hostView: UIView, anchorView: UIView, accent: UIColor, isRu: Bool, isDark: Bool = true) {
         self.hostView = hostView
@@ -263,20 +321,31 @@ public final class AorusVoiceSession {
         self.accent = accent
         self.isRu = isRu
         self.isDark = isDark
-        self.localeIdentifier = AorusVoiceToText.resolveLocaleIdentifier(isRu: isRu)
+    }
+
+    deinit {
+        finishTimeout?.cancel()
+        if let interruptionObserver {
+            NotificationCenter.default.removeObserver(interruptionObserver)
+        }
+        stopCapture()
+        setAudioRequest(nil)?.endAudio()
+        recognitionTask?.cancel()
+        overlay?.removeFromSuperview()
     }
 
     public func start() {
-        guard let hostView = self.hostView else { return }
+        guard state == .idle, let hostView else { return }
+        state = .listening
         let mountView: UIView = hostView.window ?? hostView
         let anchorMinY: CGFloat
-        if let anchorView = self.anchorView, anchorView.window != nil {
+        if let anchorView, anchorView.window != nil {
             anchorMinY = anchorView.convert(anchorView.bounds, to: mountView).minY
         } else {
             anchorMinY = mountView.bounds.height - mountView.safeAreaInsets.bottom - 56.0
         }
         let bottomInset = max(8.0, mountView.bounds.height - anchorMinY + 8.0)
-        let overlay = AorusVoiceOverlayView(accent: self.accent, isRu: self.isRu, isDark: self.isDark, bottomInset: bottomInset)
+        let overlay = AorusVoiceOverlayView(accent: accent, isRu: isRu, isDark: isDark, bottomInset: bottomInset)
         overlay.frame = mountView.bounds
         overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         mountView.addSubview(overlay)
@@ -284,14 +353,15 @@ public final class AorusVoiceSession {
         self.overlay = overlay
 
         SFSpeechRecognizer.requestAuthorization { [weak self] status in
-            DispatchQueue.main.async {
-                guard let self = self else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.state == .listening else { return }
                 guard status == .authorized else {
                     self.overlay?.showMessage(aorusL("Нет доступа к распознаванию речи", "No speech recognition access"))
                     return
                 }
-                AVAudioSession.sharedInstance().requestRecordPermission { granted in
-                    DispatchQueue.main.async {
+                AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.state == .listening else { return }
                         guard granted else {
                             self.overlay?.showMessage(aorusL("Нет доступа к микрофону", "No microphone access"))
                             return
@@ -304,142 +374,206 @@ public final class AorusVoiceSession {
     }
 
     private func beginAudio() {
-        if self.isCancelled || self.isFinished { return }
+        guard let recognizer = AorusVoiceToText.makeRecognizer() else {
+            overlay?.showMessage(aorusL("Язык распознавания недоступен", "Recognition language unavailable"))
+            return
+        }
+
         let session = AVAudioSession.sharedInstance()
+        guard session.recordPermission == .granted, session.isInputAvailable else {
+            overlay?.showMessage(aorusL("Нет доступа к микрофону", "No microphone access"))
+            return
+        }
         do {
             try session.setCategory(.record, mode: .measurement, options: .duckOthers)
-            try session.setActive(true, options: .notifyOthersOnDeactivation)
-            if UserDefaults.standard.bool(forKey: "aorusgram_device_microphone") {
-                if let builtInMicrophone = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
-                    try session.setPreferredInput(builtInMicrophone)
-                }
-            } else {
-                try session.setPreferredInput(nil)
+            try session.setActive(true)
+            ownsAudioSession = true
+            if UserDefaults.standard.bool(forKey: "aorusgram_device_microphone"),
+               let microphone = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+                try session.setPreferredInput(microphone)
             }
         } catch {
-            self.overlay?.showMessage(aorusL("Не удалось включить микрофон", "Could not start microphone"))
+            stopCapture()
+            overlay?.showMessage(aorusL("Не удалось включить микрофон", "Could not start microphone"))
             return
         }
 
-        // No microphone (access withdrawn in Settings, another app holding the input, a route
-        // with no input) leaves the input node with a zero-rate, zero-channel format, and
-        // `installTap` with that format raises an Objective-C exception the app cannot catch.
-        guard session.recordPermission == .granted, session.isInputAvailable else {
-            try? session.setActive(false, options: .notifyOthersOnDeactivation)
-            self.overlay?.showMessage(aorusL("Нет доступа к микрофону", "No microphone access"))
-            return
-        }
         let engine = AVAudioEngine()
         let inputNode = engine.inputNode
-        let recordingFormat = inputNode.outputFormat(forBus: 0)
-        guard recordingFormat.sampleRate > 0.0, recordingFormat.channelCount > 0 else {
-            try? session.setActive(false, options: .notifyOthersOnDeactivation)
-            self.overlay?.showMessage(aorusL("Не удалось включить микрофон", "Could not start microphone"))
+        let format = inputNode.outputFormat(forBus: 0)
+        // installTap throws an Objective-C exception for a zero-rate or channel-free route.
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            stopCapture()
+            overlay?.showMessage(aorusL("Не удалось включить микрофон", "Could not start microphone"))
             return
         }
 
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = true
-        request.taskHint = .dictation
-
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: self.localeIdentifier)), recognizer.isAvailable else {
-            self.overlay?.showMessage(aorusL("Язык распознавания недоступен", "Recognition language unavailable"))
-            return
-        }
-        if recognizer.supportsOnDeviceRecognition {
-            request.requiresOnDeviceRecognition = true
-        }
-
-        let task = recognizer.recognitionTask(with: request) { [weak self] result, error in
-            guard let self = self else { return }
-            if let result = result {
-                DispatchQueue.main.async {
-                    self.transcript = result.bestTranscription.formattedString
-                    self.overlay?.updateTranscript(self.transcript)
-                }
-            }
-            if error != nil {
-                // Ignore cancellation noise; final text is delivered on stop.
+        self.recognizer = recognizer
+        startRecognition(recognizer)
+        var lastMeterUpdate: CFTimeInterval = 0
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            guard let self else { return }
+            self.audioRequestLock.lock()
+            self.audioRequest?.append(buffer)
+            self.audioRequestLock.unlock()
+            let now = CACurrentMediaTime()
+            guard now - lastMeterUpdate >= 1.0 / 30.0 else { return }
+            lastMeterUpdate = now
+            let level = Self.rmsLevel(buffer)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.state == .listening else { return }
+                self.overlay?.updateLevel(level)
             }
         }
-
-        inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak self] buffer, _ in
-            request.append(buffer)
-            let level = AorusVoiceSession.rmsLevel(buffer)
-            DispatchQueue.main.async {
-                self?.overlay?.updateLevel(level)
-            }
-        }
-
+        audioEngine = engine
         engine.prepare()
         do {
             try engine.start()
-            self.audioEngine = engine
-            self.recognitionRequest = request
-            self.recognitionTask = task
-            self.overlay?.setListening()
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         } catch {
-            self.overlay?.showMessage(aorusL("Не удалось запустить запись", "Could not start recording"))
+            stopCapture()
+            endRecognition()
+            overlay?.showMessage(aorusL("Не удалось запустить запись", "Could not start recording"))
+            return
+        }
+
+        interruptionObserver = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: .main) { [weak self] notification in
+            guard let self, self.state == .listening,
+                  notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue else { return }
+            self.stopCapture()
+            self.endRecognition()
+        }
+        overlay?.setListening()
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    }
+
+    private func startRecognition(_ recognizer: SFSpeechRecognizer) {
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        request.requiresOnDeviceRecognition = true
+        request.taskHint = .dictation
+
+        recognitionRevision += 1
+        let revision = recognitionRevision
+        setAudioRequest(request)?.endAudio()
+        let textAtStart = transcript.text
+        recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.recognitionRevision == revision, self.state != .ended else { return }
+                if let result {
+                    let transcription = result.bestTranscription
+                    let last = transcription.segments.last
+                    self.transcript.update(transcription.formattedString, start: transcription.segments.first?.timestamp, end: last.map { $0.timestamp + $0.duration })
+                    if self.state == .listening {
+                        self.overlay?.updateTranscript(self.transcript.text)
+                    }
+                }
+                guard result?.isFinal == true || error != nil else { return }
+                if self.state == .finishing {
+                    self.complete()
+                } else if self.state == .listening, self.audioEngine != nil,
+                          let recognizer = self.recognizer, recognizer.isAvailable,
+                          self.transcript.text != textAtStart {
+                    self.transcript.advance()
+                    self.startRecognition(recognizer)
+                } else {
+                    self.stopCapture()
+                    self.endRecognition()
+                }
+            }
         }
     }
 
     private static func rmsLevel(_ buffer: AVAudioPCMBuffer) -> CGFloat {
-        guard let channelData = buffer.floatChannelData?[0] else { return 0.0 }
-        let frameLength = Int(buffer.frameLength)
-        guard frameLength > 0 else { return 0.0 }
-        var sum: Float = 0.0
-        for i in 0 ..< frameLength {
-            let sample = channelData[i]
+        guard let channelData = buffer.floatChannelData?[0] else { return 0 }
+        let count = Int(buffer.frameLength)
+        guard count > 0 else { return 0 }
+        var sum: Float = 0
+        for index in 0 ..< count {
+            let sample = channelData[index]
             sum += sample * sample
         }
-        let rms = sqrt(sum / Float(frameLength))
-        // Speech usually sits well below peak amplitude. Use a curved response so
-        // normal speech is clearly visible while loud speech still has headroom.
-        let db = 20.0 * log10(max(rms, 1e-7))
-        let normalized = min(1.0, max(0.0, (db + 58.0) / 42.0))
-        return CGFloat(pow(normalized, 0.48))
+        let db = 20.0 * log10(max(sqrt(sum / Float(count)), 1e-7))
+        return CGFloat(pow(min(1.0, max(0.0, (db + 58.0) / 42.0)), 0.48))
     }
 
-    private func teardownAudio() {
-        self.audioEngine?.stop()
-        self.audioEngine?.inputNode.removeTap(onBus: 0)
-        self.recognitionRequest?.endAudio()
-        self.recognitionTask?.cancel()
-        self.audioEngine = nil
-        self.recognitionRequest = nil
-        self.recognitionTask = nil
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    @discardableResult
+    private func setAudioRequest(_ request: SFSpeechAudioBufferRecognitionRequest?) -> SFSpeechAudioBufferRecognitionRequest? {
+        audioRequestLock.lock()
+        defer { audioRequestLock.unlock() }
+        let previous = audioRequest
+        audioRequest = request
+        return previous
     }
 
-    // Stop recording and hand back the recognized text (empty string if nothing).
-    public func finish(insert: @escaping (String) -> Void) {
-        if self.isFinished || self.isCancelled { return }
-        self.isFinished = true
-        self.teardownAudio()
-        let text = self.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.overlay?.disappear()
-        self.overlay = nil
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        if !text.isEmpty {
-            insert(text)
+    private func stopCapture() {
+        if let engine = audioEngine {
+            engine.stop()
+            engine.inputNode.removeTap(onBus: 0)
+            audioEngine = nil
+        }
+        if ownsAudioSession {
+            ownsAudioSession = false
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
     }
 
-    // Abort without inserting anything.
-    public func cancel() {
-        if self.isFinished || self.isCancelled { return }
-        self.isCancelled = true
-        self.teardownAudio()
-        self.overlay?.disappear()
-        self.overlay = nil
-        UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+    private func endRecognition() {
+        recognitionRevision += 1
+        setAudioRequest(nil)?.endAudio()
+        recognitionTask?.cancel()
+        recognitionTask = nil
+        recognizer = nil
     }
 
-    // Signal the overlay that the finger has moved into / out of the cancel zone.
+    // Speech can still return its last words after endAudio. Wait briefly for its final result.
+    public func finish(insert: @escaping (String) -> Void) {
+        guard state == .listening else { return }
+        state = .finishing
+        self.insert = insert
+        stopCapture()
+        setAudioRequest(nil)?.endAudio()
+        closeOverlay()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        guard let recognitionTask else {
+            complete()
+            return
+        }
+        recognitionTask.finish()
+        let timeout = DispatchWorkItem { [weak self] in self?.complete() }
+        finishTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: timeout)
+    }
+
+    private func complete() {
+        guard state == .finishing else { return }
+        state = .ended
+        finishTimeout?.cancel()
+        finishTimeout = nil
+        endRecognition()
+        let result = transcript.text
+        let insert = self.insert
+        self.insert = nil
+        insert?(result)
+    }
+
+    public func cancel() {
+        guard state == .listening || state == .finishing else { return }
+        state = .ended
+        insert = nil
+        finishTimeout?.cancel()
+        finishTimeout = nil
+        stopCapture()
+        endRecognition()
+        closeOverlay()
+    }
+
+    private func closeOverlay() {
+        overlay?.disappear()
+        overlay = nil
+    }
+
     public func setCancelHighlighted(_ highlighted: Bool) {
-        self.overlay?.setCancelHighlighted(highlighted)
+        overlay?.setCancelHighlighted(highlighted)
     }
 }
 

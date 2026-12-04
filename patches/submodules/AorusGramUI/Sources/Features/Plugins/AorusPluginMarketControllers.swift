@@ -122,19 +122,23 @@ final class AorusPluginMarketCatalog {
     /// Posted on the main queue, with the Market id under "id", when the author has taken one
     /// of their plugins out of the Market.
     static let removedNotification = Notification.Name("aorusgram.plugins.market.removed")
-    private(set) var cards: [AorusPluginMarketCard] = []
+    private var cards: [String: AorusPluginMarketCard] = [:]
 
     func store(_ cards: [AorusPluginMarketCard]) {
-        self.cards = cards
+        self.cards = Dictionary(cards.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func updateStats(_ stats: AorusPluginMarketStats, id: String) {
+        cards[id]?.stats = stats
     }
 
     func remove(id: String) {
-        cards.removeAll { $0.id == id }
+        cards.removeValue(forKey: id)
         NotificationCenter.default.post(name: Self.removedNotification, object: nil, userInfo: ["id": id])
     }
 
     func card(id: String) -> AorusPluginMarketCard? {
-        return cards.first { $0.id == id }
+        return cards[id]
     }
 }
 
@@ -360,314 +364,6 @@ enum AorusPluginMarketDrawing {
     }
 }
 
-// MARK: - The Plugins | Market switch
-
-/// The two-segment glass switch that stands where the screen's title was: Telegram's own glass
-/// capsule, the same height as the buttons beside it, with a lens on the segment that is on.
-///
-/// It is held and dragged the way Telegram's tab bar is: a finger on the switch lifts the lens
-/// over the segment under it, the lens follows the finger with a selection tick on every segment it
-/// reaches, and letting go picks the segment under the lens, which settles there with a spring.
-/// A tap is the same gesture without the drag.
-final class AorusPluginModeSwitch: UIControl {
-    private static let height: CGFloat = 40
-    private static let inset: CGFloat = 4
-    /// How much the lens and the segment under it grow while held.
-    private static let liftedLensScale: CGFloat = 1.1
-    private static let liftedContentScale: CGFloat = 1.08
-
-    private final class SegmentLabel: UILabel {
-        var activate: (() -> Bool)?
-
-        override func accessibilityActivate() -> Bool {
-            return activate?() ?? false
-        }
-    }
-
-    private struct SegmentContent {
-        let container: UIView
-        let icon: UIImageView
-        let label: SegmentLabel
-    }
-
-    private struct Segment {
-        let regular: SegmentContent
-        let selected: SegmentContent
-    }
-
-    /// A held finger: where the lens and the finger started, where the lens is now, and the
-    /// segment under it.
-    private struct Drag {
-        let startCenter: CGFloat
-        let startLocation: CGFloat
-        var center: CGFloat
-        var hovered: Int
-        var followsFinger = false
-    }
-
-    private let glass: UIView & AorusPluginGlassBackground
-    private let lens = UIView()
-    private let selectedContent = UIView()
-    private let lensMask = UIView()
-    private var glassLayout: (size: CGSize, isDark: Bool)?
-    private var segments: [Segment] = []
-    private var theme: PresentationTheme
-    private var drag: Drag?
-    private let feedback = UISelectionFeedbackGenerator()
-    private(set) var selectedIndex = 0
-    var onChange: ((Int) -> Void)?
-
-    init(host: AorusPluginMarketHost, items: [(title: String, symbol: String)], theme: PresentationTheme) {
-        self.glass = host.makeGlassBackground()
-        self.theme = theme
-        super.init(frame: .zero)
-        glass.isUserInteractionEnabled = false
-        addSubview(glass)
-        lens.isUserInteractionEnabled = false
-        lens.layer.shadowColor = UIColor.black.cgColor
-        lens.layer.shadowOffset = CGSize(width: 0, height: 2)
-        lens.layer.shadowRadius = 8
-        lens.layer.shadowOpacity = 0
-        addSubview(lens)
-        selectedContent.isUserInteractionEnabled = false
-        selectedContent.accessibilityElementsHidden = true
-        lensMask.backgroundColor = .white
-        selectedContent.mask = lensMask
-        for (index, item) in items.enumerated() {
-            func makeContent() -> SegmentContent {
-                let container = UIView()
-                container.isUserInteractionEnabled = false
-                let icon = UIImageView(image: UIImage(systemName: item.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)))
-                icon.contentMode = .center
-                let label = SegmentLabel()
-                label.text = item.title
-                label.font = aorusUIFont(15, .semibold)
-                container.addSubview(icon)
-                container.addSubview(label)
-                return SegmentContent(container: container, icon: icon, label: label)
-            }
-            let regular = makeContent()
-            let selected = makeContent()
-            regular.label.activate = { [weak self] in
-                guard let self else { return false }
-                self.selectFromUser(index)
-                return true
-            }
-            addSubview(regular.container)
-            selectedContent.addSubview(selected.container)
-            segments.append(Segment(regular: regular, selected: selected))
-        }
-        addSubview(selectedContent)
-        isAccessibilityElement = false
-        let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
-        press.minimumPressDuration = 0
-        press.allowableMovement = .greatestFiniteMagnitude
-        addGestureRecognizer(press)
-        applyColors()
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    private func segmentWidth(_ index: Int) -> CGFloat {
-        let label = segments[index].regular.label
-        return ceil(label.intrinsicContentSize.width) + 18 + 6 + 28
-    }
-
-    override var intrinsicContentSize: CGSize {
-        let width = segments.indices.reduce(Self.inset * 2) { $0 + segmentWidth($1) }
-        return CGSize(width: width, height: Self.height)
-    }
-
-    override func sizeThatFits(_ size: CGSize) -> CGSize {
-        return intrinsicContentSize
-    }
-
-    /// The capsule, and each segment's frame in it.
-    private func layoutFrames() -> (capsule: CGRect, segments: [CGRect]) {
-        let size = intrinsicContentSize
-        let capsule = CGRect(origin: CGPoint(x: floor((bounds.width - size.width) / 2), y: floor((bounds.height - size.height) / 2)), size: size)
-        var frames: [CGRect] = []
-        var x = capsule.minX + Self.inset
-        for index in segments.indices {
-            let width = segmentWidth(index)
-            frames.append(CGRect(x: x, y: capsule.minY, width: width, height: size.height))
-            x += width
-        }
-        return (capsule, frames)
-    }
-
-    /// The segment whose span holds `x`; past either end, the one at that end.
-    private func segmentIndex(at x: CGFloat, in frames: [CGRect]) -> Int {
-        for (index, frame) in frames.enumerated() where x < frame.maxX {
-            return index
-        }
-        return max(0, frames.count - 1)
-    }
-
-    /// The presentation frame moves between the centers and widths of the two segments.
-    /// A mask over the selected copy gives each letter and glyph the color under the lens.
-    private func lensGeometry(at x: CGFloat, in frames: [CGRect]) -> (center: CGFloat, width: CGFloat) {
-        guard let first = frames.first, let last = frames.last else { return (0, 0) }
-        let center = min(max(x, first.midX), last.midX)
-        for (left, right) in zip(frames, frames.dropFirst()) where center <= right.midX {
-            let fraction = (center - left.midX) / max(1, right.midX - left.midX)
-            return (center, left.width + (right.width - left.width) * fraction)
-        }
-        return (center, last.width)
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let (capsule, frames) = layoutFrames()
-        let isDark = theme.aorusGlassListTheme.overallDarkAppearance
-        glass.frame = capsule
-        if glassLayout?.size != capsule.size || glassLayout?.isDark != isDark {
-            glassLayout = (capsule.size, isDark)
-            glass.updateGlass(size: capsule.size, cornerRadius: capsule.height / 2, isDark: isDark)
-        }
-        selectedContent.frame = bounds
-        guard frames.indices.contains(selectedIndex) else { return }
-        let geometry = lensGeometry(at: drag?.center ?? frames[selectedIndex].midX, in: frames)
-        for (index, segment) in segments.enumerated() {
-            let frame = frames[index]
-            let labelWidth = ceil(segment.regular.label.intrinsicContentSize.width)
-            let start = (frame.width - (18 + 6 + labelWidth)) / 2
-            let influence = max(0, 1 - abs(frame.midX - geometry.center) / max(1, (frame.width + geometry.width) / 2))
-            let scale = drag == nil ? 1 : 1 + (Self.liftedContentScale - 1) * influence
-            for content in [segment.regular, segment.selected] {
-                content.container.bounds = CGRect(origin: .zero, size: frame.size)
-                content.container.center = CGPoint(x: frame.midX, y: frame.midY)
-                content.icon.frame = CGRect(x: start, y: 0, width: 18, height: frame.height)
-                content.label.frame = CGRect(x: start + 24, y: 0, width: labelWidth, height: frame.height)
-                content.container.transform = CGAffineTransform(scaleX: scale, y: scale)
-            }
-        }
-        let lensHeight = capsule.height - Self.inset * 2
-        let transform = drag == nil ? CGAffineTransform.identity : CGAffineTransform(scaleX: Self.liftedLensScale, y: Self.liftedLensScale)
-        for view in [lens, lensMask] {
-            view.bounds = CGRect(origin: .zero, size: CGSize(width: geometry.width, height: lensHeight))
-            view.center = CGPoint(x: geometry.center, y: capsule.midY)
-            view.layer.cornerRadius = lensHeight / 2
-            view.transform = transform
-        }
-        lens.layer.shadowOpacity = drag != nil ? (isDark ? 0.32 : 0.14) : 0
-    }
-
-    func update(theme: PresentationTheme) {
-        self.theme = theme
-        applyColors()
-        setNeedsLayout()
-    }
-
-    private func applyColors() {
-        let glassTheme = theme.aorusGlassListTheme
-        let palette = glassTheme.list
-        lens.backgroundColor = palette.itemPrimaryTextColor.withAlphaComponent(glassTheme.overallDarkAppearance ? 0.14 : 0.08)
-        for (index, segment) in segments.enumerated() {
-            segment.regular.icon.tintColor = palette.itemPrimaryTextColor
-            segment.regular.label.textColor = palette.itemPrimaryTextColor
-            segment.selected.icon.tintColor = palette.itemAccentColor
-            segment.selected.label.textColor = palette.itemAccentColor
-            segment.regular.label.accessibilityTraits = index == selectedIndex ? [.button, .selected] : [.button]
-            segment.regular.label.isAccessibilityElement = true
-        }
-    }
-
-    private func animateChanges(_ changes: @escaping () -> Void) {
-        if UIAccessibility.isReduceMotionEnabled {
-            changes()
-            return
-        }
-        UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.78, initialSpringVelocity: 0.4, options: [.beginFromCurrentState, .allowUserInteraction], animations: changes)
-    }
-
-    func setSelectedIndex(_ index: Int, animated: Bool) {
-        guard index != selectedIndex, segments.indices.contains(index) else { return }
-        selectedIndex = index
-        let changes = {
-            self.applyColors()
-            self.setNeedsLayout()
-            self.layoutIfNeeded()
-        }
-        if animated {
-            animateChanges(changes)
-        } else {
-            changes()
-        }
-    }
-
-    private func selectFromUser(_ index: Int) {
-        let changed = index != selectedIndex
-        drag = nil
-        selectedIndex = index
-        animateChanges {
-            self.applyColors()
-            self.setNeedsLayout()
-            self.layoutIfNeeded()
-        }
-        if changed {
-            onChange?(index)
-            sendActions(for: .valueChanged)
-        }
-    }
-
-    @objc private func pressed(_ recognizer: UILongPressGestureRecognizer) {
-        let frames = layoutFrames().segments
-        guard !frames.isEmpty else { return }
-        let x = recognizer.location(in: self).x
-        switch recognizer.state {
-        case .began:
-            let index = segmentIndex(at: x, in: frames)
-            feedback.prepare()
-            if index != selectedIndex {
-                feedback.selectionChanged()
-            }
-            drag = Drag(startCenter: frames[index].midX, startLocation: x, center: frames[index].midX, hovered: index)
-            animateChanges {
-                self.applyColors()
-                self.setNeedsLayout()
-                self.layoutIfNeeded()
-            }
-        case .changed:
-            guard var current = drag else { return }
-            if !current.followsFinger {
-                current.followsFinger = true
-                lens.layer.removeAllAnimations()
-                lensMask.layer.removeAllAnimations()
-                for segment in segments {
-                    segment.regular.container.layer.removeAllAnimations()
-                    segment.selected.container.layer.removeAllAnimations()
-                }
-            }
-            current.center = current.startCenter + (x - current.startLocation)
-            let hovered = segmentIndex(at: current.center, in: frames)
-            let reachedAnother = hovered != current.hovered
-            current.hovered = hovered
-            drag = current
-            if reachedAnother {
-                feedback.selectionChanged()
-                feedback.prepare()
-            }
-            // There is no queued animation between touch samples. The lens follows this point.
-            setNeedsLayout()
-            layoutIfNeeded()
-        case .ended:
-            guard let current = drag else { return }
-            selectFromUser(segmentIndex(at: current.startCenter + (x - current.startLocation), in: frames))
-        case .cancelled, .failed:
-            guard drag != nil else { return }
-            drag = nil
-            animateChanges {
-                self.applyColors()
-                self.setNeedsLayout()
-                self.layoutIfNeeded()
-            }
-        default:
-            break
-        }
-    }
-}
-
 // MARK: - Ratings
 
 enum AorusPluginMarketStatsText {
@@ -677,7 +373,7 @@ enum AorusPluginMarketStatsText {
 
     /// 950, 1,2K, 3,4M — short enough for a row, in the reader's own number format.
     static func count(_ value: Int) -> String {
-        return value.formatted(.number.notation(.compactName))
+        return value.formatted(.number.notation(.compactName).locale(Locale(identifier: AorusLang.current.localeIdentifier)))
     }
 }
 
@@ -685,6 +381,9 @@ enum AorusPluginMarketStatsText {
 /// glyph and a figure, read as one line.
 final class AorusPluginMarketStatsView: UIView {
     private static let symbols = ["hand.thumbsup.fill", "hand.thumbsdown.fill", "arrow.down.circle.fill"]
+    private var displayedStats: AorusPluginMarketStats?
+    private var displayedLocale: String?
+    private var displayedTint: UIColor?
     private let items: [(icon: UIImageView, label: UILabel)] = AorusPluginMarketStatsView.symbols.map { symbol -> (icon: UIImageView, label: UILabel) in
         let icon = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)))
         icon.contentMode = .center
@@ -727,9 +426,19 @@ final class AorusPluginMarketStatsView: UIView {
     func update(stats: AorusPluginMarketStats, theme: PresentationTheme) {
         let counts = [stats.likes, stats.dislikes, stats.downloads]
         let color = theme.aorusGlassListTheme.list.itemSecondaryTextColor
+        if displayedTint != color {
+            displayedTint = color
+            let iconColor = color.withAlphaComponent(0.8)
+            for item in items {
+                item.icon.tintColor = iconColor
+                item.label.textColor = color
+            }
+        }
+        let locale = AorusLang.current.localeIdentifier
+        guard displayedStats != stats || displayedLocale != locale else { return }
+        displayedStats = stats
+        displayedLocale = locale
         for (index, item) in items.enumerated() {
-            item.icon.tintColor = color.withAlphaComponent(0.8)
-            item.label.textColor = color
             item.label.text = AorusPluginMarketStatsText.count(counts[index])
         }
         accessibilityLabel = [
@@ -1355,18 +1064,25 @@ final class AorusPluginMarketView: UIView, UITableViewDataSource, UITableViewDel
         tableView.keyboardDismissMode = .onDrag
         statsObserver = NotificationCenter.default.addObserver(forName: AorusPluginMarketClient.statsChangedNotification, object: nil, queue: .main) { [weak self] note in
             guard let self, let id = note.userInfo?["id"] as? String, let stats = note.userInfo?["stats"] as? AorusPluginMarketStats else { return }
-            for index in self.cards.indices where self.cards[index].id == id { self.cards[index].stats = stats }
-            if var card = AorusPluginMarketCatalog.shared.card(id: id) {
-                card.stats = stats
-                AorusPluginMarketCatalog.shared.store(AorusPluginMarketCatalog.shared.cards.map { $0.id == id ? card : $0 })
-            }
+            AorusPluginMarketCatalog.shared.updateStats(stats, id: id)
+            guard let index = self.cards.firstIndex(where: { $0.id == id }), self.cards[index].stats != stats else { return }
+            self.cards[index].stats = stats
+            guard let visibleIndex = self.visibleCards.firstIndex(where: { $0.id == id }) else { return }
+            self.visibleCards[visibleIndex].stats = stats
             switch self.sort {
             case .newest, .name:
-                // The order does not depend on the totals: the rows change where they stand.
-                for index in self.visibleCards.indices where self.visibleCards[index].id == id { self.visibleCards[index].stats = stats }
-                self.refreshVisibleRows()
+                break
             case .popularity, .likes, .dislikes, .downloads:
-                self.applyFilters()
+                let sorted = self.sort.apply(to: self.cards, query: self.searchField.text)
+                if sorted.count != self.visibleCards.count || !zip(sorted, self.visibleCards).allSatisfy({ $0.0.id == $0.1.id }) {
+                    self.visibleCards = sorted
+                    self.tableView.reloadData()
+                    return
+                }
+            }
+            let indexPath = IndexPath(row: visibleIndex, section: self.showsMine ? 1 : 0)
+            if let cell = self.tableView.cellForRow(at: indexPath) as? AorusPluginMarketCell {
+                cell.updateStats(stats, theme: self.theme)
             }
         }
 
@@ -1440,10 +1156,9 @@ final class AorusPluginMarketView: UIView, UITableViewDataSource, UITableViewDel
 
     /// A card that left the Market while the list was open.
     private func removeCard(id: String) {
-        guard let index = cards.firstIndex(where: { $0.id == id }) else { return }
-        cards.remove(at: index)
+        cards.removeAll { $0.id == id }
         owned.removeAll { $0.id == id }
-        applyFilters()
+        render()
     }
 
     func setInsets(top: CGFloat, bottom: CGFloat, sideInsets: UIEdgeInsets?) {
@@ -1900,6 +1615,10 @@ final class AorusPluginMarketCell: AorusGroupedTableCell {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    func updateStats(_ stats: AorusPluginMarketStats, theme: PresentationTheme) {
+        statsView.update(stats: stats, theme: theme)
+    }
+
     func configure(card: AorusPluginMarketCard, state: AorusPluginMarketInstallState, busy: Bool, theme: PresentationTheme) {
         // The same card again — after an install, an update, a removal — changes in place and
         // animates; a reused cell showing another card takes its new look at once.
@@ -1908,7 +1627,7 @@ final class AorusPluginMarketCell: AorusGroupedTableCell {
         backgroundColor = theme.aorusGlassListTheme.list.itemBlocksBackgroundColor
         nameLabel.text = card.name
         nameLabel.textColor = theme.aorusGlassListTheme.list.itemPrimaryTextColor
-        statsView.update(stats: card.stats, theme: theme)
+        updateStats(card.stats, theme: theme)
         summaryLabel.text = card.description
         summaryLabel.textColor = theme.aorusGlassListTheme.list.itemSecondaryTextColor
         let accent = theme.aorusGlassListTheme.list.itemAccentColor
@@ -2082,8 +1801,10 @@ final class AorusPluginMarketDetailController: UIViewController, UIScrollViewDel
         updateRating(animated: false)
         statsObserver = NotificationCenter.default.addObserver(forName: AorusPluginMarketClient.statsChangedNotification, object: nil, queue: .main) { [weak self] note in
             guard let self, note.userInfo?["id"] as? String == self.card.id, let stats = note.userInfo?["stats"] as? AorusPluginMarketStats else { return }
+            let hasPendingVote = self.voteInFlight || self.chosenVote != self.confirmedVote
             self.card.stats = stats
             self.confirmedVote = AorusPluginMarketClient.shared.confirmedVote(id: self.card.id)
+            if !hasPendingVote { self.chosenVote = self.confirmedVote }
             self.updateRating(animated: true)
         }
         AorusPluginMarketClient.shared.card(id: card.id) { [weak self] result in

@@ -16,7 +16,8 @@ Tapping the flame button:
   3. Calls TelegramEngine.Messages.aorusBurnViewOnceMessage(messageId:), which explicitly
      bypasses both one-time voice hold and Ghost Mode's conceal_listened gate so the server
      always receives messages.readMessageContents (marking it viewed/listened for the sender)
-     and transitions the local message to TelegramMediaExpiredContent (or deletes in secret chat).
+     and clears the media. The local history omits explicitly burned cloud messages even when
+     Telegram subsequently reloads their expired records.
 """
 from pathlib import Path
 
@@ -57,9 +58,43 @@ def _patch_telegram_core(tg: Path) -> None:
             "    }\n"
             "}\n"
             "\n"
-            "func _internal_aorusBurnViewOnceMessage(postbox: Postbox, messageId: MessageId) -> Signal<Void, NoError> {\n"
+            "public enum AorusBurnedViewOnceHistory {\n"
+            "    private static let lock = NSLock()\n"
+            "    private static var cached: [String: Set<String>] = [:]\n"
+            "\n"
+            "    private static func storageKey(accountPeerId: PeerId, peerId: PeerId) -> String {\n"
+            "        return \"aorusgram.viewOnceBurned.\\(accountPeerId.toInt64()).\\(peerId.toInt64())\"\n"
+            "    }\n"
+            "\n"
+            "    public static func messageKey(_ id: MessageId) -> String {\n"
+            "        return \"\\(id.namespace).\\(id.id)\"\n"
+            "    }\n"
+            "\n"
+            "    public static func hiddenMessages(accountPeerId: PeerId, peerId: PeerId) -> Set<String> {\n"
+            "        let key = storageKey(accountPeerId: accountPeerId, peerId: peerId)\n"
+            "        lock.lock()\n"
+            "        defer { lock.unlock() }\n"
+            "        let messages = cached[key] ?? Set(UserDefaults.standard.stringArray(forKey: key) ?? [])\n"
+            "        cached[key] = messages\n"
+            "        return messages\n"
+            "    }\n"
+            "\n"
+            "    fileprivate static func record(accountPeerId: PeerId, id: MessageId) {\n"
+            "        let key = storageKey(accountPeerId: accountPeerId, peerId: id.peerId)\n"
+            "        lock.lock()\n"
+            "        defer { lock.unlock() }\n"
+            "        var messages = cached[key] ?? Set(UserDefaults.standard.stringArray(forKey: key) ?? [])\n"
+            "        if messages.insert(messageKey(id)).inserted {\n"
+            "            cached[key] = messages\n"
+            "            UserDefaults.standard.set(Array(messages), forKey: key)\n"
+            "        }\n"
+            "    }\n"
+            "}\n"
+            "\n"
+            "func _internal_aorusBurnViewOnceMessage(postbox: Postbox, accountPeerId: PeerId, messageId: MessageId) -> Signal<Void, NoError> {\n"
             "    return postbox.transaction { transaction -> Void in\n"
-            "        guard let message = transaction.getMessage(messageId), message.flags.contains(.Incoming) else {\n"
+            "        guard let message = transaction.getMessage(messageId), message.flags.contains(.Incoming),\n"
+            "              message.minAutoremoveOrClearTimeout == viewOnceTimeout else {\n"
             "            return\n"
             "        }\n"
             "        guard !message.media.contains(where: { $0 is TelegramMediaExpiredContent }) else {\n"
@@ -103,6 +138,12 @@ def _patch_telegram_core(tg: Path) -> None:
             "        }\n"
             "\n"
             "        addSynchronizeConsumeMessageContentsOperation(transaction: transaction, messageIds: [message.id])\n"
+            "        AorusBurnedViewOnceHistory.record(accountPeerId: accountPeerId, id: message.id)\n"
+            "        var resourceIds: [MediaResourceId] = []\n"
+            "        addMessageMediaResourceIdsToRemove(message: message, resourceIds: &resourceIds)\n"
+            "        if !resourceIds.isEmpty {\n"
+            "            let _ = postbox.mediaBox.removeCachedResources(Array(Set(resourceIds)), force: true).startStandalone()\n"
+            "        }\n"
             "        for i in 0 ..< updatedMedia.count {\n"
             "            if updatedMedia[i] is TelegramMediaImage {\n"
             "                updatedMedia[i] = TelegramMediaExpiredContent(data: .image)\n"
@@ -143,7 +184,7 @@ def _patch_telegram_core(tg: Path) -> None:
             t,
             "        public func markMessageContentAsConsumedInteractively(messageId: MessageId) -> Signal<Void, NoError> {\n",
             "        public func aorusBurnViewOnceMessage(messageId: MessageId) -> Signal<Void, NoError> {\n"
-            "            return _internal_aorusBurnViewOnceMessage(postbox: self.account.postbox, messageId: messageId)\n"
+            "            return _internal_aorusBurnViewOnceMessage(postbox: self.account.postbox, accountPeerId: self.account.peerId, messageId: messageId)\n"
             "        }\n\n"
             "        public func markMessageContentAsConsumedInteractively(messageId: MessageId) -> Signal<Void, NoError> {\n",
             "TelegramEngineMessages aorusBurnViewOnceMessage",
@@ -213,6 +254,24 @@ def _patch_share_button_flame(tg: Path) -> None:
 
 
 def _patch_interaction_and_history(tg: Path) -> None:
+    entries_path = tg / "submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift"
+    t = entries_path.read_text(encoding="utf-8")
+    if "aorusBurnedByPeer" not in t:
+        anchor = "    loop: for entry in view.entries {\n        var message = entry.message.withAppliedEphemeralReplacementMessage()\n"
+        t = _edit(
+            t, anchor,
+            "    var aorusBurnedByPeer: [PeerId: Set<String>] = [:]\n"
+            + anchor
+            + "        if message.minAutoremoveOrClearTimeout == viewOnceTimeout || message.media.contains(where: { $0 is TelegramMediaExpiredContent }) {\n"
+            "            let peerId = message.id.peerId\n"
+            "            let burned = aorusBurnedByPeer[peerId] ?? AorusBurnedViewOnceHistory.hiddenMessages(accountPeerId: context.account.peerId, peerId: peerId)\n"
+            "            aorusBurnedByPeer[peerId] = burned\n"
+            "            if burned.contains(AorusBurnedViewOnceHistory.messageKey(message.id)) { continue loop }\n"
+            "        }\n",
+            "omit explicitly burned records from chat history",
+        )
+        entries_path.write_text(t, encoding="utf-8")
+
     # 1. ChatControllerInteraction
     inter_path = tg / "submodules/TelegramUI/Components/ChatControllerInteraction/Sources/ChatControllerInteraction.swift"
     t = inter_path.read_text(encoding="utf-8")
@@ -251,7 +310,10 @@ def _patch_interaction_and_history(tg: Path) -> None:
     if "func aorusBurnViewOnceMessage(id:" not in t:
         burn_method = (
             f"    {MARK}\n"
+            "    private var aorusBurnsInFlight = Set<EngineMessage.Id>()\n"
+            "\n"
             "    public func aorusBurnViewOnceMessage(id: EngineMessage.Id) {\n"
+            "        guard self.aorusBurnsInFlight.insert(id).inserted else { return }\n"
             "        var targetNode: ChatMessageItemView?\n"
             "        self.forEachItemNode { itemNode in\n"
             "            guard targetNode == nil, let messageNode = itemNode as? ChatMessageItemView, let item = messageNode.item else {\n"
@@ -265,7 +327,7 @@ def _patch_interaction_and_history(tg: Path) -> None:
             "            self.feedback = HapticFeedback()\n"
             "        }\n"
             "        self.feedback?.impact(.medium)\n"
-            "        if let itemNode = targetNode, itemNode.bounds.height <= 1800.0, let (image, subFrame) = itemNode.makeContentSnapshot() {\n"
+            "        if self.allowDustEffect, let itemNode = targetNode, itemNode.bounds.height <= 1800.0, let (image, subFrame) = itemNode.makeContentSnapshot() {\n"
             "            if self.dustEffectLayer == nil {\n"
             "                let dustEffectLayer = DustEffectLayer()\n"
             "                dustEffectLayer.position = self.bounds.center\n"
@@ -289,7 +351,10 @@ def _patch_interaction_and_history(tg: Path) -> None:
             "                dustEffectLayer.addItem(frame: itemFrame, image: image)\n"
             "            }\n"
             "        }\n"
-            "        let _ = self.context.engine.messages.aorusBurnViewOnceMessage(messageId: id).startStandalone()\n"
+            "        let _ = (self.context.engine.messages.aorusBurnViewOnceMessage(messageId: id)\n"
+            "        |> deliverOnMainQueue).startStandalone(completed: { [weak self] in\n"
+            "            self?.aorusBurnsInFlight.remove(id)\n"
+            "        })\n"
             "    }\n\n"
         )
         t = _edit(
@@ -302,6 +367,61 @@ def _patch_interaction_and_history(tg: Path) -> None:
             "ChatHistoryListNode aorusBurnViewOnceMessage",
         )
         hist_path.write_text(t, encoding="utf-8")
+
+    if "aorusSnapshotNodes" not in t:
+        t = _edit(
+            t,
+            "            var foundItemNodes: [ChatMessageItemView] = []\n",
+            "            var foundItemNodes: [ChatMessageItemView] = []\n"
+            "            var aorusSnapshotNodes = Set<ObjectIdentifier>()\n",
+            "deduplicate album snapshots",
+        )
+        t = _edit(
+            t,
+            "                            foundItemNodes.append(itemNode)\n",
+            "                            if aorusSnapshotNodes.insert(ObjectIdentifier(itemNode)).inserted {\n"
+            "                                foundItemNodes.append(itemNode)\n"
+            "                            }\n",
+            "capture the visible album only once",
+        )
+        hist_path.write_text(t, encoding="utf-8")
+
+
+def _patch_deleted_snapshot(tg: Path) -> None:
+    path = tg / "submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift"
+    t = path.read_text(encoding="utf-8")
+    marker = "        let aorusSnapshotOpacity = self.mainContextSourceNode.contentNode.alpha\n"
+    if marker in t:
+        return
+    start = t.index("    override public func makeContentSnapshot() -> (UIImage, CGRect)? {")
+    end = t.index("    /// Draws the wallpaper backdrop", start)
+    snapshot = t[start:end]
+    snapshot = _edit(
+        snapshot,
+        "        UIGraphicsBeginImageContextWithOptions(self.backgroundNode.view.bounds.size, false, 0.0)\n"
+        "        let context = UIGraphicsGetCurrentContext()!\n",
+        "        let size = self.backgroundNode.view.bounds.size\n"
+        "        guard size.width > 0, size.height > 0 else { return nil }\n"
+        "        UIGraphicsBeginImageContextWithOptions(size, false, 0.0)\n"
+        "        defer { UIGraphicsEndImageContext() }\n"
+        "        guard let context = UIGraphicsGetCurrentContext() else { return nil }\n"
+        + marker
+        + "        // Compose the backdrop, bubble and content before applying the live row's group opacity.\n"
+        "        if aorusSnapshotOpacity < 1.0 {\n"
+        "            context.setAlpha(aorusSnapshotOpacity)\n"
+        "            context.beginTransparencyLayer(auxiliaryInfo: nil)\n"
+        "        }\n",
+        "preserve the deleted bubble's grouped alpha in the dust texture",
+    )
+    snapshot = _edit(
+        snapshot,
+        "        let image = UIGraphicsGetImageFromCurrentImageContext()\n"
+        "        UIGraphicsEndImageContext()\n",
+        "        if aorusSnapshotOpacity < 1.0 { context.endTransparencyLayer() }\n"
+        "        let image = UIGraphicsGetImageFromCurrentImageContext()\n",
+        "complete the transparency group before capturing",
+    )
+    path.write_text(t[:start] + snapshot + t[end:], encoding="utf-8")
 
 
 def _patch_bubble_node(tg: Path, licensed_once: str, license_lock_key: str) -> None:
@@ -698,5 +818,6 @@ def patch_view_once_burn(tg: Path, licensed_once: str, license_lock_key: str) ->
     _patch_share_button_flame(tg)
     _patch_interaction_and_history(tg)
     _patch_bubble_node(tg, licensed_once, license_lock_key)
+    _patch_deleted_snapshot(tg)
     _patch_instant_video_node(tg, license_lock_key)
     print("ViewOnceBurn: native flame burn button + DustEffectLayer disintegration added for all incoming view-once media")

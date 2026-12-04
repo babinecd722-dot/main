@@ -105,7 +105,7 @@ private final class AorusPluginsListController: ViewController, UITableViewDataS
     private var manifests: [AorusPluginManifest] = []
     private var observer: NSObjectProtocol?
     private var marketHost: AorusPluginMarketHost?
-    private var modeSwitch: AorusPluginModeSwitch?
+    private var modeSwitch: UIView?
     private var marketView: AorusPluginMarketView?
     private var marketTransition: UInt64 = 0
     /// The way to a new plugin: round, on glass, at the bottom corner, always there while the
@@ -120,17 +120,12 @@ private final class AorusPluginsListController: ViewController, UITableViewDataS
         self.presentationData = context.sharedContext.currentPresentationData.with { $0 }
         super.init(navigationBarPresentationData: NavigationBarPresentationData(presentationData: presentationData))
         statusBar.statusBarStyle = presentationData.theme.rootController.statusBarStyle.style
-        // Where the title was: Plugins and Market on Telegram's own glass. `title` stays unset,
-        // because the navigation bar draws either the string or the custom view, never both.
         let host = aorusPluginMarketHost(context: context, controller: self)
         marketHost = host
-        let modeSwitch = AorusPluginModeSwitch(host: host, items: [
+        modeSwitch = host.makeModeSwitch(items: [
             (AorusPluginUIString.plugins.text, "puzzlepiece.fill"),
             (AorusPluginMarketText.market, "bag.fill"),
-        ], theme: presentationData.theme)
-        modeSwitch.onChange = { [weak self] index in self?.showMarket(index == 1) }
-        self.modeSwitch = modeSwitch
-        navigationItem.titleView = modeSwitch
+        ], onSelect: { [weak self] index in self?.showMarket(index == 1) })
         themeSubscription = AorusLiveTheme.follow({ [weak self] in self?.presentationData.theme }, { [weak self] presentationData in
             self?.updatePresentationData(presentationData)
         })
@@ -143,7 +138,7 @@ private final class AorusPluginsListController: ViewController, UITableViewDataS
         self.presentationData = presentationData
         aorusUpdateChrome(presentationData)
         let theme = presentationData.theme
-        modeSwitch?.update(theme: theme)
+        modeSwitch?.setNeedsLayout()
         marketView?.update(theme: theme)
         createButton?.update(tint: theme.aorusGlassListTheme.list.itemAccentColor, isDark: theme.aorusGlassListTheme.overallDarkAppearance)
         guard isNodeLoaded else { return }
@@ -188,6 +183,9 @@ private final class AorusPluginsListController: ViewController, UITableViewDataS
             displayNode.view.addSubview(button)
             createButton = button
         }
+        if let modeSwitch {
+            displayNode.view.addSubview(modeSwitch)
+        }
         observer = NotificationCenter.default.addObserver(forName: AorusPluginStore.changedNotification, object: nil, queue: .main) { [weak self] _ in self?.reload() }
         reload()
         displayNodeDidLoad()
@@ -201,8 +199,17 @@ private final class AorusPluginsListController: ViewController, UITableViewDataS
         aorusConfigureTableLayout(tableView, layout: layout)
         transition.updateFrame(view: tableView, frame: tableView.frameForLayout(frame))
         let side = Self.createButtonSide
-        // The last plugin scrolls clear of the button instead of ending up under it.
-        tableView.contentInset.bottom = layout.intrinsicInsets.bottom + side + 28
+        let dockHeight: CGFloat = 64
+        let dockBottom = max(layout.intrinsicInsets.bottom, 12) + 12
+        let contentBottom = dockBottom + dockHeight + 12
+        tableView.contentInset.bottom = contentBottom
+        if let modeSwitch {
+            let left = layout.safeInsets.left + 16
+            let right = layout.size.width - layout.safeInsets.right - 20 - side - 12
+            let width = max(0, min(280, right - left))
+            let x = min(max(left, floor((layout.size.width - width) / 2)), right - width)
+            transition.updateFrame(view: modeSwitch, frame: CGRect(x: x, y: layout.size.height - dockBottom - dockHeight, width: width, height: dockHeight))
+        }
         if let createButton {
             transition.updateFrame(view: createButton, frame: CGRect(
                 x: layout.size.width - layout.safeInsets.right - 20 - side,
@@ -213,7 +220,7 @@ private final class AorusPluginsListController: ViewController, UITableViewDataS
         }
         if let marketView {
             transition.updateFrame(view: marketView, frame: frame)
-            marketView.setInsets(top: 0, bottom: layout.intrinsicInsets.bottom, sideInsets: tableView.nativeSideInsets)
+            marketView.setInsets(top: 0, bottom: contentBottom, sideInsets: tableView.nativeSideInsets)
         }
     }
 

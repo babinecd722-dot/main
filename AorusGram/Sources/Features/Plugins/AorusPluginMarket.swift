@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 // The plugin Market's wire contract, as data (AORUSGRAM PLUGINS HTTP CONTRACT 2026-09-24.6, statistics 2026-10-12).
 //
@@ -118,7 +119,7 @@ public struct AorusPluginMarketStats: Equatable {
         let hasStats = ["likes", "dislikes", "downloads"].contains { json[$0] != nil }
         func count(_ key: String) -> Int? {
             guard let value = json[key] else { return allowMissing && !hasStats ? 0 : nil }
-            guard let number = value as? NSNumber, String(cString: number.objCType) != "c",
+            guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
                   let integer = Int(number.stringValue), integer >= 0 else { return nil }
             return integer
         }
@@ -126,9 +127,12 @@ public struct AorusPluginMarketStats: Equatable {
         self.init(likes: likes, dislikes: dislikes, downloads: downloads)
     }
 
-    public static func response(_ data: Data) -> AorusPluginMarketStats? {
+    public static func response(_ data: Data, expectedVote: AorusPluginMarketVote? = nil) -> AorusPluginMarketStats? {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let ok = json["ok"] as? NSNumber, String(cString: ok.objCType) == "c", ok.boolValue else { return nil }
+              let ok = json["ok"] as? NSNumber, CFGetTypeID(ok) == CFBooleanGetTypeID(), ok.boolValue else { return nil }
+        if let expectedVote, json["vote"] as? String != expectedVote.rawValue {
+            return nil
+        }
         return Self(json: json)
     }
 
@@ -144,8 +148,8 @@ public struct AorusPluginMarketStats: Equatable {
         case .none: break
         }
         switch new {
-        case .like: likes += 1
-        case .dislike: dislikes += 1
+        case .like: likes = min(likes, Int.max - 1) + 1
+        case .dislike: dislikes = min(dislikes, Int.max - 1) + 1
         case .none: break
         }
         return AorusPluginMarketStats(likes: likes, dislikes: dislikes, downloads: self.downloads)

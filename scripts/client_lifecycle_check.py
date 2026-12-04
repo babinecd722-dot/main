@@ -324,7 +324,10 @@ print("HUD scheduling passed; total lifecycle assertions: \(checks)")
 MACH_TEST = r'''
 import Foundation
 import Darwin
+import QuartzCore
 final class Sampler {
+    private var previousCPU: (seconds: TimeInterval, time: TimeInterval)?
+    private var lastCPU = 0.0
 __METHOD__
 }
 let port = mach_thread_self()
@@ -345,6 +348,25 @@ precondition(after == before, "CPU sampling leaked Mach thread rights: \(before)
 print("Mach sampler passed: 1200 samples, thread send rights unchanged")
 '''
 
+VOICE_AND_NETWORK_TEST = r'''
+var transcript = AorusDictationTranscript()
+transcript.update("first phrase", start: 0, end: 1)
+transcript.update("", start: nil, end: nil)
+transcript.update("first", start: 0, end: 1.1)
+precondition(transcript.text == "first phrase", "pausing and truncating do not erase speech")
+transcript.update("second phrase", start: 2, end: 3)
+precondition(transcript.text == "first phrase second phrase", "a new speech segment preserves the previous one")
+transcript.advance()
+transcript.update(" third phrase ", start: 0, end: 1)
+precondition(transcript.text == "first phrase second phrase third phrase", "a new recognition request starts after the saved result")
+transcript.advance()
+precondition(transcript.text == "first phrase second phrase third phrase", "finishing does not duplicate the last segment")
+precondition(NetworkBytes.delta(45, 12) == 33, "ordinary packet rate")
+precondition(NetworkBytes.delta(6, UInt32.max - 4) == 11, "32-bit byte counter wraps")
+precondition(NetworkBytes.delta(3, 500_000) == 0, "a reset does not become a throughput spike")
+print("Dictation pauses and HUD network counters passed")
+'''
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -358,6 +380,8 @@ def main():
     spec.loader.exec_module(branding)
     runtime = (repo / "patches/submodules/AorusGramUI/Sources/Features/Plugins/AorusPluginRuntime.swift").read_text()
     hud = (repo / "patches/submodules/AorusGramUI/Sources/Features/UI/AorusPerformanceHUDManager.swift").read_text()
+    core_hud = (repo / "AorusGram/Sources/Features/UI/AorusPerformanceHUDManager.swift").read_text()
+    voice = (repo / "patches/submodules/AorusGramUI/Sources/UI/Messaging/AorusVoiceToText.swift").read_text()
     controllers = (repo / "patches/submodules/AorusGramUI/Sources/Features/Plugins/AorusPluginControllers.swift").read_text()
     toolbar = (repo / "patches/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/AorusInputToolbar.swift").read_text()
     assert "rightBarButtonItems = [export, clear]" in controllers
@@ -439,8 +463,12 @@ def main():
         executable = work / "reload-tests"
         subprocess.run([args.swiftc, "-module-cache-path", str(work / "cache"), str(source), "-o", str(executable)], check=True)
         subprocess.run([str(executable)], check=True, timeout=30)
+        transcript = declaration(voice, "struct AorusDictationTranscript")
+        network_bytes = declaration(core_hud, "private struct NetworkBytes").replace("private struct", "struct", 1)
+        source.write_text("import Foundation\n" + transcript + "\n" + network_bytes + "\n" + VOICE_AND_NETWORK_TEST)
+        subprocess.run([args.swiftc, "-module-cache-path", str(work / "cache"), str(source), "-o", str(executable)], check=True)
+        subprocess.run([str(executable)], check=True, timeout=30)
         if platform.system() == "Darwin":
-            core_hud = (repo / "AorusGram/Sources/Features/UI/AorusPerformanceHUDManager.swift").read_text()
             for implementation in [hud, core_hud]:
                 source.write_text(MACH_TEST.replace("__METHOD__", declaration(implementation, "private func processCPUPercent()" ).replace("private func", "func", 1)))
                 subprocess.run([args.swiftc, "-module-cache-path", str(work / "cache"), str(source), "-o", str(executable)], check=True)

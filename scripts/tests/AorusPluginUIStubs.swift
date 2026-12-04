@@ -313,6 +313,7 @@ public enum AorusLang: String, CaseIterable {
     case en
 
     public static var current: AorusLang { return .en }
+    public var localeIdentifier: String { return rawValue }
 }
 
 public func aorusL(_ ru: String, _ en: String) -> String {
@@ -384,6 +385,7 @@ func aorusPluginMarketHost(context: AccountContext, controller: UIViewController
 
 private final class AorusPluginMarketStubHost: AorusPluginMarketHost {
     func makeGlassBackground() -> UIView & AorusPluginGlassBackground { return AorusPluginStubGlass() }
+    func makeModeSwitch(items: [(title: String, symbol: String)], onSelect: @escaping (Int) -> Void) -> UIView { UIView() }
     func makeAvatarView(size: CGFloat) -> UIView & AorusPluginMarketAvatar { return AorusPluginStubAvatar() }
     func loadAuthor(telegramId: Int64, completion: @escaping (AorusPluginMarketAuthor?) -> Void) { completion(nil) }
     func badge(telegramId: Int64, height: CGFloat, accent: UIColor) -> UIImage? { return nil }

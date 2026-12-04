@@ -25,6 +25,7 @@ protocol AorusPluginMarketAvatar: AnyObject {
 
 protocol AorusPluginMarketHost: AnyObject {
     func makeGlassBackground() -> UIView & AorusPluginGlassBackground
+    func makeModeSwitch(items: [(title: String, symbol: String)], onSelect: @escaping (Int) -> Void) -> UIView
     func makeAvatarView(size: CGFloat) -> UIView & AorusPluginMarketAvatar
     /// The person behind a Telegram user id, if this account can see them. Nil for someone
     /// it has never met: the id alone does not give Telegram enough to look them up.

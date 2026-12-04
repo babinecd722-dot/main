@@ -39,9 +39,7 @@ public enum AorusMaxInterfaceSwitch {
         let defaults = UserDefaults.standard
         let savedIcon = defaults.string(forKey: selectedIconKey)
         let systemIcon = bindings.getAlternateIconName()
-        let currentIcon = availableIcons.first(where: { $0.name == systemIcon })
-            ?? availableIcons.first(where: { $0.name == savedIcon })
-            ?? availableIcons.first(where: { $0.isDefault })
+        let currentName = systemIcon ?? savedIcon
         let restartNotice = {
             let text = isOn
                 ? aorusL("MAXимальный интерфейс включится после перезапуска", "The MAXimal interface turns on after a restart")
@@ -49,8 +47,9 @@ public enum AorusMaxInterfaceSwitch {
             aorusPresentRestartNotice(context: context, controller: controller, text: text)
         }
         if isOn {
-            guard let currentIcon, currentIcon.name != AorusMaxInterface.alternateIconName,
-                  availableIcons.contains(where: { $0.name == AorusMaxInterface.alternateIconName }) else {
+            let currentIcon = availableIcons.first(where: { $0.name == currentName })
+                ?? availableIcons.first(where: { $0.isDefault })
+            guard currentName != AorusMaxInterface.alternateIconName, let currentIcon else {
                 restartNotice()
                 return
             }
@@ -75,7 +74,7 @@ public enum AorusMaxInterfaceSwitch {
                 declined: restartNotice
             )
         } else {
-            guard currentIcon?.name == AorusMaxInterface.alternateIconName,
+            guard currentName == AorusMaxInterface.alternateIconName,
                   let previous = defaults.string(forKey: AorusMaxInterfaceSwitch.previousIconKey),
                   previous != AorusMaxInterface.alternateIconName,
                   let restored = availableIcons.first(where: { $0.name == previous }) else {

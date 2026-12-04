@@ -1305,7 +1305,8 @@ private enum AorusAnimatedProfileMediaProcessor {
                 width: abs(transformedBounds.width),
                 height: abs(transformedBounds.height)
             )
-            guard orientedSize.width > 1.0, orientedSize.height > 1.0 else {
+            guard orientedSize.width.isFinite, orientedSize.height.isFinite,
+                  orientedSize.width > 1.0, orientedSize.height > 1.0 else {
                 completion(.failure(AorusAnimatedProfileMediaError.unreadable))
                 return
             }
@@ -1337,7 +1338,7 @@ private enum AorusAnimatedProfileMediaProcessor {
             let videoComposition = AVMutableVideoComposition()
             videoComposition.renderSize = outputSize
             let sourceFPS = sourceTrack.nominalFrameRate
-            let frameRate = min(30, max(15, Int32(sourceFPS.rounded())))
+            let frameRate: Int32 = sourceFPS.isFinite ? Int32(min(30, max(15, sourceFPS.rounded()))) : 30
             videoComposition.frameDuration = CMTime(value: 1, timescale: frameRate)
             videoComposition.instructions = [instruction]
 

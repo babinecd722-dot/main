@@ -10,6 +10,7 @@ import AvatarNode
 import LocalizedPeerData
 import ComponentFlow
 import GlassBackgroundComponent
+import TabBarComponent
 import AorusBadge
 import AorusGram
 
@@ -39,6 +40,10 @@ private final class AorusPluginMarketTelegramHost: AorusPluginMarketHost {
 
     func makeGlassBackground() -> UIView & AorusPluginGlassBackground {
         return AorusPluginGlassCapsule()
+    }
+
+    func makeModeSwitch(items: [(title: String, symbol: String)], onSelect: @escaping (Int) -> Void) -> UIView {
+        return AorusPluginMarketTabBar(context: context, items: items, onSelect: onSelect)
     }
 
     func makeAvatarView(size: CGFloat) -> UIView & AorusPluginMarketAvatar {
@@ -93,6 +98,65 @@ private final class AorusPluginMarketTelegramHost: AorusPluginMarketHost {
                 open()
             }
         })
+    }
+}
+
+private final class AorusPluginMarketTabBar: UIView {
+    private let context: AccountContext
+    private let tabs: [UITabBarItem]
+    private let onSelect: (Int) -> Void
+    private let tabBar = ComponentView<Empty>()
+    private var selectedIndex = 0
+
+    init(context: AccountContext, items: [(title: String, symbol: String)], onSelect: @escaping (Int) -> Void) {
+        self.context = context
+        self.tabs = items.map { item in
+            let image = UIImage(systemName: item.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .regular))
+            return UITabBarItem(title: item.title, image: image, selectedImage: image)
+        }
+        self.onSelect = onSelect
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateTabBar(transition: .immediate)
+    }
+
+    private func updateTabBar(transition: ComponentTransition) {
+        guard bounds.width > 0, tabs.indices.contains(selectedIndex) else { return }
+        let data = context.sharedContext.currentPresentationData.with { $0 }
+        let items = tabs.enumerated().map { index, item in
+            TabBarComponent.Item(content: .tabBarItem(item), action: { [weak self] _ in
+                guard let self, self.selectedIndex != index else { return }
+                self.selectedIndex = index
+                self.updateTabBar(transition: .spring(duration: 0.4))
+                self.onSelect(index)
+            }, doubleTapAction: nil, contextAction: nil)
+        }
+        let size = tabBar.update(
+            transition: transition,
+            component: AnyComponent(TabBarComponent(
+                theme: data.theme.aorusGlassListTheme,
+                strings: data.strings,
+                items: items,
+                search: nil,
+                selectedId: AnyHashable(ObjectIdentifier(tabs[selectedIndex])),
+                outerInsets: .zero,
+                axis: .horizontal,
+                isCompact: false,
+                usesSystemLayout: false,
+                aorusUsesNativeAppearance: true
+            )),
+            environment: {},
+            containerSize: bounds.size
+        )
+        if let view = tabBar.view {
+            if view.superview == nil { addSubview(view) }
+            transition.setFrame(view: view, frame: CGRect(origin: .zero, size: size))
+        }
     }
 }
 

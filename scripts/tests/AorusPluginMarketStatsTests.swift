@@ -140,6 +140,7 @@ final class MarketTestProtocol: URLProtocol, @unchecked Sendable {
         expect(shown.moving(vote: .dislike, to: .none) == .init(likes: 3, dislikes: 1, downloads: 10), "a withdrawn vote leaves the totals")
         expect(shown.moving(vote: .like, to: .like) == shown, "the same vote again changes nothing")
         expect(AorusPluginMarketStats().moving(vote: .like, to: .none) == .init(), "a projection never goes below zero")
+        expect(AorusPluginMarketStats(likes: Int.max).moving(vote: .none, to: .like).likes == Int.max, "maximal server counts do not overflow during an optimistic vote")
         let client = AorusPluginMarketClient.shared
         func vote(_ value: AorusPluginMarketVote, expected: AorusPluginMarketStats) {
             var completed = false

@@ -8316,6 +8316,8 @@ def patch_alternate_icons(tg: Path) -> None:
                     return_line_end = len(t)
                 lines = [f'{indent}let icons: [PresentationAppIcon] = [']
                 for n, _, _, is_default in ICONS:
+                    if n == "MaxIcon":
+                        continue
                     default_arg = ", isDefault: true" if is_default else ""
                     lines.append(f'{indent}    PresentationAppIcon(name: "{n}", imageName: "{n}"{default_arg}),')
                 lines.append(f'{indent}]')
@@ -8399,9 +8401,10 @@ def patch_alternate_icons(tg: Path) -> None:
             "    var appIcons = context.sharedContext.applicationBindings.getAvailableAlternateIcons()\n"
             "    // AorusGram: resolve the selected icon robustly (alternateIconName can read nil on relaunch).\n"
             "    let aorusStoredIcon = UserDefaults.standard.string(forKey: \"aorusgram_selected_app_icon\")\n"
-            "    if let alternateIconName = context.sharedContext.applicationBindings.getAlternateIconName(), let aorusMatch = appIcons.first(where: { $0.name == alternateIconName }) {\n"
-            "        currentAppIcon = aorusMatch\n"
-            "    } else if let aorusStoredIcon = aorusStoredIcon, let aorusMatch = appIcons.first(where: { $0.name == aorusStoredIcon }) {\n"
+            "    let aorusActiveIcon = context.sharedContext.applicationBindings.getAlternateIconName() ?? aorusStoredIcon\n"
+            "    if aorusActiveIcon == \"MaxIcon\" {\n"
+            "        currentAppIcon = nil\n"
+            "    } else if let aorusMatch = appIcons.first(where: { $0.name == aorusActiveIcon }) {\n"
             "        currentAppIcon = aorusMatch\n"
             "    } else {\n"
             "        currentAppIcon = appIcons.first(where: { $0.isDefault })\n"
@@ -8428,6 +8431,7 @@ def patch_alternate_icons(tg: Path) -> None:
         elif read_anchor in t and store_anchor in t:
             t = t.replace(read_anchor, read_new, 1)
             t = t.replace(store_anchor, store_new, 1)
+            t = t.replace('    currentAppIconName.set(currentAppIcon?.name ?? "Blue")\n', '    currentAppIconName.set(currentAppIcon?.name)\n', 1)
             tsc.write_text(t, encoding="utf-8")
             print("AppIconSelection: patched ThemeSettingsController (persist + restore selection)")
         else:
@@ -22463,6 +22467,10 @@ _AORUS_GLASS_UPDATE_WRAPPER = r'''    // AorusGram: the glass as the person chos
     }
 
     private func aorusUpdate(_ request: AorusGlassRequest, transition: ComponentTransition, styleChanged: Bool) {
+        if self.aorusUsesNativeAppearance {
+            self.aorusTelegramUpdate(size: request.size, shape: request.shape, isDark: request.isDark, tintColor: request.tintColor, isInteractive: request.isInteractive, isVisible: request.isVisible, transition: transition)
+            return
+        }
         if AorusMaxInterface.isEnabled, case let .roundedRect(cornerRadius) = request.shape {
             self.aorusRequest = request
             let style = AorusGlassStyle.current(dark: request.isDark)
@@ -32002,7 +32010,8 @@ def patch_voice_to_text(tg: Path) -> None:
     t = path.read_text(encoding="utf-8")
 
     voice_width_block = (
-        "        if !UserDefaults.standard.bool(forKey: \"a7f3d9e1-4b82-4c60-9a15-6f8e2d7c1b04\") && !AorusMaxInterface.isEnabled {\n"
+        "        let aorusVoiceDictationEnabled = AorusVoiceToText.isEnabled\n"
+        "        if aorusVoiceDictationEnabled {\n"
         "            if firstButton {\n"
         "                firstButton = false\n"
         "                accessoryButtonsWidth += self.accessoryButtonInset\n"
@@ -32118,6 +32127,7 @@ def patch_voice_to_text(tg: Path) -> None:
         prop_anchor
         + "    private var aorusVoiceButton: (button: HighlightTrackingButton, icon: UIImageView)?\n"
         + "    private var aorusVoiceSession: AorusVoiceSession?\n"
+        + "    private var aorusVoiceSettingsObserver: NSObjectProtocol?\n"
         + "    private var aorusVoiceStartY: CGFloat = 0.0\n"
         + "    private var aorusVoiceCancel = false\n"
     )
@@ -32140,7 +32150,12 @@ def patch_voice_to_text(tg: Path) -> None:
     place_anchor = "        self.currentTextInputBackgroundWidthOffset = textInputBackgroundWidthOffset\n"
     place_inject = (
         "        // AorusGram: voice-to-text button (left of the accessory buttons)\n"
-        "        if !UserDefaults.standard.bool(forKey: \"a7f3d9e1-4b82-4c60-9a15-6f8e2d7c1b04\") && !AorusMaxInterface.isEnabled {\n"
+        "        if self.aorusVoiceSettingsObserver == nil {\n"
+        "            self.aorusVoiceSettingsObserver = NotificationCenter.default.addObserver(forName: AorusVoiceToText.changedNotification, object: nil, queue: .main) { [weak self] _ in\n"
+        "                self?.requestLayout(transition: .immediate)\n"
+        "            }\n"
+        "        }\n"
+        "        if aorusVoiceDictationEnabled {\n"
         "            let aorusVoiceButton: (button: HighlightTrackingButton, icon: UIImageView)\n"
         "            if let current = self.aorusVoiceButton {\n"
         "                aorusVoiceButton = current\n"
@@ -32160,7 +32175,6 @@ def patch_voice_to_text(tg: Path) -> None:
         "                let aorusVoiceLongPress = UILongPressGestureRecognizer(target: self, action: #selector(self.aorusVoiceLongPress(_:)))\n"
         "                aorusVoiceLongPress.minimumPressDuration = 0.25\n"
         "                aorusVoiceButton.button.addGestureRecognizer(aorusVoiceLongPress)\n"
-        "                aorusVoiceButton.button.addSubview(aorusVoiceButton.icon)\n"
         "                self.textInputContainerBackgroundView.contentView.addSubview(aorusVoiceButton.icon)\n"
         "                self.textInputContainerBackgroundView.contentView.addSubview(aorusVoiceButton.button)\n"
         "            }\n"
@@ -32180,6 +32194,8 @@ def patch_voice_to_text(tg: Path) -> None:
         "            nextButtonTopRight.x -= aorusVoiceButtonSize.width\n"
         "            nextButtonTopRight.x -= self.accessoryButtonSpacing\n"
         "        } else if let aorusVoiceButton = self.aorusVoiceButton {\n"
+        "            self.aorusVoiceSession?.cancel()\n"
+        "            self.aorusVoiceSession = nil\n"
         "            self.aorusVoiceButton = nil\n"
         "            aorusVoiceButton.button.removeFromSuperview()\n"
         "            aorusVoiceButton.icon.removeFromSuperview()\n"
@@ -32195,6 +32211,7 @@ def patch_voice_to_text(tg: Path) -> None:
     method_anchor = "    @objc private func aiButtonPressed() {\n"
     handlers = (
         "    @objc private func aorusVoiceButtonTapped() {\n"
+        "        guard AorusVoiceToText.isEnabled else { return }\n"
         "        if AorusVoiceToText.isOnboarded { return }\n"
         "        self.aorusPresentVoiceOnboarding()\n"
         "    }\n"
@@ -32202,6 +32219,7 @@ def patch_voice_to_text(tg: Path) -> None:
         "    @objc private func aorusVoiceLongPress(_ gesture: UILongPressGestureRecognizer) {\n"
         "        switch gesture.state {\n"
         "        case .began:\n"
+        "            guard AorusVoiceToText.isEnabled, self.aorusVoiceSession == nil else { return }\n"
         "            if !AorusVoiceToText.isOnboarded {\n"
         "                self.aorusPresentVoiceOnboarding()\n"
         "                return\n"
@@ -32222,17 +32240,22 @@ def patch_voice_to_text(tg: Path) -> None:
         "                self.aorusVoiceCancel = shouldCancel\n"
         "                self.aorusVoiceSession?.setCancelHighlighted(shouldCancel)\n"
         "            }\n"
-        "        case .ended, .cancelled, .failed:\n"
+        "        case .ended:\n"
         "            if let session = self.aorusVoiceSession {\n"
-        "                self.aorusVoiceSession = nil\n"
         "                if self.aorusVoiceCancel {\n"
+        "                    self.aorusVoiceSession = nil\n"
         "                    session.cancel()\n"
         "                } else {\n"
-        "                    session.finish(insert: { [weak self] text in\n"
-        "                        self?.aorusInsertVoiceText(text)\n"
+        "                    session.finish(insert: { [weak self, weak session] text in\n"
+        "                        guard let self, self.aorusVoiceSession === session else { return }\n"
+        "                        self.aorusVoiceSession = nil\n"
+        "                        if !text.isEmpty, AorusVoiceToText.isEnabled { self.aorusInsertVoiceText(text) }\n"
         "                    })\n"
         "                }\n"
         "            }\n"
+        "        case .cancelled, .failed:\n"
+        "            self.aorusVoiceSession?.cancel()\n"
+        "            self.aorusVoiceSession = nil\n"
         "        default:\n"
         "            break\n"
         "        }\n"
@@ -32249,11 +32272,13 @@ def patch_voice_to_text(tg: Path) -> None:
         "    private func aorusInsertVoiceText(_ text: String) {\n"
         "        self.interfaceInteraction?.updateTextInputStateAndMode { current, inputMode in\n"
         "            let ns = NSMutableAttributedString(attributedString: current.inputText)\n"
-        "            let needsSpace = ns.length > 0 && !ns.string.hasSuffix(\" \") && !ns.string.hasSuffix(\"\\n\")\n"
+        "            let lower = min(ns.length, max(0, current.selectionRange.lowerBound))\n"
+        "            let upper = min(ns.length, max(lower, current.selectionRange.upperBound))\n"
+        "            let value = ns.string as NSString\n"
+        "            let needsSpace = lower > 0 && !(value.substring(to: lower).last?.isWhitespace ?? true)\n"
         "            let insertion = needsSpace ? \" \" + text : text\n"
-        "            let range = current.selectionRange\n"
-        "            ns.replaceCharacters(in: NSRange(location: range.lowerBound, length: range.count), with: insertion)\n"
-        "            let newPosition = range.lowerBound + (insertion as NSString).length\n"
+        "            ns.replaceCharacters(in: NSRange(location: lower, length: upper - lower), with: insertion)\n"
+        "            let newPosition = lower + (insertion as NSString).length\n"
         "            return (ChatTextInputState(inputText: ns, selectionRange: newPosition ..< newPosition), inputMode)\n"
         "        }\n"
         "    }\n"
@@ -32263,6 +32288,20 @@ def patch_voice_to_text(tg: Path) -> None:
         t = t.replace(method_anchor, handlers + method_anchor, 1)
     else:
         print("VoiceToText: WARNING method anchor not found")
+
+    t = t.replace(
+        "    deinit {\n",
+        "    deinit {\n"
+        "        if let aorusVoiceSettingsObserver { NotificationCenter.default.removeObserver(aorusVoiceSettingsObserver) }\n",
+        1,
+    )
+    t = t.replace(
+        "        self.dictationStorage?.stopListening()\n",
+        "        self.dictationStorage?.stopListening()\n"
+        "        self.aorusVoiceSession?.cancel()\n"
+        "        self.aorusVoiceSession = nil\n",
+        1,
+    )
 
     t, repairs = repair_voice_layout(t)
     path.write_text(t, encoding="utf-8")

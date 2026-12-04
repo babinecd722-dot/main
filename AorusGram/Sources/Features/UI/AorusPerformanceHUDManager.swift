@@ -9,6 +9,7 @@ private struct AorusPerformanceSnapshot {
     var ramMB: Double
     var cpuPercent: Double
     var fps: Int
+    var maxFPS: Int
     var batteryPercent: Int?
     var batteryCharging: Bool
     var rxBytesPerSecond: UInt64
@@ -17,7 +18,7 @@ private struct AorusPerformanceSnapshot {
     var thermalState: ProcessInfo.ThermalState
 }
 
-private struct AorusPerformanceHUDSettings {
+private struct AorusPerformanceHUDSettings: Equatable {
     var performanceStatsEnabled: Bool
     var performanceShowUptime: Bool
     var performanceShowRAM: Bool
@@ -157,10 +158,10 @@ private final class AorusPerformanceGraphView: UIView {
     }
 
     func append(snapshot: AorusPerformanceSnapshot) {
-        let ramMax = max(1024.0, snapshot.ramMB * 1.35)
+        let ramMax = max(1.0, Double(ProcessInfo.processInfo.physicalMemory) / 1_048_576.0)
         append(&ramSamples, CGFloat(min(1.0, snapshot.ramMB / ramMax)))
         append(&cpuSamples, CGFloat(min(1.0, snapshot.cpuPercent / 100.0)))
-        append(&fpsSamples, CGFloat(min(1.0, Double(snapshot.fps) / 60.0)))
+        append(&fpsSamples, CGFloat(min(1.0, Double(snapshot.fps) / Double(max(1, snapshot.maxFPS)))))
         setNeedsLayout()
     }
 
@@ -205,6 +206,8 @@ private final class AorusPerformanceHUDView: UIView {
     private let stackView = UIStackView()
     private let graphView = AorusPerformanceGraphView()
     private var rows: [String: UILabel] = [:]
+    private var rowOrder: [String] = []
+    private var rowPresentations: [String: RowPresentation] = [:]
     private var graphHeightConstraint: NSLayoutConstraint?
     private var isGraphVisible = false
 
@@ -294,12 +297,17 @@ private final class AorusPerformanceHUDView: UIView {
             visibleKeys.append("thermal")
         }
 
-        for (key, label) in rows where !visibleKeys.contains(key) {
-            stackView.removeArrangedSubview(label)
-            label.removeFromSuperview()
+        if rowOrder != visibleKeys {
+            for key in rowOrder where !visibleKeys.contains(key) {
+                if let label = rows.removeValue(forKey: key) {
+                    stackView.removeArrangedSubview(label)
+                    label.removeFromSuperview()
+                }
+                rowPresentations.removeValue(forKey: key)
+            }
+            rowOrder = visibleKeys
+            reorderVisibleRows(visibleKeys)
         }
-        rows = rows.filter { visibleKeys.contains($0.key) }
-        reorderVisibleRows(visibleKeys)
 
         let graphVisible = settings.needsGraphSamples && !visibleKeys.isEmpty
         if graphVisible != isGraphVisible {
@@ -332,13 +340,23 @@ private final class AorusPerformanceHUDView: UIView {
         stackView.addArrangedSubview(graphView)
     }
 
-    private enum RowStyle {
+    private enum RowStyle: Equatable {
         case normal
         case warning
         case critical
     }
 
+    private struct RowPresentation: Equatable {
+        let title: String
+        let value: String
+        let style: RowStyle
+        let symbol: String?
+    }
+
     private func setRow(_ key: String, title: String, value: String, style: RowStyle, trailingSymbolName: String? = nil) {
+        let presentation = RowPresentation(title: title, value: value, style: style, symbol: trailingSymbolName)
+        guard rowPresentations[key] != presentation else { return }
+        rowPresentations[key] = presentation
         let label = rows[key] ?? makeLabel(key)
         let color: UIColor
         switch style {
@@ -354,7 +372,6 @@ private final class AorusPerformanceHUDView: UIView {
            let attributedText = attributedRow(title: title, value: value, color: color, trailingSymbolName: trailingSymbolName) {
             label.attributedText = attributedText
         } else {
-            label.attributedText = nil
             label.text = "\(title): \(value)"
         }
     }
@@ -448,8 +465,15 @@ public final class AorusPerformanceHUDManager {
     private var fpsWindowStart = CACurrentMediaTime()
     private var currentFPS = 0
     private var scheduledHUDRetryCount = 0
-    private var launchRestorationToken = 0
-    private var previousNetworkBytes: (rx: UInt64, tx: UInt64, time: TimeInterval)?
+    private var hudStartupRetry: DispatchWorkItem?
+    private var hudWidthConstraint: NSLayoutConstraint?
+    private var isHidingHUD = false
+    private var ownsBatteryMonitoring = false
+    private var previousNetworkBytes: (interfaces: [String: NetworkBytes], time: TimeInterval)?
+    private var previousCPU: (seconds: TimeInterval, time: TimeInterval)?
+    private var lastCPU = 0.0
+    private var lastNetworkRate: (rx: UInt64, tx: UInt64) = (0, 0)
+    private var cachedDisk: (bytes: UInt64, time: TimeInterval)?
     private let samplingQueue = DispatchQueue(label: "aorusgram.corePerformanceSampling", qos: .utility)
     private var samplingInFlight = false
     private var samplingToken = 0
@@ -471,11 +495,7 @@ public final class AorusPerformanceHUDManager {
     }
 
     public func restorePersistedHUDAfterLaunch() {
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self._refresh()
-            self.scheduleLaunchRestorationPasses()
-        }
+        refresh()
     }
 
     private func _refresh() {
@@ -497,14 +517,11 @@ public final class AorusPerformanceHUDManager {
 
         let manager = AorusPerformanceHUDSettings.current
         applyHUD(settings: manager)
-        applyCleanup(enabled: manager.ramAutoClean, intervalSeconds: manager.ramCleanInterval)
+        applyCleanup(enabled: manager.ramAutoClean && UIApplication.shared.applicationState != .background, intervalSeconds: manager.ramCleanInterval)
     }
 
     @objc private func onSettingsChanged() {
         refresh()
-        DispatchQueue.main.async { [weak self] in
-            self?.updateSnapshot()
-        }
     }
 
     @objc private func onDidBecomeActive() {
@@ -517,11 +534,10 @@ public final class AorusPerformanceHUDManager {
 
     @objc private func onDidEnterBackground() {
         onMain { [weak self] in
-            self?.samplingQueue.async { [weak self] in self?.previousNetworkBytes = nil }
-            self?.stopDisplayLink()
-            self?.statsTimer?.invalidate()
-            self?.statsTimer = nil
-            self?.discardHUDWindow()
+            guard let self else { return }
+            self.resetHUDSampling()
+            self.applyCleanup(enabled: false, intervalSeconds: 0)
+            self.discardHUDWindow()
         }
     }
 
@@ -538,7 +554,7 @@ public final class AorusPerformanceHUDManager {
     }
 
     private func applyHUD(settings: AorusPerformanceHUDSettings) {
-        if settings.hasVisibleMetric {
+        if settings.hasVisibleMetric && UIApplication.shared.applicationState != .background {
             guard ensureHUD() else {
                 scheduleHUDStartupRetry()
                 return
@@ -555,16 +571,38 @@ public final class AorusPerformanceHUDManager {
                 statsTimer = timer
                 RunLoop.main.add(timer, forMode: .common)
             }
-            UIDevice.current.isBatteryMonitoringEnabled = settings.performanceShowBattery
+            updateBatteryMonitoring(settings.performanceShowBattery)
             updateSnapshot()
         } else {
-            scheduledHUDRetryCount = 0
-            statsTimer?.invalidate()
-            statsTimer = nil
-            stopDisplayLink()
-            UIDevice.current.isBatteryMonitoringEnabled = false
-            launchRestorationToken += 1
+            resetHUDSampling()
             hideHUD()
+        }
+    }
+
+    private func resetHUDSampling() {
+        hudStartupRetry?.cancel()
+        hudStartupRetry = nil
+        scheduledHUDRetryCount = 0
+        if statsTimer != nil {
+            samplingQueue.async { [weak self] in
+                self?.previousNetworkBytes = nil
+                self?.previousCPU = nil
+            }
+        }
+        statsTimer?.invalidate()
+        statsTimer = nil
+        stopDisplayLink()
+        updateBatteryMonitoring(false)
+    }
+
+    private func updateBatteryMonitoring(_ enabled: Bool) {
+        let device = UIDevice.current
+        if enabled && !device.isBatteryMonitoringEnabled {
+            device.isBatteryMonitoringEnabled = true
+            ownsBatteryMonitoring = true
+        } else if !enabled && ownsBatteryMonitoring {
+            device.isBatteryMonitoringEnabled = false
+            ownsBatteryMonitoring = false
         }
     }
 
@@ -583,16 +621,22 @@ public final class AorusPerformanceHUDManager {
         }
         cleanupTimer?.invalidate()
         let timer = Timer(timeInterval: TimeInterval(seconds), repeats: true) { _ in
-            AorusPerformanceHUDManager.performRAMCleanup()
+            DispatchQueue.global(qos: .utility).async {
+                AorusPerformanceHUDManager.performRAMCleanup()
+            }
         }
+        timer.tolerance = min(15, TimeInterval(seconds) * 0.1)
         cleanupTimer = timer
         cleanupIntervalSeconds = seconds
         RunLoop.main.add(timer, forMode: .common)
     }
 
     public static func performRAMCleanup() {
-        URLCache.shared.removeAllCachedResponses()
-        URLSession.shared.configuration.urlCache?.removeAllCachedResponses()
+        let shared = URLCache.shared
+        shared.removeAllCachedResponses()
+        if let sessionCache = URLSession.shared.configuration.urlCache, sessionCache !== shared {
+            sessionCache.removeAllCachedResponses()
+        }
     }
 
     @discardableResult
@@ -620,45 +664,48 @@ public final class AorusPerformanceHUDManager {
             hud.alpha = 0.0
             host.view.addSubview(hud)
             hudView = hud
+            let guide = host.view.safeAreaLayoutGuide
+            let width = hud.widthAnchor.constraint(equalToConstant: 136.0)
+            hudWidthConstraint = width
+            NSLayoutConstraint.activate([
+                hud.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -8.0),
+                hud.topAnchor.constraint(equalTo: guide.topAnchor, constant: 8.0),
+                width,
+            ])
             layoutHUD()
             UIView.animate(withDuration: 0.18) {
                 hud.alpha = 1.0
             }
         } else {
             window?.isHidden = false
+            if isHidingHUD {
+                isHidingHUD = false
+                samplingToken += 1
+                UIView.animate(withDuration: 0.16, delay: 0, options: .beginFromCurrentState, animations: {
+                    self.hudView?.alpha = 1.0
+                })
+            }
             layoutHUD()
         }
+        hudStartupRetry?.cancel()
+        hudStartupRetry = nil
         scheduledHUDRetryCount = 0
         return true
     }
 
     private func scheduleHUDStartupRetry() {
-        guard AorusPerformanceHUDSettings.current.hasVisibleMetric, scheduledHUDRetryCount < 6 else { return }
+        guard AorusPerformanceHUDSettings.current.hasVisibleMetric, hudStartupRetry == nil, scheduledHUDRetryCount < 6 else { return }
         let delays: [TimeInterval] = [0.15, 0.35, 0.75, 1.5, 3.0, 6.0]
         let delay = delays[min(scheduledHUDRetryCount, delays.count - 1)]
         scheduledHUDRetryCount += 1
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+        let retry = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.hudStartupRetry = nil
             guard AorusPerformanceHUDSettings.current.hasVisibleMetric else { return }
-            self?._refresh()
+            self._refresh()
         }
-    }
-
-    private func scheduleLaunchRestorationPasses() {
-        guard AorusPerformanceHUDSettings.current.hasVisibleMetric else { return }
-        launchRestorationToken += 1
-        let token = launchRestorationToken
-        let delays: [TimeInterval] = [0.2, 0.6, 1.2, 2.5, 5.0, 10.0, 20.0, 40.0, 60.0]
-        for delay in delays {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                guard let self,
-                      token == self.launchRestorationToken,
-                      AorusPerformanceHUDSettings.current.hasVisibleMetric else {
-                    return
-                }
-                self._refresh()
-                self.updateSnapshot()
-            }
-        }
+        hudStartupRetry = retry
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: retry)
     }
 
     private func isWindowUsable(_ window: UIWindow) -> Bool {
@@ -683,26 +730,17 @@ public final class AorusPerformanceHUDManager {
     }
 
     private func layoutHUD() {
-        guard let root = window?.rootViewController?.view, let hud = hudView else { return }
-        window?.frame = UIScreen.main.bounds
-        NSLayoutConstraint.deactivate(root.constraints.filter { constraint in
-            constraint.firstItem === hud || constraint.secondItem === hud
-        })
-
-        let guide = root.safeAreaLayoutGuide
+        guard let window, let root = window.rootViewController?.view, let hudWidthConstraint else { return }
+        let screenBounds = window.windowScene?.coordinateSpace.bounds ?? UIScreen.main.bounds
+        if window.frame != screenBounds { window.frame = screenBounds }
         let availableWidth = max(96.0, root.bounds.width - 16.0)
         let preferredWidth: CGFloat = root.bounds.width > root.bounds.height ? 150.0 : 136.0
         let fixedWidth = min(preferredWidth, availableWidth)
-        NSLayoutConstraint.activate([
-            hud.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -8.0),
-            hud.topAnchor.constraint(equalTo: guide.topAnchor, constant: 8.0),
-            hud.widthAnchor.constraint(equalToConstant: fixedWidth),
-        ])
-        root.setNeedsLayout()
-        root.layoutIfNeeded()
+        if hudWidthConstraint.constant != fixedWidth { hudWidthConstraint.constant = fixedWidth }
     }
 
     private func hideHUD() {
+        guard !isHidingHUD else { return }
         guard let hud = hudView else {
             discardHUDWindow()
             return
@@ -711,10 +749,14 @@ public final class AorusPerformanceHUDManager {
             discardHUDWindow()
             return
         }
+        isHidingHUD = true
+        samplingToken += 1
+        let token = samplingToken
         UIView.animate(withDuration: 0.16, animations: {
             hud.alpha = 0.0
         }, completion: { [weak self] _ in
-            self?.discardHUDWindow()
+            guard let self, self.samplingToken == token, self.isHidingHUD else { return }
+            self.discardHUDWindow()
         })
     }
 
@@ -726,6 +768,8 @@ public final class AorusPerformanceHUDManager {
             return
         }
         samplingToken += 1
+        isHidingHUD = false
+        hudWidthConstraint = nil
         hudView?.removeFromSuperview()
         window?.isHidden = true
         window?.rootViewController = nil
@@ -783,31 +827,35 @@ public final class AorusPerformanceHUDManager {
         samplingInFlight = true
         let token = samplingToken
         let fps = currentFPS
+        let maxFPS = window?.windowScene?.screen.maximumFramesPerSecond ?? UIScreen.main.maximumFramesPerSecond
         let battery = settings.performanceShowBattery ? batteryPercent() : nil
         let charging = settings.performanceShowBattery && (UIDevice.current.batteryState == .charging || UIDevice.current.batteryState == .full)
         samplingQueue.async { [weak self, weak hud] in
             guard let self else { return }
-            let snapshot = self.collectSnapshot(settings: settings, fps: fps, battery: battery, charging: charging)
+            let snapshot = self.collectSnapshot(settings: settings, fps: fps, maxFPS: maxFPS, battery: battery, charging: charging)
             DispatchQueue.main.async { [weak self, weak hud] in
                 guard let self else { return }
                 self.samplingInFlight = false
                 guard token == self.samplingToken, let hud, self.hudView === hud,
-                      UIApplication.shared.applicationState == .active else { return }
+                      UIApplication.shared.applicationState == .active,
+                      settings == AorusPerformanceHUDSettings.current else { return }
                 hud.update(snapshot: snapshot, settings: settings, l10n: AorusPerformanceHUDL10n.current)
-                self.layoutHUD()
             }
         }
     }
 
-    private func collectSnapshot(settings: AorusPerformanceHUDSettings, fps: Int, battery: Int?, charging: Bool) -> AorusPerformanceSnapshot {
+    private func collectSnapshot(settings: AorusPerformanceHUDSettings, fps: Int, maxFPS: Int, battery: Int?, charging: Bool) -> AorusPerformanceSnapshot {
         let needsRAM = settings.performanceShowRAM
         let needsCPU = settings.performanceShowCPU
+        if !needsCPU { previousCPU = nil }
+        if !settings.performanceShowNetwork { previousNetworkBytes = nil }
         let network: (rx: UInt64, tx: UInt64) = settings.performanceShowNetwork ? networkRate() : (0, 0)
         return AorusPerformanceSnapshot(
             uptimeSeconds: settings.performanceShowUptime ? ProcessInfo.processInfo.systemUptime : 0,
             ramMB: needsRAM ? memoryFootprintMB() : 0.0,
             cpuPercent: needsCPU ? processCPUPercent() : 0.0,
             fps: settings.needsFPSSampling ? fps : 0,
+            maxFPS: maxFPS,
             batteryPercent: battery,
             batteryCharging: charging,
             rxBytesPerSecond: network.rx,
@@ -830,35 +878,23 @@ public final class AorusPerformanceHUDManager {
     }
 
     private func processCPUPercent() -> Double {
-        var threadList: thread_act_array_t?
-        var threadCount = mach_msg_type_number_t(0)
-        guard task_threads(mach_task_self_, &threadList, &threadCount) == KERN_SUCCESS,
-              let threads = threadList else {
-            return 0.0
+        var usage = rusage()
+        guard getrusage(RUSAGE_SELF, &usage) == 0 else { return 0 }
+        let seconds = Double(usage.ru_utime.tv_sec) + Double(usage.ru_stime.tv_sec)
+        let microseconds = Double(usage.ru_utime.tv_usec) + Double(usage.ru_stime.tv_usec)
+        let total = seconds + microseconds / 1_000_000.0
+        let now = CACurrentMediaTime()
+        guard let previous = previousCPU else {
+            previousCPU = (total, now)
+            lastCPU = 0
+            return lastCPU
         }
-        defer {
-            // The array and the send rights returned by task_threads have separate owners.
-            for index in 0 ..< Int(threadCount) {
-                mach_port_deallocate(mach_task_self_, threads[index])
-            }
-            let size = vm_size_t(Int(threadCount) * MemoryLayout<thread_t>.stride)
-            vm_deallocate(mach_task_self_, vm_address_t(UInt(bitPattern: threads)), size)
-        }
-
-        var total: Double = 0.0
-        for i in 0 ..< Int(threadCount) {
-            var info = thread_basic_info_data_t()
-            var count = mach_msg_type_number_t(THREAD_INFO_MAX)
-            let result = withUnsafeMutablePointer(to: &info) { ptr -> kern_return_t in
-                ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { rebound in
-                    thread_info(threads[i], thread_flavor_t(THREAD_BASIC_INFO), rebound, &count)
-                }
-            }
-            if result == KERN_SUCCESS && (info.flags & TH_FLAGS_IDLE) == 0 {
-                total += Double(info.cpu_usage) / Double(TH_USAGE_SCALE) * 100.0
-            }
-        }
-        return min(100.0, max(0.0, total))
+        let elapsed = now - previous.time
+        guard elapsed >= 0.25 else { return lastCPU }
+        previousCPU = (total, now)
+        let capacity = elapsed * Double(max(1, ProcessInfo.processInfo.activeProcessorCount))
+        lastCPU = min(100.0, max(0.0, (total - previous.seconds) / capacity * 100.0))
+        return lastCPU
     }
 
     private func batteryPercent() -> Int? {
@@ -867,46 +903,75 @@ public final class AorusPerformanceHUDManager {
         return Int((level * 100.0).rounded())
     }
 
-    private func networkRate() -> (rx: UInt64, tx: UInt64) {
-        let totals = networkTotals()
-        let now = Date().timeIntervalSince1970
-        defer { previousNetworkBytes = (totals.rx, totals.tx, now) }
-        guard let previous = previousNetworkBytes else { return (0, 0) }
-        let elapsed = max(0.25, now - previous.time)
-        let rx = totals.rx >= previous.rx ? UInt64(Double(totals.rx - previous.rx) / elapsed) : 0
-        let tx = totals.tx >= previous.tx ? UInt64(Double(totals.tx - previous.tx) / elapsed) : 0
-        return (rx, tx)
+    private struct NetworkBytes {
+        let rx: UInt32
+        let tx: UInt32
+
+        static func delta(_ current: UInt32, _ previous: UInt32) -> UInt64 {
+            if current >= previous {
+                return UInt64(current - previous)
+            }
+            // The kernel's link counters are 32-bit. A decrease elsewhere is a reset.
+            if previous > UInt32.max - (UInt32.max / 8), current < UInt32.max / 8 {
+                return UInt64(current &- previous)
+            }
+            return 0
+        }
     }
 
-    private func networkTotals() -> (rx: UInt64, tx: UInt64) {
-        var addressList: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&addressList) == 0, let first = addressList else { return (0, 0) }
-        defer { freeifaddrs(addressList) }
-
+    private func networkRate() -> (rx: UInt64, tx: UInt64) {
+        let now = CACurrentMediaTime()
+        if let previous = previousNetworkBytes, now - previous.time < 0.25 {
+            return lastNetworkRate
+        }
+        let interfaces = networkTotals()
+        defer { previousNetworkBytes = (interfaces, now) }
+        guard let previous = previousNetworkBytes else {
+            lastNetworkRate = (0, 0)
+            return lastNetworkRate
+        }
         var rx: UInt64 = 0
         var tx: UInt64 = 0
+        for (name, counters) in interfaces {
+            guard let before = previous.interfaces[name] else { continue }
+            rx += NetworkBytes.delta(counters.rx, before.rx)
+            tx += NetworkBytes.delta(counters.tx, before.tx)
+        }
+        let elapsed = now - previous.time
+        lastNetworkRate = (UInt64(Double(rx) / elapsed), UInt64(Double(tx) / elapsed))
+        return lastNetworkRate
+    }
+
+    private func networkTotals() -> [String: NetworkBytes] {
+        var addressList: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&addressList) == 0, let first = addressList else { return [:] }
+        defer { freeifaddrs(addressList) }
+
+        var totals: [String: NetworkBytes] = [:]
         var cursor: UnsafeMutablePointer<ifaddrs>? = first
         while let ptr = cursor {
             let interface = ptr.pointee
-            if let addr = interface.ifa_addr, addr.pointee.sa_family == UInt8(AF_LINK) {
-                let name = String(cString: interface.ifa_name)
-                if !name.hasPrefix("lo"), let data = interface.ifa_data {
-                    let counters = data.assumingMemoryBound(to: if_data.self).pointee
-                    rx += UInt64(counters.ifi_ibytes)
-                    tx += UInt64(counters.ifi_obytes)
-                }
-            }
             cursor = interface.ifa_next
+            guard let addr = interface.ifa_addr, addr.pointee.sa_family == UInt8(AF_LINK),
+                  let namePointer = interface.ifa_name, let data = interface.ifa_data else { continue }
+            let name = String(cString: namePointer)
+            // Wi-Fi, Ethernet and cellular uplinks exclude the VPN's second copy of the same bytes.
+            guard name.hasPrefix("en") || name.hasPrefix("pdp_ip") else { continue }
+            let counters = data.assumingMemoryBound(to: if_data.self).pointee
+            totals[name] = NetworkBytes(rx: UInt32(truncatingIfNeeded: counters.ifi_ibytes), tx: UInt32(truncatingIfNeeded: counters.ifi_obytes))
         }
-        return (rx, tx)
+        return totals
     }
 
     private func freeDiskBytes() -> UInt64 {
+        let now = CACurrentMediaTime()
+        if let cachedDisk, now - cachedDisk.time < 10.0 { return cachedDisk.bytes }
         let path = NSHomeDirectory()
         guard let attrs = try? FileManager.default.attributesOfFileSystem(forPath: path),
               let free = attrs[.systemFreeSize] as? NSNumber else {
             return 0
         }
+        cachedDisk = (free.uint64Value, now)
         return free.uint64Value
     }
 }

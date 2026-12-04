@@ -480,6 +480,7 @@ private struct AorusState: Equatable {
     var profileLinkTargetName: String
     var formattingPanel: Bool
     var autoFormatStyle: String
+    var voiceToText: Bool
     var phoneSpoof: Bool
     var anonymousNumber: Bool
     var phoneSpoofNumber: String
@@ -825,6 +826,7 @@ private func aorusPageEntries(_ page: AorusPage, state: AorusState, l10n: AorusL
         b.block(aorusL("ТЕКСТ", "TEXT"))
         b.toggle("formattingPanel", icon("textformat"), aorusL("Панель форматирования", "Formatting Panel"), aorusL("Кнопки стилей текста над клавиатурой", "Text style buttons above the keyboard"), \.formattingPanel, state)
         b.screen("autoFormat", icon("bold.italic.underline"), aorusL("Стиль по умолчанию", "Default Text Style"), aorusL("Применяется ко всему, что ты отправляешь", "Applied to everything you send"), .autoFormat, isOn: state.autoFormatStyle != aorusAutoFormatOff, value: state.autoFormatStyle != aorusAutoFormatOff ? aorusAutoFormatLabel(state.autoFormatStyle, strings) : nil)
+        b.toggle("voiceToText", icon("waveform"), aorusL("Голос в текст", "Voice to Text"), aorusL("Удерживай кнопку с волной в поле сообщения и говори. Отпусти, чтобы вставить текст, или смахни вверх для отмены.", "Hold the waveform button in the composer to dictate. Release to insert the text, or swipe up to cancel."), \.voiceToText, state)
         b.toggle("editLocally", icon("square.and.pencil"), l10n.editLocally, aorusL("Меняет текст сообщения только на твоём устройстве", "Changes a message's text only on your device"), \.editLocally, state)
         b.toggle("messageSeconds", icon("clock.fill"), l10n.messageSeconds, aorusL("Время отправки с точностью до секунды", "Send time down to the second"), \.messageSeconds, state)
         b.toggle("profileLink", icon("person.crop.circle.badge.checkmark"), aorusL("Гиперссылка на профиль", "Profile Link"), aorusL("Весь текст сообщения становится ссылкой на профиль", "The whole message becomes a link to a profile"), \.profileLink, state)
@@ -1293,6 +1295,7 @@ private func aorusStoredState(accountId: Int64) -> AorusState {
         profileLinkTargetName: UserDefaults.standard.string(forKey: "aorusgram_profile_link_target_name") ?? "",
         formattingPanel:    UserDefaults.standard.bool(forKey: "aorusgram_formatting_panel"),
         autoFormatStyle:    aorusAutoFormatStyle(),
+        voiceToText:        AorusVoiceToText.isRequested,
         phoneSpoof:         AorusPhoneSpoofStore.isEnabled,
         anonymousNumber:    AorusPhoneSpoofStore.isAnonymous,
         phoneSpoofNumber:   AorusPhoneSpoofStore.isEnabled ? AorusPhoneSpoofStore.ensureNumber() : "",
@@ -1404,6 +1407,7 @@ private func aorusSettingsPageController(context: AccountContext, shortcutRoutes
         \.anonymousStickers: { UserDefaults.standard.set($0, forKey: "aorusgram_anonymous_stickers_enabled") },
         \.profileLink: { UserDefaults.standard.set($0, forKey: "aorusgram_profile_link_enabled") },
         \.formattingPanel: { UserDefaults.standard.set($0, forKey: "aorusgram_formatting_panel") },
+        \.voiceToText: { AorusVoiceToText.isRequested = $0 },
         \.phoneSpoof: { AorusPhoneSpoofStore.setEnabled($0) },
         \.anonymousNumber: { value in AorusPhoneSpoofStore.setAnonymous(value) },
         \.mediaMetadata: { UserDefaults.standard.set($0, forKey: "aorusgram_media_metadata_enabled") },

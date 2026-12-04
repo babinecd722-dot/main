@@ -1842,17 +1842,35 @@ def _patch_lens(tg: Path) -> None:
     text = _read(path)
     text = _edit(
         text,
+        "public init(kind: Kind, backgroundTintColor: GlassBackgroundView.TintColor = GlassBackgroundView.TintColor(kind: .panel))",
+        "public init(kind: Kind, backgroundTintColor: GlassBackgroundView.TintColor = GlassBackgroundView.TintColor(kind: .panel), aorusUsesNativeAppearance: Bool = false)",
+        "native lens appearance for opt-in surfaces",
+    )
+    text = _edit(
+        text,
         "        if #available(iOS 26.0, *) {\n",
-        "        if #available(iOS 26.0, *), !AorusOldInterface.isEnabled { // " + MARK + "\n",
+        "        if #available(iOS 26.0, *), !AorusOldInterface.isEnabled || aorusUsesNativeAppearance { // " + MARK + "\n",
         "lens",
+    )
+    text = _edit(
+        text, "self.backgroundView = GlassBackgroundView()",
+        "self.backgroundView = GlassBackgroundView(frame: .zero, aorusUsesNativeAppearance: aorusUsesNativeAppearance)",
+        "opt-in lens background",
     )
     path.write_text(text, encoding="utf-8")
 
     path = tg / "submodules/TelegramUI/Components/GlassBackgroundComponent/Sources/GlassBackgroundComponent.swift"
     text = _read(path)
     native = "    public override init(frame: CGRect) {\n        if #available(iOS 26.0, *), !GlassBackgroundView.useCustomGlassImpl {"
-    classic = """    public override init(frame: CGRect) {
-        if AorusOldInterface.isEnabled {
+    classic = """    private let aorusUsesNativeAppearance: Bool
+
+    public override convenience init(frame: CGRect) {
+        self.init(frame: frame, aorusUsesNativeAppearance: false)
+    }
+
+    public init(frame: CGRect, aorusUsesNativeAppearance: Bool) {
+        self.aorusUsesNativeAppearance = aorusUsesNativeAppearance
+        if AorusOldInterface.isEnabled && !aorusUsesNativeAppearance {
             self.legacyView = nil
             self.legacyHighlightContainerView = nil
             self.legacyHighlightClippingContext = nil
@@ -1864,16 +1882,74 @@ def _patch_lens(tg: Path) -> None:
         } else if #available(iOS 26.0, *), !GlassBackgroundView.useCustomGlassImpl {"""
     text = _edit(text, native, classic, "plain classic background construction")
     native = "    public init(spacing: CGFloat = 7.0) {\n        self.spacing = spacing\n        if #available(iOS 26.0, *), !GlassBackgroundView.useCustomGlassImpl {"
-    classic = "    public init(spacing: CGFloat = 7.0) {\n        self.spacing = spacing\n        if #available(iOS 26.0, *), !AorusOldInterface.isEnabled, !GlassBackgroundView.useCustomGlassImpl {"
+    classic = "    public init(spacing: CGFloat = 7.0, aorusUsesNativeAppearance: Bool = false) {\n        self.spacing = spacing\n        if #available(iOS 26.0, *), !AorusOldInterface.isEnabled || aorusUsesNativeAppearance, !GlassBackgroundView.useCustomGlassImpl {"
     text = _edit(text, native, classic, "plain classic container construction")
     text = _edit(text, "        if let filter = CALayer.luminanceToAlpha() {",
-                 "        if !AorusOldInterface.isEnabled, let filter = CALayer.luminanceToAlpha() {",
+                 "        if !AorusOldInterface.isEnabled || aorusUsesNativeAppearance, let filter = CALayer.luminanceToAlpha() {",
                  "classic backgrounds do not allocate the unused glass mask filter")
+    text = _edit(
+        text,
+        "    init(maskContentView: UIView) {\n",
+        "    private let aorusUsesNativeAppearance: Bool\n\n"
+        "    init(maskContentView: UIView, aorusUsesNativeAppearance: Bool) {\n"
+        "        self.aorusUsesNativeAppearance = aorusUsesNativeAppearance\n",
+        "preserve the native glass mask",
+    )
+    text = _edit(
+        text, "ContentContainer(maskContentView: self.maskContentView)",
+        "ContentContainer(maskContentView: self.maskContentView, aorusUsesNativeAppearance: aorusUsesNativeAppearance)",
+        "apply the mask mode to the glass content",
+    )
     text = _edit(text, "        if let subview = subview as? GlassBackgroundView.ContentView {",
-                 "        if !AorusOldInterface.isEnabled, let subview = subview as? GlassBackgroundView.ContentView {",
+                 "        if !AorusOldInterface.isEnabled || self.aorusUsesNativeAppearance, let subview = subview as? GlassBackgroundView.ContentView {",
                  "classic content does not mount or access unused tint masks", count=2)
     path.write_text(text, encoding="utf-8")
 
+    path = tg / "submodules/TelegramUI/Components/TabBarComponent/Sources/TabBarComponent.swift"
+    text = _read(path)
+    text = _edit(
+        text, "    public let usesSystemLayout: Bool\n",
+        "    public let usesSystemLayout: Bool\n"
+        "    private let aorusUsesNativeAppearance: Bool\n",
+        "native market bar appearance field",
+    )
+    text = _edit(
+        text, "        usesSystemLayout: Bool = true\n",
+        "        usesSystemLayout: Bool = true,\n"
+        "        aorusUsesNativeAppearance: Bool = false\n",
+        "native market bar appearance option",
+    )
+    text = _edit(
+        text, "        self.usesSystemLayout = usesSystemLayout\n",
+        "        self.usesSystemLayout = usesSystemLayout\n"
+        "        self.aorusUsesNativeAppearance = aorusUsesNativeAppearance\n",
+        "store the native market bar appearance",
+    )
+    text = _edit(
+        text, "        if lhs.usesSystemLayout != rhs.usesSystemLayout {\n",
+        "        if lhs.usesSystemLayout != rhs.usesSystemLayout || lhs.aorusUsesNativeAppearance != rhs.aorusUsesNativeAppearance {\n",
+        "compare tab bar appearance",
+    )
+    text = _edit(
+        text,
+        "        public override init(frame: CGRect) {\n"
+        "            self.backgroundContainer = GlassBackgroundContainerView()\n"
+        "            self.liquidLensView = LiquidLensView(kind: .externalContainer, backgroundTintColor: GlassBackgroundView.TintColor(kind: .untinted))",
+        "        public override convenience init(frame: CGRect) {\n"
+        "            self.init(frame: frame, aorusUsesNativeAppearance: false)\n"
+        "        }\n\n"
+        "        fileprivate init(frame: CGRect, aorusUsesNativeAppearance: Bool) {\n"
+        "            self.backgroundContainer = GlassBackgroundContainerView(aorusUsesNativeAppearance: aorusUsesNativeAppearance)\n"
+        "            self.liquidLensView = LiquidLensView(kind: .externalContainer, backgroundTintColor: GlassBackgroundView.TintColor(kind: .untinted), aorusUsesNativeAppearance: aorusUsesNativeAppearance)",
+        "leave native glass intact for the plugin bar",
+    )
+    text = _edit(
+        text,
+        "    public func makeView() -> View {\n        return View(frame: CGRect())\n",
+        "    public func makeView() -> View {\n        return View(frame: CGRect(), aorusUsesNativeAppearance: self.aorusUsesNativeAppearance)\n",
+        "instantiate the native plugin tab bar",
+    )
+    path.write_text(text, encoding="utf-8")
 
 def _patch_context_menus(tg: Path) -> None:
     # 12.0's menu: rounded by 14 points, the pressed row lit edge to edge.
@@ -4129,7 +4205,7 @@ def verify_old_interface(tg: Path) -> list[str]:
             "self.contentContainer.updateClassicTheme(color: menuColor, enableBlur: false)",
         ],
         "submodules/TelegramUI/Components/LensTransition/Sources/LensTransitionContainer.swift": ["(AorusOldInterface.isEnabled ? AorusOldInterface.menuColor(dark: isDark) : nil).map {"],
-        "submodules/TelegramUI/Components/LiquidLens/Sources/LiquidLensView.swift": ["if #available(iOS 26.0, *), !AorusOldInterface.isEnabled {"],
+        "submodules/TelegramUI/Components/LiquidLens/Sources/LiquidLensView.swift": ["if #available(iOS 26.0, *), !AorusOldInterface.isEnabled || aorusUsesNativeAppearance {"],
         "submodules/UndoUI/Sources/UndoOverlayControllerNode.swift": ["self.panelNode.cornerRadius = AorusOldInterface.isEnabled ? 14.0 : 25.0"],
         "submodules/SolidRoundedButtonNode/Sources/SolidRoundedButtonNode.swift": ["self.glass = glass && !AorusOldInterface.isEnabled"],
         "submodules/Display/Source/NavigationBar.swift": ["public var aorusClassicBackgroundColor: UIColor?", "public var aorusClassicEnableBlur: Bool = true"],
