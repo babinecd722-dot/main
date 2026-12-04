@@ -1907,6 +1907,8 @@ def _patch_lens(tg: Path) -> None:
 
     path = tg / "submodules/TelegramUI/Components/TabBarComponent/Sources/TabBarComponent.swift"
     text = _read(path)
+    if "        aorusUsesNativeAppearance: Bool = false\n" in text:
+        return
     text = _edit(
         text, "    public let usesSystemLayout: Bool\n",
         "    public let usesSystemLayout: Bool\n"
