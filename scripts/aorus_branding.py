@@ -32010,8 +32010,7 @@ def patch_voice_to_text(tg: Path) -> None:
     t = path.read_text(encoding="utf-8")
 
     voice_width_block = (
-        "        let aorusVoiceDictationEnabled = AorusVoiceToText.isEnabled\n"
-        "        if aorusVoiceDictationEnabled {\n"
+        "        if AorusVoiceToText.isEnabled {\n"
         "            if firstButton {\n"
         "                firstButton = false\n"
         "                accessoryButtonsWidth += self.accessoryButtonInset\n"
@@ -32155,7 +32154,7 @@ def patch_voice_to_text(tg: Path) -> None:
         "                self?.requestLayout(transition: .immediate)\n"
         "            }\n"
         "        }\n"
-        "        if aorusVoiceDictationEnabled {\n"
+        "        if AorusVoiceToText.isEnabled {\n"
         "            let aorusVoiceButton: (button: HighlightTrackingButton, icon: UIImageView)\n"
         "            if let current = self.aorusVoiceButton {\n"
         "                aorusVoiceButton = current\n"
