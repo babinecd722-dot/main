@@ -14,12 +14,9 @@ public struct PeerId: Equatable { let value: Int64; init(_ value: Int64) { self.
 public struct TestPeer { let id: PeerId }
 public struct EnginePeer { let peer: TestPeer; init(_ peer: TestPeer) { self.peer = peer } }
 public final class Transaction { public func getPeer(_ id: PeerId) -> TestPeer? { TestPeer(id: id) } }
-public struct StarGift: Codable {
-    let slug: String
-    static func unique(_ slug: String) -> StarGift { StarGift(slug: slug) }
-}
+public struct StarGift: Codable { let slug: String }
 public struct StarsAmount { let value: Int64; let nanos: Int32 }
-public struct CurrencyAmount { public enum Currency: Equatable { case stars, ton }; let amount: StarsAmount; let currency: Currency }
+public struct CurrencyAmount { public enum Currency { case stars, ton }; let amount: StarsAmount; let currency: Currency }
 public enum StarsTransactionsContext { public enum Mode { case all, incoming, outgoing } }
 public struct StarsRevenueStats {
     enum Graph { case Empty }
@@ -115,6 +112,9 @@ def native_checkout(source: Path) -> str:
     if "if aorusOnchainSale, !aorusUseLocalGram" not in buy or "else if currency == .ton && paysGramsFromWallet" not in buy:
         raise RuntimeError("Real wallet entry points must stay separate from the local checkout")
     return r'''
+extension StarGift {
+    static func unique(_ slug: String) -> StarGift { StarGift(slug: slug) }
+}
 enum GiftMessageScreen {
     struct Result {
         let text: String?
