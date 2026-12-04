@@ -50,7 +50,18 @@ def check_refinements(tg, swiftc='swiftc'):
     assert highlight_layout.index('self.rightHighlightNode.frame = ') < highlight_layout.index('self.aorusFadeSideHighlights(size: size)'), 'held edge fade follows the highlight frames'
     fade = block(avatars, '    private func aorusFadeSideHighlights(size: CGSize)')
     assert 'self.bottomShadowNode.frame' in fade and 'layer.mask = nil' in fade, 'held edge fade ends with the page block and leaves stock untouched'
+    prepare = block(picker, '    public func aorusPrepareAttachmentDraft(')
+    debounce = 'DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)'
+    assert prepare.count(debounce) == 1, 'draft preparation uses the main queue debounce'
     gate = '''import Foundation
+var scheduledDraftWork: [DispatchWorkItem] = []
+func runScheduledDraftWork() {
+    let pending = scheduledDraftWork
+    scheduledDraftWork.removeAll()
+    for work in pending where !work.isCancelled {
+        work.perform()
+    }
+}
 final class GateView { var isUserInteractionEnabled = true }
 final class NativeDraftGate {
     var view = GateView()
@@ -64,7 +75,7 @@ final class NativeDraftGate {
     private var aorusPersistenceFailureWaiters: [() -> Void] = []
     private var aorusAttachmentPersistenceStarted = false
     private var aorusAttachmentPersistenceFinished = false
-''' + block(picker, '    public func aorusPrepareAttachmentDraft(') + block(picker, '    public func aorusRequestAttachmentPersistence(') + '\n}\n' + GATE_TESTS
+''' + prepare.replace(debounce, 'scheduledDraftWork.append(work)') + block(picker, '    public func aorusRequestAttachmentPersistence(') + '\n}\n' + GATE_TESTS
     adapter = (tg / 'submodules/MediaPickerUI/Sources/AorusAttachmentDraftPicker.swift').read_text()
     start = adapter.index('        let keys: [String] = items.compactMap')
     end = adapter.index('        let basePath = ', start)
@@ -311,13 +322,12 @@ enum AorusGlassProfileTint {
 GATE_TESTS = r'''
 var checks = 0
 func expect(_ value: Bool, _ label: String) { checks += 1; if !value { fatalError(label) } }
-func wait(_ duration: Double) { RunLoop.current.run(until: Date().addingTimeInterval(duration)) }
 let gate = NativeDraftGate()
 var calls = 0, callbacks: [(Bool) -> Void] = [], closed = 0
 gate.aorusPersistAttachmentDraft = { completion in calls += 1; callbacks.append(completion) }
 gate.aorusPrepareAttachmentDraft(); gate.aorusPrepareAttachmentDraft(); gate.aorusPrepareAttachmentDraft()
 expect(calls == 0, "rapid native selection updates are debounced")
-wait(0.4)
+runScheduledDraftWork()
 expect(calls == 1 && gate.view.isUserInteractionEnabled, "one background preparation keeps gallery interaction enabled")
 gate.aorusRequestAttachmentPersistence { closed += 1 }
 gate.aorusRequestAttachmentPersistence { closed += 1 }
@@ -328,7 +338,8 @@ callbacks.removeFirst()(true)
 expect(closed == 2 && gate.view.isUserInteractionEnabled, "all dismissal waiters run once after save")
 gate.aorusRequestAttachmentPersistence { closed += 1 }
 expect(calls == 2 && closed == 3, "an already committed selection does not write another draft")
-gate.aorusPrepareAttachmentDraft(); wait(0.4)
+gate.aorusPrepareAttachmentDraft()
+runScheduledDraftWork()
 expect(calls == 3, "new selection invalidates the previous finished snapshot")
 callbacks.removeFirst()(true)
 var failed = 0
@@ -341,11 +352,12 @@ callbacks.removeFirst()(true)
 expect(closed == 4 && calls == 5 && failed == 1, "retry completes one final dismissal")
 gate.aorusPrepareAttachmentDraft()
 gate.aorusPresentDraftGallery = {}
-wait(0.4)
+runScheduledDraftWork()
 expect(calls == 5, "a picker marked as an editor after its restore asked for a save never writes one")
 gate.aorusPresentDraftGallery = nil
 gate.aorusHasSentAttachmentSelection = true
-gate.aorusPrepareAttachmentDraft(); wait(0.4)
+gate.aorusPrepareAttachmentDraft()
+runScheduledDraftWork()
 gate.aorusRequestAttachmentPersistence { closed += 1 }
 expect(calls == 5 && closed == 5, "sent selection cannot reappear as a prepared draft")
 print("Native draft dismissal gate passed: \(checks) assertions")

@@ -27,10 +27,15 @@ def check_license_refresh(repo, swiftc, work):
         "private func refresh(automatic:", "private func runQueuedRefresh()",
     )).replace("private func refresh(", "func refresh(", 1)
     methods = methods.replace("ProcessInfo.processInfo.systemUptime", "fixtureUptime")
+    methods = methods.replace("DispatchQueue.main.async {", "enqueueFixtureCompletion {")
     fixture = work / "LicenseRefresh.swift"
     fixture.write_text('''
 import Foundation
 var fixtureUptime: TimeInterval = 100
+var fixtureCompletions: [() -> Void] = []
+func enqueueFixtureCompletion(_ completion: @escaping () -> Void) {
+    fixtureCompletions.append(completion)
+}
 enum SubscriptionConfig {
     static let requestDeadline: TimeInterval = 25
     static let automaticRetryInterval: TimeInterval = 60
@@ -54,7 +59,10 @@ final class LicenseAPIClient {
         let callback = completion
         completion = nil
         callback?(.failure(NSError(domain: "fixture", code: 1)))
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02))
+        while !fixtureCompletions.isEmpty {
+            let completion = fixtureCompletions.removeFirst()
+            completion()
+        }
     }
 }
 final class Gate {
