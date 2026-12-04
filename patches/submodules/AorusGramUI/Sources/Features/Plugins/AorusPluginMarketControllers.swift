@@ -376,23 +376,40 @@ final class AorusPluginModeSwitch: UIControl {
     private static let liftedLensScale: CGFloat = 1.1
     private static let liftedContentScale: CGFloat = 1.08
 
-    private struct Segment {
+    private final class SegmentLabel: UILabel {
+        var activate: (() -> Bool)?
+
+        override func accessibilityActivate() -> Bool {
+            return activate?() ?? false
+        }
+    }
+
+    private struct SegmentContent {
         let container: UIView
         let icon: UIImageView
-        let label: UILabel
+        let label: SegmentLabel
+    }
+
+    private struct Segment {
+        let regular: SegmentContent
+        let selected: SegmentContent
     }
 
     /// A held finger: where the lens and the finger started, where the lens is now, and the
     /// segment under it.
     private struct Drag {
-        var startCenter: CGFloat
-        var startLocation: CGFloat
+        let startCenter: CGFloat
+        let startLocation: CGFloat
         var center: CGFloat
         var hovered: Int
+        var followsFinger = false
     }
 
     private let glass: UIView & AorusPluginGlassBackground
     private let lens = UIView()
+    private let selectedContent = UIView()
+    private let lensMask = UIView()
+    private var glassLayout: (size: CGSize, isDark: Bool)?
     private var segments: [Segment] = []
     private var theme: PresentationTheme
     private var drag: Drag?
@@ -412,19 +429,35 @@ final class AorusPluginModeSwitch: UIControl {
         lens.layer.shadowRadius = 8
         lens.layer.shadowOpacity = 0
         addSubview(lens)
-        for item in items {
-            let container = UIView()
-            container.isUserInteractionEnabled = false
-            let icon = UIImageView(image: UIImage(systemName: item.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)))
-            icon.contentMode = .center
-            let label = UILabel()
-            label.text = item.title
-            label.font = aorusUIFont(15, .semibold)
-            container.addSubview(icon)
-            container.addSubview(label)
-            addSubview(container)
-            segments.append(Segment(container: container, icon: icon, label: label))
+        selectedContent.isUserInteractionEnabled = false
+        selectedContent.accessibilityElementsHidden = true
+        lensMask.backgroundColor = .white
+        selectedContent.mask = lensMask
+        for (index, item) in items.enumerated() {
+            func makeContent() -> SegmentContent {
+                let container = UIView()
+                container.isUserInteractionEnabled = false
+                let icon = UIImageView(image: UIImage(systemName: item.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)))
+                icon.contentMode = .center
+                let label = SegmentLabel()
+                label.text = item.title
+                label.font = aorusUIFont(15, .semibold)
+                container.addSubview(icon)
+                container.addSubview(label)
+                return SegmentContent(container: container, icon: icon, label: label)
+            }
+            let regular = makeContent()
+            let selected = makeContent()
+            regular.label.activate = { [weak self] in
+                guard let self else { return false }
+                self.selectFromUser(index)
+                return true
+            }
+            addSubview(regular.container)
+            selectedContent.addSubview(selected.container)
+            segments.append(Segment(regular: regular, selected: selected))
         }
+        addSubview(selectedContent)
         isAccessibilityElement = false
         let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
         press.minimumPressDuration = 0
@@ -436,7 +469,7 @@ final class AorusPluginModeSwitch: UIControl {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func segmentWidth(_ index: Int) -> CGFloat {
-        let label = segments[index].label
+        let label = segments[index].regular.label
         return ceil(label.intrinsicContentSize.width) + 18 + 6 + 28
     }
 
@@ -471,40 +504,53 @@ final class AorusPluginModeSwitch: UIControl {
         return max(0, frames.count - 1)
     }
 
+    /// The presentation frame moves between the centers and widths of the two segments.
+    /// A mask over the selected copy gives each letter and glyph the color under the lens.
+    private func lensGeometry(at x: CGFloat, in frames: [CGRect]) -> (center: CGFloat, width: CGFloat) {
+        guard let first = frames.first, let last = frames.last else { return (0, 0) }
+        let center = min(max(x, first.midX), last.midX)
+        for (left, right) in zip(frames, frames.dropFirst()) where center <= right.midX {
+            let fraction = (center - left.midX) / max(1, right.midX - left.midX)
+            return (center, left.width + (right.width - left.width) * fraction)
+        }
+        return (center, last.width)
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         let (capsule, frames) = layoutFrames()
+        let isDark = theme.aorusGlassListTheme.overallDarkAppearance
         glass.frame = capsule
-        glass.updateGlass(size: capsule.size, cornerRadius: capsule.height / 2, isDark: theme.aorusGlassListTheme.overallDarkAppearance)
-        let lifted = drag?.hovered
+        if glassLayout?.size != capsule.size || glassLayout?.isDark != isDark {
+            glassLayout = (capsule.size, isDark)
+            glass.updateGlass(size: capsule.size, cornerRadius: capsule.height / 2, isDark: isDark)
+        }
+        selectedContent.frame = bounds
+        guard frames.indices.contains(selectedIndex) else { return }
+        let geometry = lensGeometry(at: drag?.center ?? frames[selectedIndex].midX, in: frames)
         for (index, segment) in segments.enumerated() {
             let frame = frames[index]
-            // Bounds and center, not frame: the segment under a held lens is scaled.
-            segment.container.bounds = CGRect(origin: .zero, size: frame.size)
-            segment.container.center = CGPoint(x: frame.midX, y: frame.midY)
-            let labelWidth = ceil(segment.label.intrinsicContentSize.width)
-            let contentWidth = 18 + 6 + labelWidth
-            let start = (frame.width - contentWidth) / 2
-            segment.icon.frame = CGRect(x: start, y: 0, width: 18, height: frame.height)
-            segment.label.frame = CGRect(x: start + 24, y: 0, width: labelWidth, height: frame.height)
-            segment.container.transform = index == lifted ? CGAffineTransform(scaleX: Self.liftedContentScale, y: Self.liftedContentScale) : .identity
+            let labelWidth = ceil(segment.regular.label.intrinsicContentSize.width)
+            let start = (frame.width - (18 + 6 + labelWidth)) / 2
+            let influence = max(0, 1 - abs(frame.midX - geometry.center) / max(1, (frame.width + geometry.width) / 2))
+            let scale = drag == nil ? 1 : 1 + (Self.liftedContentScale - 1) * influence
+            for content in [segment.regular, segment.selected] {
+                content.container.bounds = CGRect(origin: .zero, size: frame.size)
+                content.container.center = CGPoint(x: frame.midX, y: frame.midY)
+                content.icon.frame = CGRect(x: start, y: 0, width: 18, height: frame.height)
+                content.label.frame = CGRect(x: start + 24, y: 0, width: labelWidth, height: frame.height)
+                content.container.transform = CGAffineTransform(scaleX: scale, y: scale)
+            }
         }
-        guard frames.indices.contains(selectedIndex) else { return }
-        let lensIndex = drag?.hovered ?? selectedIndex
-        let lensWidth = frames[lensIndex].width
         let lensHeight = capsule.height - Self.inset * 2
-        var centerX = frames[lensIndex].midX
-        if let drag {
-            // The lens stays inside the capsule however far the finger goes.
-            let minCenter = capsule.minX + Self.inset + lensWidth / 2
-            let maxCenter = capsule.maxX - Self.inset - lensWidth / 2
-            centerX = min(max(drag.center, minCenter), maxCenter)
+        let transform = drag == nil ? CGAffineTransform.identity : CGAffineTransform(scaleX: Self.liftedLensScale, y: Self.liftedLensScale)
+        for view in [lens, lensMask] {
+            view.bounds = CGRect(origin: .zero, size: CGSize(width: geometry.width, height: lensHeight))
+            view.center = CGPoint(x: geometry.center, y: capsule.midY)
+            view.layer.cornerRadius = lensHeight / 2
+            view.transform = transform
         }
-        lens.bounds = CGRect(origin: .zero, size: CGSize(width: lensWidth, height: lensHeight))
-        lens.center = CGPoint(x: centerX, y: capsule.midY)
-        lens.layer.cornerRadius = lensHeight / 2
-        lens.transform = drag != nil ? CGAffineTransform(scaleX: Self.liftedLensScale, y: Self.liftedLensScale) : .identity
-        lens.layer.shadowOpacity = drag != nil ? (theme.aorusGlassListTheme.overallDarkAppearance ? 0.32 : 0.14) : 0
+        lens.layer.shadowOpacity = drag != nil ? (isDark ? 0.32 : 0.14) : 0
     }
 
     func update(theme: PresentationTheme) {
@@ -514,19 +560,24 @@ final class AorusPluginModeSwitch: UIControl {
     }
 
     private func applyColors() {
-        let dark = theme.aorusGlassListTheme.overallDarkAppearance
-        lens.backgroundColor = theme.aorusGlassListTheme.list.itemPrimaryTextColor.withAlphaComponent(dark ? 0.14 : 0.08)
-        let highlighted = drag?.hovered ?? selectedIndex
+        let glassTheme = theme.aorusGlassListTheme
+        let palette = glassTheme.list
+        lens.backgroundColor = palette.itemPrimaryTextColor.withAlphaComponent(glassTheme.overallDarkAppearance ? 0.14 : 0.08)
         for (index, segment) in segments.enumerated() {
-            let color = index == highlighted ? theme.aorusGlassListTheme.list.itemAccentColor : theme.aorusGlassListTheme.list.itemPrimaryTextColor
-            segment.icon.tintColor = color
-            segment.label.textColor = color
-            segment.label.accessibilityTraits = index == selectedIndex ? [.button, .selected] : [.button]
-            segment.label.isAccessibilityElement = true
+            segment.regular.icon.tintColor = palette.itemPrimaryTextColor
+            segment.regular.label.textColor = palette.itemPrimaryTextColor
+            segment.selected.icon.tintColor = palette.itemAccentColor
+            segment.selected.label.textColor = palette.itemAccentColor
+            segment.regular.label.accessibilityTraits = index == selectedIndex ? [.button, .selected] : [.button]
+            segment.regular.label.isAccessibilityElement = true
         }
     }
 
     private func animateChanges(_ changes: @escaping () -> Void) {
+        if UIAccessibility.isReduceMotionEnabled {
+            changes()
+            return
+        }
         UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.78, initialSpringVelocity: 0.4, options: [.beginFromCurrentState, .allowUserInteraction], animations: changes)
     }
 
@@ -542,6 +593,21 @@ final class AorusPluginModeSwitch: UIControl {
             animateChanges(changes)
         } else {
             changes()
+        }
+    }
+
+    private func selectFromUser(_ index: Int) {
+        let changed = index != selectedIndex
+        drag = nil
+        selectedIndex = index
+        animateChanges {
+            self.applyColors()
+            self.setNeedsLayout()
+            self.layoutIfNeeded()
+        }
+        if changed {
+            onChange?(index)
+            sendActions(for: .valueChanged)
         }
     }
 
@@ -564,6 +630,15 @@ final class AorusPluginModeSwitch: UIControl {
             }
         case .changed:
             guard var current = drag else { return }
+            if !current.followsFinger {
+                current.followsFinger = true
+                lens.layer.removeAllAnimations()
+                lensMask.layer.removeAllAnimations()
+                for segment in segments {
+                    segment.regular.container.layer.removeAllAnimations()
+                    segment.selected.container.layer.removeAllAnimations()
+                }
+            }
             current.center = current.startCenter + (x - current.startLocation)
             let hovered = segmentIndex(at: current.center, in: frames)
             let reachedAnother = hovered != current.hovered
@@ -572,31 +647,13 @@ final class AorusPluginModeSwitch: UIControl {
             if reachedAnother {
                 feedback.selectionChanged()
                 feedback.prepare()
-                // The lens takes the new segment's width and the colours follow, briefly.
-                UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
-                    self.applyColors()
-                    self.setNeedsLayout()
-                    self.layoutIfNeeded()
-                }
-            } else {
-                // The lens follows the finger as it moves, without lagging behind.
-                setNeedsLayout()
-                layoutIfNeeded()
             }
+            // There is no queued animation between touch samples. The lens follows this point.
+            setNeedsLayout()
+            layoutIfNeeded()
         case .ended:
             guard let current = drag else { return }
-            drag = nil
-            let changed = current.hovered != selectedIndex
-            selectedIndex = current.hovered
-            animateChanges {
-                self.applyColors()
-                self.setNeedsLayout()
-                self.layoutIfNeeded()
-            }
-            if changed {
-                onChange?(selectedIndex)
-                sendActions(for: .valueChanged)
-            }
+            selectFromUser(segmentIndex(at: current.startCenter + (x - current.startLocation), in: frames))
         case .cancelled, .failed:
             guard drag != nil else { return }
             drag = nil
@@ -1247,6 +1304,7 @@ final class AorusPluginMarketView: UIView, UITableViewDataSource, UITableViewDel
     private let noResults = UILabel()
     private var statsObserver: NSObjectProtocol?
     private var reloadGeneration = 0
+    private var reloadResponsesRemaining = 0
     private var owned: [AorusPluginMarketOwnedPlugin] = []
     private var phase: Phase = .loading
     private var busy: Set<String> = []
@@ -1422,6 +1480,7 @@ final class AorusPluginMarketView: UIView, UITableViewDataSource, UITableViewDel
     /// Loads the first time the tab is shown; later visits keep what they have and refresh
     /// quietly.
     func appear() {
+        guard reloadResponsesRemaining == 0 else { return }
         if !hasLoaded {
             hasLoaded = true
             phase = .loading
@@ -1433,8 +1492,10 @@ final class AorusPluginMarketView: UIView, UITableViewDataSource, UITableViewDel
     @objc func reload() {
         reloadGeneration += 1
         let generation = reloadGeneration
+        reloadResponsesRemaining = 2
         AorusPluginMarketClient.shared.catalog { [weak self] result in
             guard let self, self.reloadGeneration == generation else { return }
+            self.reloadResponsesRemaining -= 1
             self.refresh.endRefreshing()
             switch result {
             case let .success(cards):
@@ -1452,9 +1513,12 @@ final class AorusPluginMarketView: UIView, UITableViewDataSource, UITableViewDel
         // licence cannot ask: the row exists only for someone who has published.
         AorusPluginMarketClient.shared.mine { [weak self] result in
             guard let self, self.reloadGeneration == generation else { return }
+            self.reloadResponsesRemaining -= 1
             if case let .success(owned) = result {
                 self.owned = owned
-                self.tableView.reloadData()
+                if case .loaded = self.phase {
+                    self.render()
+                }
             }
         }
     }

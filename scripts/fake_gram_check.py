@@ -14,9 +14,12 @@ public struct PeerId: Equatable { let value: Int64; init(_ value: Int64) { self.
 public struct TestPeer { let id: PeerId }
 public struct EnginePeer { let peer: TestPeer; init(_ peer: TestPeer) { self.peer = peer } }
 public final class Transaction { public func getPeer(_ id: PeerId) -> TestPeer? { TestPeer(id: id) } }
-public struct StarGift: Codable { let slug: String }
+public struct StarGift: Codable {
+    let slug: String
+    static func unique(_ slug: String) -> StarGift { StarGift(slug: slug) }
+}
 public struct StarsAmount { let value: Int64; let nanos: Int32 }
-public struct CurrencyAmount { public enum Currency { case stars, ton }; let amount: StarsAmount; let currency: Currency }
+public struct CurrencyAmount { public enum Currency: Equatable { case stars, ton }; let amount: StarsAmount; let currency: Currency }
 public enum StarsTransactionsContext { public enum Mode { case all, incoming, outgoing } }
 public struct StarsRevenueStats {
     enum Graph { case Empty }
@@ -104,6 +107,86 @@ print("Local GRAM passed: \(checks) checks, including 500 concurrent purchase at
 '''
 
 
+def native_checkout(source: Path) -> str:
+    gift_view = source / "submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources"
+    buy = (gift_view / "GiftViewBuyGift.swift").read_text()
+    if buy.index("if aorusUseLocalGram, currency == .ton || aorusOnchainSale") > buy.index("let proceed: () -> Void"):
+        raise RuntimeError("Local TON must resolve before the Telegram payment closure")
+    if "if aorusOnchainSale, !aorusUseLocalGram" not in buy or "else if currency == .ton && paysGramsFromWallet" not in buy:
+        raise RuntimeError("Real wallet entry points must stay separate from the local checkout")
+    return r'''
+enum GiftMessageScreen {
+    struct Result {
+        let text: String?
+        let entities: [String]?
+        let hideName: Bool
+    }
+}
+enum AorusFakeGiftsStore {
+    static var receipts: [CurrencyAmount.Currency] = []
+    static var ownsCollectible = false
+    static func hasLocalCollectible(_ gift: String, accountPeerId: PeerId, ownerPeerId: PeerId) -> Bool {
+        ownsCollectible
+    }
+    static func recordLocalGiftMessage(account: CheckoutAccount, recipientPeerId: PeerId, gift: StarGift,
+                                       stars: Int64, text: String, entities: [String], hideName: Bool,
+                                       currency: CurrencyAmount.Currency) {
+        receipts.append(currency)
+    }
+}
+struct TextAlertAction {
+    enum ActionType { case defaultAction }
+    let type: ActionType
+    let title: String
+    let action: () -> Void
+}
+struct HapticFeedback { func error() {} }
+struct CheckoutController {
+    enum Window { case root }
+    enum Presentation { case window(Window) }
+    func present(_ alert: String, in presentation: Presentation) {}
+}
+struct CheckoutStrings {
+    let Gift_Buy_ErrorUnknown = "Unavailable"
+    let Common_OK = "OK"
+    func BalanceNeeded_FragmentTitle(_ value: String) -> (string: String, other: Bool) { (value, false) }
+}
+func formatTonAmountText(_ amount: Int64, dateTimeFormat: Int) -> String { String(amount) }
+func textAlertController(context: CheckoutContext, title: String?, text: String, actions: [TextAlertAction]) -> String { text }
+struct CheckoutAccount { let peerId: PeerId }
+struct CheckoutContext { let account: CheckoutAccount }
+func checkout(_ price: Int64?) -> [String] {
+    // The fixture supplies a local recipient, presentation adapters and progress callbacks.
+    let context = CheckoutContext(account: CheckoutAccount(peerId: own))
+    let recipientPeerId = other
+    let uniqueGift = gift.slug
+    let presentationData = (strings: CheckoutStrings(), dateTimeFormat: 0)
+    let getController = { CheckoutController() as CheckoutController? }
+    var events: [String] = []
+    let updateProgress: (Bool) -> Void = { events.append("progress:\($0)") }
+    let completion = { events.append("completed") }
+''' + block(buy, "let aorusBuyLocalGram:") + r'''
+    aorusBuyLocalGram(price, GiftMessageScreen.Result(text: "hello", entities: nil, hideName: false)) {
+        events.append("confirmation closed")
+    }
+    return events
+}
+AorusFakeGramStore.setAmount(100)
+expect(checkout(30) == ["confirmation closed", "progress:false", "completed"], "local success clears progress before success UI")
+expect(AorusFakeGramStore.amount == 70 && AorusFakeGiftsStore.receipts == [.ton], "local success records exactly one TON receipt")
+for price in [nil, 0, 71] as [Int64?] {
+    expect(checkout(price) == ["confirmation closed", "progress:false"], "unavailable or insufficient purchase clears progress")
+}
+AorusFakeGiftsStore.ownsCollectible = true
+expect(checkout(30) == ["confirmation closed", "progress:false"], "the same recipient cannot be charged twice for one collectible")
+AorusFakeGiftsStore.ownsCollectible = false
+AorusFakeGramStore.setEnabled(false)
+expect(checkout(30) == ["confirmation closed", "progress:false"], "disabling local mode cancels the confirmed local purchase")
+expect(AorusFakeGramStore.amount == 70 && AorusFakeGiftsStore.receipts == [.ton], "rejected local purchases do not spend or post receipts")
+print("Native local checkout passed")
+'''
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("repo", type=Path)
@@ -119,6 +202,7 @@ def main():
         ("private static func writeKeychain(", "private static func writeKeychain(_ data: Data) { mirrored = data }"),
     ):
         store = store.replace(block(store, marker), replacement)
+    checkout_fixture = ""
     if args.telegram_source:
         # Check the real initializer's call labels as well as compiling the ledger against adapters.
         native = (args.telegram_source / "submodules/TelegramCore/Sources/TelegramEngine/Payments/Stars.swift").read_text()
@@ -131,9 +215,10 @@ def main():
         call_labels = [label for label in call_labels if label not in ("amount", "value", "nanos", "currency")]
         if labels != call_labels:
             raise RuntimeError(f"Native transaction initializer changed: {labels} != {call_labels}")
+        checkout_fixture = native_checkout(args.telegram_source)
     with tempfile.TemporaryDirectory(prefix="aorus-gram-") as directory:
         work = Path(directory)
-        (work / "main.swift").write_text(STUBS + (core / "AorusLocalGramAmount.swift").read_text() + store + TESTS)
+        (work / "main.swift").write_text(STUBS + (core / "AorusLocalGramAmount.swift").read_text() + store + TESTS + checkout_fixture)
         subprocess.run([args.swiftc, "-module-cache-path", str(work / "cache"), str(work / "main.swift"), "-o", str(work / "tests")], check=True)
         subprocess.run([str(work / "tests")], check=True)
 

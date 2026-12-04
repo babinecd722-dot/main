@@ -8377,8 +8377,8 @@ def patch_alternate_icons(tg: Path) -> None:
     # Telegram has no own storage for the chosen app icon — it relies solely on
     # UIApplication.alternateIconName. With our loose-PNG alternate icons that getter
     # reads back nil on relaunch / re-entering Appearance (even though the icon is
-    # applied), so the picker fell back to the default. We remember the chosen name
-    # on tap and use it to resolve the selection (system icon-setting is untouched).
+    # applied), so the picker fell back to the default. Remember the selection
+    # after the system confirms it applies.
     tsc = tg / "submodules/SettingsUI/Sources/Themes/ThemeSettingsController.swift"
     if tsc.is_file():
         t = tsc.read_text(encoding="utf-8")
@@ -8408,11 +8408,19 @@ def patch_alternate_icons(tg: Path) -> None:
             "    }\n"
         )
 
-        # (b) Persist the chosen icon name when the user taps one.
-        store_anchor = "                currentAppIconName.set(icon.name)\n"
-        store_new = (
+        store_anchor = (
             "                currentAppIconName.set(icon.name)\n"
-            "                UserDefaults.standard.set(icon.name, forKey: \"aorusgram_selected_app_icon\")\n"
+            "                context.sharedContext.applicationBindings.requestSetAlternateIconName(icon.isDefault ? nil : icon.name, { _ in\n"
+            "                })\n"
+        )
+        store_new = (
+            "                context.sharedContext.applicationBindings.requestSetAlternateIconName(icon.isDefault ? nil : icon.name, { success in\n"
+            "                    guard success else { return }\n"
+            "                    DispatchQueue.main.async {\n"
+            "                        UserDefaults.standard.set(icon.name, forKey: \"aorusgram_selected_app_icon\")\n"
+            "                        currentAppIconName.set(icon.name)\n"
+            "                    }\n"
+            "                })\n"
         )
 
         if "aorusStoredIcon" in t or "aorusgram_selected_app_icon" in t:
@@ -12029,6 +12037,12 @@ public enum AorusFakeGiftsStore {
         return all().contains(where: { $0.showInProfile && $0.ownerPeerId == ownerPeerId })
     }
 
+    public static func hasLocalCollectible(_ gift: StarGift.UniqueGift, accountPeerId: PeerId, ownerPeerId: PeerId) -> Bool {
+        let storedOwner: Int64 = accountPeerId == ownerPeerId ? 0 : ownerPeerId.toInt64()
+        let collectibleKey = key(for: .unique(gift))
+        return all().contains(where: { $0.ownerPeerId == storedOwner && $0.key == collectibleKey })
+    }
+
     public static func recordLocalGiftMessage(account: Account, recipientPeerId: PeerId, gift: StarGift, stars: Int64, text: String, entities: [MessageTextEntity], hideName: Bool, currency: CurrencyAmount.Currency = .stars) {
         let accountPeerId = account.peerId
         let timestamp = Int32(Date().timeIntervalSince1970)
@@ -12104,6 +12118,7 @@ public enum AorusFakeGiftsStore {
                 updated["ownerPeerId"] = ownerPeerId
                 updated.removeValue(forKey: "ownerName")
                 updated.removeValue(forKey: "ownerAddress")
+                updated.removeValue(forKey: "hostPeerId")
                 return updated
             }
             for (childKey, childValue) in dict {
@@ -12132,7 +12147,8 @@ public enum AorusFakeGiftsStore {
         guard case let .unique(uniqueGift) = gift else {
             return gift
         }
-        return .unique(uniqueGift.withResellAmounts(nil).withResellForTonOnly(false))
+        let flags = uniqueGift.flags.subtracting([.isOnchainSale, .isMySale, .isFixedSale])
+        return .unique(uniqueGift.withResellAmounts(nil).withResellForTonOnly(false).withFlags(flags))
     }
 
     // Public: return a copy of the gift whose owner is rewritten to ownerPeerId. Used when

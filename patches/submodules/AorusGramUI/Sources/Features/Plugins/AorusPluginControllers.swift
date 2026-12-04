@@ -107,6 +107,7 @@ private final class AorusPluginsListController: ViewController, UITableViewDataS
     private var marketHost: AorusPluginMarketHost?
     private var modeSwitch: AorusPluginModeSwitch?
     private var marketView: AorusPluginMarketView?
+    private var marketTransition: UInt64 = 0
     /// The way to a new plugin: round, on glass, at the bottom corner, always there while the
     /// plugins are on screen — a system "+" in the bar is not drawn by Telegram's own bar, which
     /// left nothing to press once the first plugin existed.
@@ -245,12 +246,17 @@ private final class AorusPluginsListController: ViewController, UITableViewDataS
         }
         let incoming: UIView? = on ? marketView : tableView
         let outgoing: UIView? = on ? tableView : marketView
-        incoming?.alpha = 0
+        marketTransition &+= 1
+        let transition = marketTransition
+        if incoming?.isHidden == true { incoming?.alpha = 0 }
         incoming?.isHidden = false
-        UIView.animate(withDuration: 0.22, animations: {
+        incoming?.isUserInteractionEnabled = true
+        outgoing?.isUserInteractionEnabled = false
+        UIView.animate(withDuration: 0.22, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: {
             incoming?.alpha = 1
             outgoing?.alpha = 0
-        }, completion: { _ in
+        }, completion: { [weak self] _ in
+            guard self?.marketTransition == transition else { return }
             outgoing?.isHidden = true
             outgoing?.alpha = 1
         })

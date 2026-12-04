@@ -27,9 +27,7 @@ public enum AorusMaxInterfaceSwitch {
         CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
     }
 
-    /// What follows the switch: MAX's icon offered for the home screen (or Aorusgram's offered
-    /// back), the question asked in an alert that shows the icon itself, and then the notice that
-    /// the interface changes with the next start.
+    /// Offers the MAX home-screen icon or restores the icon it replaced.
     public static func switched(context: AccountContext, controller: ViewController?, isOn: Bool) {
         if isOn && !AorusLicenseAccess.isAllowed {
             return
@@ -38,8 +36,12 @@ public enum AorusMaxInterfaceSwitch {
         let availableIcons = bindings.getAvailableAlternateIcons()
         // iOS can return nil after relaunch even while a loose-PNG alternate is active.
         // Use the same saved selection as Appearance when iOS omits the name.
-        let savedIcon = UserDefaults.standard.string(forKey: selectedIconKey)
-        let currentIcon = bindings.getAlternateIconName() ?? availableIcons.first(where: { $0.name == savedIcon })?.name
+        let defaults = UserDefaults.standard
+        let savedIcon = defaults.string(forKey: selectedIconKey)
+        let systemIcon = bindings.getAlternateIconName()
+        let currentIcon = availableIcons.first(where: { $0.name == systemIcon })
+            ?? availableIcons.first(where: { $0.name == savedIcon })
+            ?? availableIcons.first(where: { $0.isDefault })
         let restartNotice = {
             let text = isOn
                 ? aorusL("MAXимальный интерфейс включится после перезапуска", "The MAXimal interface turns on after a restart")
@@ -47,7 +49,8 @@ public enum AorusMaxInterfaceSwitch {
             aorusPresentRestartNotice(context: context, controller: controller, text: text)
         }
         if isOn {
-            guard currentIcon != AorusMaxInterface.alternateIconName, availableIcons.contains(where: { $0.name == AorusMaxInterface.alternateIconName }) else {
+            guard let currentIcon, currentIcon.name != AorusMaxInterface.alternateIconName,
+                  availableIcons.contains(where: { $0.name == AorusMaxInterface.alternateIconName }) else {
                 restartNotice()
                 return
             }
@@ -61,11 +64,10 @@ public enum AorusMaxInterfaceSwitch {
                 confirm: aorusL("Сменить", "Change Icon"),
                 decline: aorusL("Оставить", "Keep"),
                 confirmed: {
-                    UserDefaults.standard.set(currentIcon, forKey: AorusMaxInterfaceSwitch.previousIconKey)
-                    // After the alert has gone: iOS asks its own confirmation of the new icon.
                     AorusMaxInterfaceSwitch.setIcon(AorusMaxInterface.alternateIconName, bindings: bindings, completion: { success in
                         if success {
-                            UserDefaults.standard.set(AorusMaxInterface.alternateIconName, forKey: AorusMaxInterfaceSwitch.selectedIconKey)
+                            defaults.set(currentIcon.name, forKey: AorusMaxInterfaceSwitch.previousIconKey)
+                            defaults.set(AorusMaxInterface.alternateIconName, forKey: AorusMaxInterfaceSwitch.selectedIconKey)
                         }
                         restartNotice()
                     })
@@ -73,32 +75,26 @@ public enum AorusMaxInterfaceSwitch {
                 declined: restartNotice
             )
         } else {
-            guard currentIcon == AorusMaxInterface.alternateIconName else {
+            guard currentIcon?.name == AorusMaxInterface.alternateIconName,
+                  let previous = defaults.string(forKey: AorusMaxInterfaceSwitch.previousIconKey),
+                  previous != AorusMaxInterface.alternateIconName,
+                  let restored = availableIcons.first(where: { $0.name == previous }) else {
                 restartNotice()
                 return
             }
-            let previous = UserDefaults.standard.string(forKey: AorusMaxInterfaceSwitch.previousIconKey)
-            let restored = previous.flatMap { name in availableIcons.first(where: { $0.name == name && !$0.isDefault }) }
-            let defaultIcon = availableIcons.first(where: { $0.isDefault })
-            let restoredPreview = UIImage(named: restored?.imageName ?? defaultIcon?.imageName ?? "MainIcon")
             AorusMaxInterfaceSwitch.ask(
                 context: context,
                 controller: controller,
-                icon: restoredPreview,
-                title: aorusL("Вернуть иконку Aorusgram?", "Restore the Aorusgram icon?"),
-                text: aorusL("Иконка MAX на главном экране сменится прежней иконкой Aorusgram.", "The MAX icon on the home screen changes back to the Aorusgram icon."),
+                icon: UIImage(named: restored.imageName),
+                title: aorusL("Вернуть прежнюю иконку?", "Restore the previous icon?"),
+                text: aorusL("На главный экран вернётся иконка, выбранная до включения MAX.", "The home screen will use the icon selected before MAX was enabled."),
                 confirm: aorusL("Вернуть", "Restore"),
                 decline: aorusL("Оставить", "Keep"),
                 confirmed: {
-                    // `nil` is the primary icon, which the picker shows as the default one.
-                    AorusMaxInterfaceSwitch.setIcon(restored?.name, bindings: bindings, completion: { success in
+                    AorusMaxInterfaceSwitch.setIcon(restored.isDefault ? nil : restored.name, bindings: bindings, completion: { success in
                         if success {
-                            if let name = restored?.name ?? defaultIcon?.name {
-                                UserDefaults.standard.set(name, forKey: AorusMaxInterfaceSwitch.selectedIconKey)
-                            } else {
-                                UserDefaults.standard.removeObject(forKey: AorusMaxInterfaceSwitch.selectedIconKey)
-                            }
-                            UserDefaults.standard.removeObject(forKey: AorusMaxInterfaceSwitch.previousIconKey)
+                            defaults.set(restored.name, forKey: AorusMaxInterfaceSwitch.selectedIconKey)
+                            defaults.removeObject(forKey: AorusMaxInterfaceSwitch.previousIconKey)
                         }
                         restartNotice()
                     })

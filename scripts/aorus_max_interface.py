@@ -731,6 +731,53 @@ def patch_chat_list_header(tg: Path) -> None:
         "                    let container: UIView = aorusUseGlassHeader ? GlassBackgroundContainerView() : SparseContainerView()\n",
         "MAX disable glass highlight container on chat list header",
     )
+    nav_text = _edit(
+        nav_text,
+        "        public var deferScrollApplication: Bool = false\n",
+        "        public var deferScrollApplication: Bool = false\n"
+        "        private var aorusSearchPositionWasAnimated = false\n",
+        "track MAX search position transitions",
+    )
+    nav_text = _edit(
+        nav_text,
+        "            if self.clippedScrollOffset == clippedScrollOffset\n",
+        "            let aorusInactiveMaxSearch = AorusMaxInterface.isEnabled && component.activeSearch == nil\n"
+        "            // An immediate scroll takes over from the previous header animation. Additive\n"
+        "            // position animations can keep moving the search even after its frame is set.\n"
+        "            if aorusInactiveMaxSearch, transition.animation.isImmediate, self.aorusSearchPositionWasAnimated, let layer = self.searchContentNode?.view.layer {\n"
+        "                self.aorusSearchPositionWasAnimated = false\n"
+        "                for key in layer.animationKeys() ?? [] {\n"
+        "                    if (layer.animation(forKey: key) as? CAPropertyAnimation)?.keyPath == \"position\" {\n"
+        "                        layer.removeAnimation(forKey: key)\n"
+        "                    }\n"
+        "                }\n"
+        "            }\n"
+        "            if self.clippedScrollOffset == clippedScrollOffset\n",
+        "MAX search follows the list after interrupting an animation",
+    )
+    nav_text = _edit(
+        nav_text,
+        "                var searchFrame = CGRect(origin: CGPoint(x: 0.0, y: visibleSize.height - searchSize.height - self.bottomContentsContainer.bounds.height - 2.0), size: searchSize)\n",
+        "                let searchHeaderHeight: CGFloat\n"
+        "                if aorusInactiveMaxSearch, clippedScrollOffset < 0.0,\n"
+        "                   !allowAvatarsExpansion || component.storySubscriptions?.items.isEmpty != false {\n"
+        "                    // Elastic overscroll only moves search down if there is a story row to reveal.\n"
+        "                    searchHeaderHeight = currentLayout.size.height\n"
+        "                } else {\n"
+        "                    searchHeaderHeight = visibleSize.height\n"
+        "                }\n"
+        "                var searchFrame = CGRect(origin: CGPoint(x: 0.0, y: searchHeaderHeight - searchSize.height - self.bottomContentsContainer.bounds.height - 2.0), size: searchSize)\n",
+        "MAX search stays in place during elastic overscroll without stories",
+    )
+    nav_text = _edit(
+        nav_text,
+        "                transition.setFrameWithAdditivePosition(view: searchContentNode.view, frame: searchFrame)\n",
+        "                if aorusInactiveMaxSearch, !transition.animation.isImmediate, searchContentNode.view.frame.origin != searchFrame.origin {\n"
+        "                    self.aorusSearchPositionWasAnimated = true\n"
+        "                }\n"
+        "                transition.setFrameWithAdditivePosition(view: searchContentNode.view, frame: searchFrame)\n",
+        "remember MAX animations that actually move the search",
+    )
     nav_path.write_text(nav_text, encoding="utf-8")
 
     # Prevent StoryPeerListComponent's collapsed title button from dimming the Chats header on tap.
@@ -755,6 +802,106 @@ def patch_chat_list_header(tg: Path) -> None:
 
 
 # MARK: - Profile
+
+
+def patch_business_navigation(tg: Path) -> None:
+    coin = tg / "submodules/TelegramUI/Components/Premium/PremiumCoinComponent/Sources/PremiumCoinComponent.swift"
+    text = _read(coin)
+    text = _edit(
+        text,
+        "private let sceneVersion: Int = 4\n",
+        "private let sceneVersion: Int = 4\n"
+        "private let aorusBusinessCoinQueue = DispatchQueue(label: \"app.aorus.business-scene\", qos: .userInitiated)\n",
+        "MAX business coin loading queue",
+    )
+    text = _edit(
+        text,
+        "        init(frame: CGRect, isIntro: Bool) {\n"
+        "            self.isIntro = isIntro\n",
+        "        public let aorusLoadsAfterLayout: Bool\n\n"
+        "        init(frame: CGRect, isIntro: Bool, mode: Mode) {\n"
+        "            self.isIntro = isIntro\n"
+        "            self.aorusLoadsAfterLayout = mode == .business && AorusMaxInterface.isEnabled\n",
+        "limit asynchronous coin loading to MAX business",
+    )
+    text = _edit(
+        text,
+        "            self.setup()\n",
+        "            if self.aorusLoadsAfterLayout {\n"
+        "                aorusBusinessCoinQueue.async { [weak self] in\n"
+        "                    guard self != nil, let scene = loadCompressedScene(name: \"coin\", version: sceneVersion) else { return }\n"
+        "                    DispatchQueue.main.async { [weak self] in\n"
+        "                        guard let self else { return }\n"
+        "                        self.sceneView.delegate = self\n"
+        "                        self.sceneView.scene = scene\n"
+        "                        self.updateLogo(mode: mode)\n"
+        "                    }\n"
+        "                }\n"
+        "            } else {\n"
+        "                self.setup()\n"
+        "            }\n",
+        "load the decorative business scene off the main thread",
+    )
+    text = _edit(
+        text,
+        "        func update(component: PremiumCoinComponent, availableSize: CGSize, transition: ComponentTransition) -> CGSize {\n"
+        "            self.sceneView.bounds = CGRect(origin: .zero, size: CGSize(width: availableSize.width * 2.0, height: availableSize.height * 2.0))\n"
+        "            if self.sceneView.superview == self {\n"
+        "                self.sceneView.center = CGPoint(x: availableSize.width / 2.0, y: availableSize.height / 2.0)\n"
+        "            }\n"
+        "            \n"
+        "            let visibleLogo: String\n"
+        "            switch component.mode {\n",
+        "        private func updateLogo(mode: Mode) {\n"
+        "            let visibleLogo: String\n"
+        "            switch mode {\n",
+        "reuse coin emblem selection when the scene arrives",
+    )
+    text = _edit(
+        text,
+        "            self.hasIdleAnimations = component.hasIdleAnimations\n",
+        "        }\n\n"
+        "        func update(component: PremiumCoinComponent, availableSize: CGSize, transition: ComponentTransition) -> CGSize {\n"
+        "            self.sceneView.bounds = CGRect(origin: .zero, size: CGSize(width: availableSize.width * 2.0, height: availableSize.height * 2.0))\n"
+        "            if self.sceneView.superview == self {\n"
+        "                self.sceneView.center = CGPoint(x: availableSize.width / 2.0, y: availableSize.height / 2.0)\n"
+        "            }\n"
+        "            self.updateLogo(mode: component.mode)\n"
+        "            self.hasIdleAnimations = component.hasIdleAnimations\n",
+        "preserve coin geometry and animation options",
+    )
+    text = _edit(
+        text,
+        "return View(frame: CGRect(), isIntro: self.isIntro)",
+        "return View(frame: CGRect(), isIntro: self.isIntro, mode: self.mode)",
+        "pass the existing mode to the coin view",
+    )
+    coin.write_text(text, encoding="utf-8")
+
+    loader = tg / "submodules/TelegramUI/Components/Premium/PremiumStarComponent/Sources/PremiumStarComponent.swift"
+    text = _read(loader)
+    text = _edit(
+        text,
+        "try? decompressedData.write(to: tmpUrl)",
+        "try? decompressedData.write(to: tmpUrl, options: .atomic)",
+        "publish scene-cache files atomically across renderers",
+    )
+    loader.write_text(text, encoding="utf-8")
+
+    intro = tg / "submodules/PremiumUI/Sources/PremiumIntroScreen.swift"
+    text = _read(intro)
+    text = _edit(
+        text,
+        "            if let view = findTaggedComponentViewImpl(view: self.view, tag: PremiumCoinComponent.View.Tag()) as? PremiumCoinComponent.View {\n"
+        "                self.didSetReady = true\n"
+        "                self._ready.set(view.ready)\n",
+        "            if let view = findTaggedComponentViewImpl(view: self.view, tag: PremiumCoinComponent.View.Tag()) as? PremiumCoinComponent.View {\n"
+        "                self.didSetReady = true\n"
+        "                // Business is laid out already; its decorative coin renders independently.\n"
+        "                self._ready.set(view.aorusLoadsAfterLayout ? .single(true) : view.ready)\n",
+        "present MAX for Business as soon as the layout is ready",
+    )
+    intro.write_text(text, encoding="utf-8")
 
 
 def patch_profile(tg: Path) -> None:
@@ -6249,6 +6396,7 @@ def patch_max_interface(tg: Path) -> None:
     patch_wallpaper(tg)
     patch_tab_bar(tg)
     patch_chat_list_header(tg)
+    patch_business_navigation(tg)
     patch_contacts_screen(tg)
     patch_profile(tg)
     patch_inner_settings_titles(tg)
