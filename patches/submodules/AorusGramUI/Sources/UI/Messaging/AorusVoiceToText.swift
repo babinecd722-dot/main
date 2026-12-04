@@ -389,8 +389,10 @@ public final class AorusVoiceSession {
             try session.setActive(true)
             ownsAudioSession = true
             if UserDefaults.standard.bool(forKey: "aorusgram_device_microphone"),
-               let microphone = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
-                try session.setPreferredInput(microphone)
+               let builtInMicrophone = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+                try session.setPreferredInput(builtInMicrophone)
+            } else {
+                try session.setPreferredInput(nil)
             }
         } catch {
             stopCapture()
