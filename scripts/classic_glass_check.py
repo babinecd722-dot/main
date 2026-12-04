@@ -8,21 +8,21 @@ from telegram13_list_check import block
 
 def allocation_source(tg):
     source = (tg / "submodules/TelegramUI/Components/GlassBackgroundComponent/Sources/GlassBackgroundComponent.swift").read_text()
-    start = source.index("    public override init(frame: CGRect) {")
+    start = source.index("    public init(frame: CGRect, aorusUsesNativeAppearance: Bool) {")
     start = source.index("        if ", start)
     end = source.index("        self.maskContainerView = UIView()", start)
     background = source[start:end]
     if "if AorusOldInterface.isEnabled" not in background:
         raise RuntimeError("Classic backgrounds still allocate an unused renderer")
-    start = source.index("    public init(spacing: CGFloat = 7.0) {")
+    start = source.index("    public init(spacing: CGFloat = 7.0, aorusUsesNativeAppearance: Bool = false) {")
     start = source.index("        if ", start)
     end = source.index("        super.init(frame: CGRect())", start)
     container = source[start:end]
     if "!AorusOldInterface.isEnabled" not in container:
         raise RuntimeError("Classic containers still allocate native glass")
-    if "if !AorusOldInterface.isEnabled, let filter = CALayer.luminanceToAlpha()" not in source:
+    if "if !AorusOldInterface.isEnabled || aorusUsesNativeAppearance, let filter = CALayer.luminanceToAlpha()" not in source:
         raise RuntimeError("Classic backgrounds still allocate the unused mask filter")
-    if source.count("if !AorusOldInterface.isEnabled, let subview = subview as? GlassBackgroundView.ContentView") != 2:
+    if source.count("if !AorusOldInterface.isEnabled || self.aorusUsesNativeAppearance, let subview = subview as? GlassBackgroundView.ContentView") != 2:
         raise RuntimeError("Classic content still accesses the unused tint masks")
     return '''import Foundation
 #if canImport(CoreGraphics)
@@ -69,7 +69,7 @@ class GlassBackgroundView {
     let nativeParamsView: EffectSettingsContainerView?
     let foregroundView: UIImageView?
     let shadowView: UIImageView?
-    init() {
+    init(aorusUsesNativeAppearance: Bool) {
 ''' + background + '''
     }
 }
@@ -78,22 +78,22 @@ class GlassBackgroundContainerView {
     let legacyView: ContentView?
     let nativeParamsView: EffectSettingsContainerView?
     let nativeView: UIVisualEffectView?
-    init(spacing: CGFloat = 7) {
+    init(spacing: CGFloat = 7, aorusUsesNativeAppearance: Bool) {
 ''' + container + '''
     }
 }
 var checks = 0
 func expect(_ value: Bool, _ label: String) { checks += 1; if !value { fatalError(label) } }
-for old in [false, true] { for custom in [false, true] {
+for old in [false, true] { for custom in [false, true] { for native in [false, true] {
     AorusOldInterface.isEnabled = old
     GlassBackgroundView.useCustomGlassImpl = custom
     LegacyGlassView.creations = 0
     UIVisualEffectView.creations = 0
     EffectSettingsContainerView.creations = 0
     ClippingShapeContext.creations = 0
-    let background = GlassBackgroundView()
-    let container = GlassBackgroundContainerView()
-    if old {
+    let background = GlassBackgroundView(aorusUsesNativeAppearance: native)
+    let container = GlassBackgroundContainerView(aorusUsesNativeAppearance: native)
+    if old && !native {
         expect(LegacyGlassView.creations == 0 && UIVisualEffectView.creations == 0, "old mode allocates neither glass renderer")
         expect(EffectSettingsContainerView.creations == 0 && ClippingShapeContext.creations == 0, "old mode allocates no glass settings or clipping wrappers")
         expect(background.nativeView == nil && background.legacyView == nil && background.foregroundView == nil && background.shadowView == nil, "old background has only its ordinary content and panel")
@@ -111,7 +111,7 @@ for old in [false, true] { for custom in [false, true] {
             expect(LegacyGlassView.creations == 1 && background.legacyView != nil && container.legacyView != nil, "pre-26 systems retain their original fallback")
         }
     }
-} }
+} } }
 print("Classic glass allocation branches passed: \\(checks) assertions")
 '''
 
@@ -132,7 +132,8 @@ def native_glass_source(tg):
     background, container = text.split("public final class GlassBackgroundContainerView: UIView {", 1)
     content = block(background, "private final class ContentContainer: UIView {")
     content = content.replace("private final class ContentContainer", "@MainActor final class AorusClassicContentProbe", 1)
-    root_init = block(background, "public override init(frame: CGRect) {")
+    root_init = block(background, "public override convenience init(frame: CGRect) {")
+    root_init += block(background, "public init(frame: CGRect, aorusUsesNativeAppearance: Bool) {")
     # 13.2 sets the native glass's luminance limits from this function (adaptive, either side of
     # the point where UIKit would flip the glass), and the container's update calls it.
     adaptive = "static func adaptiveLumaRange(isDark: Bool)" in background
@@ -142,7 +143,7 @@ def native_glass_source(tg):
         else "let (minimum, maximum) = dark ? (0.0, 0.15) : (0.8, 0.801)"
     root_content = block(background, "public var contentView: UIView {")
     root_hit = block(background, "override public func hitTest(_ point:")
-    container_init = block(container, "public init(spacing: CGFloat = 7.0) {")
+    container_init = block(container, "public init(spacing: CGFloat = 7.0, aorusUsesNativeAppearance: Bool = false) {")
     container_content = block(container, "public var contentView: UIView {")
     container_hit = block(container, "override public func hitTest(_ point:")
     container_update = block(container, "public func update(size: CGSize, isDark: Bool, transition:")
@@ -178,6 +179,7 @@ extension CALayer {
     let maskContainerView: UIView
     let maskContentView: UIView
     let contentContainer: AorusClassicContentProbe
+    let aorusUsesNativeAppearance: Bool
     var glassHighlightRecognizer: AorusClassicHighlightProbe?
 ''' + luma_range + root_init + root_content + root_hit + '''
     required init?(coder: NSCoder) { fatalError() }
@@ -211,20 +213,21 @@ extension CALayer {
     var checks = 0
     func expect(_ value: Bool, _ label: String) { checks += 1; if !value { fatalError(label) } }
     defer { AorusClassicControlledLook.enabled = false; AorusClassicControlledLook.interfaceV2 = false }
-    for old in [false, true] { for custom in [false, true] {
+    for old in [false, true] { for custom in [false, true] { for native in [false, true] {
         AorusClassicControlledLook.enabled = old
         AorusClassicBackgroundProbe.useCustomGlassImpl = custom
         AorusClassicLegacyGlassProbe.creations = 0
         CALayer.aorusClassicMaskCalls = 0
-        let background = AorusClassicBackgroundProbe(frame: CGRect(x: 0, y: 0, width: 240, height: 60))
-        let container = AorusClassicGlassContainerProbe()
+        let isFlat = old && !native
+        let background = AorusClassicBackgroundProbe(frame: CGRect(x: 0, y: 0, width: 240, height: 60), aorusUsesNativeAppearance: native)
+        let container = AorusClassicGlassContainerProbe(aorusUsesNativeAppearance: native)
         let tinted = AorusClassicTintedControlProbe()
         background.contentContainer.addSubview(tinted)
-        expect(tinted.maskReads == (old ? 0 : 1), "only current glass asks content to create a tint mask")
-        expect(background.maskContentView.subviews.count == (old ? 0 : 1), "old content does not mount unused tint layers")
+        expect(tinted.maskReads == (isFlat ? 0 : 1), "only glass surfaces ask content to create a tint mask")
+        expect(background.maskContentView.subviews.count == (isFlat ? 0 : 1), "plain content does not mount unused tint layers")
         tinted.removeFromSuperview()
-        expect(tinted.maskReads == (old ? 0 : 2) && background.maskContentView.subviews.isEmpty, "mask cleanup preserves current behavior and never creates a mask in old mode")
-        if old {
+        expect(tinted.maskReads == (isFlat ? 0 : 2) && background.maskContentView.subviews.isEmpty, "mask cleanup follows the selected glass mode")
+        if isFlat {
             expect(background.nativeView == nil && background.legacyView == nil && AorusClassicLegacyGlassProbe.creations == 0, "old UIKit backgrounds allocate neither glass renderer")
             expect(background.nativeParamsView == nil && background.nativeViewClippingContext == nil && background.legacyHighlightClippingContext == nil, "old UIKit backgrounds allocate no effect wrappers")
             expect(background.foregroundView == nil && background.shadowView == nil && CALayer.aorusClassicMaskCalls == 0, "old UIKit backgrounds allocate no glass masks, foregrounds or shadows")
@@ -259,7 +262,7 @@ extension CALayer {
         container.contentView.addSubview(button)
         expect(container.hitTest(CGPoint(x: 120, y: 30), with: nil) === button, "container passes touches through the selected content view")
         expect(container.hitTest(CGPoint(x: 4, y: 4), with: nil) == nil, "empty container area does not intercept input")
-    } }
+    } } }
     return checks
 }
 '''
