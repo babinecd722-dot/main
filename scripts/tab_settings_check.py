@@ -82,7 +82,7 @@ def main():
         # 13.2 paints unselected tabs in UIKit's label colour and badges in system red; the
         # theme's (AorusGram's, the chosen tab colours', a plugin's) stay in charge.
         if 'tabBarUnselectedItemColor' in modern:
-            assert 'let unselectedColor = component.theme.rootController.tabBar.textColor' in modern
+            assert 'let unselectedColor = component.aorusUsesNativeAppearance ? tabBarUnselectedItemColor(theme: component.theme) : component.theme.rootController.tabBar.textColor' in modern
             assert 'let unselectedColor = tabBarUnselectedItemColor(theme: component.theme)' not in modern
             assert 'aorusBackground: component.theme.rootController.tabBar.badgeBackgroundColor, aorusForeground: component.theme.rootController.tabBar.badgeTextColor' in modern
         require('TelegramUI/Components/TabBarComponent/Sources/TabBarComponent.swift', 'AorusTabBarSettings.current.selectedTitleOnly', 'AorusTabBarSettings.current.badge', 'aorusTabBarImage(', 'aorusHasCustomInk', 'aorusDraggedFrame = itemFrame', 'self.aorusIsPreview ? .immediate : itemTransition', 'self.liquidLensView.contentView.convert(center, from: self)', '(self.selectionGestureState != nil || self.aorusPreviewDrag != nil) && component.isLiftedStateEnabled', 'aorusCarriedOver && self.aorusPreviewDrag?.id != item.id ? 0.0 : 1.0')

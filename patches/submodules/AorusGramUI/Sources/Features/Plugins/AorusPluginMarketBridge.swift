@@ -111,7 +111,7 @@ private final class AorusPluginMarketTabBar: UIView {
     init(context: AccountContext, items: [(title: String, symbol: String)], onSelect: @escaping (Int) -> Void) {
         self.context = context
         self.tabs = items.map { item in
-            let image = UIImage(systemName: item.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .regular))
+            let image = UIImage(systemName: item.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .regular))?.withRenderingMode(.alwaysTemplate)
             return UITabBarItem(title: item.title, image: image, selectedImage: image)
         }
         self.onSelect = onSelect

@@ -54,7 +54,7 @@ def patch_theme_tab_colours(s: str) -> str:
         return s
     s = edit(s, '            let unselectedColor = tabBarUnselectedItemColor(theme: component.theme)\n',
              '            // AorusGram: the theme\'s colour for a tab not chosen (aorus_tab_settings.patch_theme_tab_colours).\n'
-             '            let unselectedColor = component.theme.rootController.tabBar.textColor\n', 'unselected tab in the theme colour')
+             '            let unselectedColor = component.aorusUsesNativeAppearance ? tabBarUnselectedItemColor(theme: component.theme) : component.theme.rootController.tabBar.textColor\n', 'unselected tab in the theme colour')
     s = edit(s, '    func update(text: String, isDark: Bool) -> CGSize {\n        self.label.text = text\n',
              '    func update(text: String, isDark: Bool, aorusBackground: UIColor? = nil, aorusForeground: UIColor? = nil) -> CGSize {\n'
              '        self.label.text = text\n        self.label.textColor = aorusForeground ?? .white\n', 'badge in the theme colours')
@@ -107,10 +107,10 @@ def patch_tab_settings(tg: Path) -> None:
     path = tg / 'submodules/TelegramUI/Components/TabBarComponent/Sources/TabBarComponent.swift' 
     s = path.read_text()
     s = patch_modern_preview(s)
-    s = edit(s, '                        showsTitle: aorusShowsTitles,\n', '                        showsTitle: aorusShowsTitles && !(AorusTabBarSettings.current.selectedTitleOnly && item.id != component.selectedId),\n', 'selected tab title only', count=2)
+    s = edit(s, '                        showsTitle: aorusShowsTitles,\n', '                        showsTitle: aorusShowsTitles && (component.aorusUsesNativeAppearance || !(AorusTabBarSettings.current.selectedTitleOnly && item.id != component.selectedId)),\n', 'selected tab title only', count=2)
     s = edit(s, 'if let badgeText = badgeValue, !badgeText.isEmpty {', 'if let badgeText = AorusTabBarSettings.current.badge(badgeValue), !badgeText.isEmpty {', 'native badge style')
     # A native still image is precoloured. Only a chosen colour makes it a template.
-    s = edit(s, '            let iconTintColor = (component.isSelected', '            let aorusAppearance = AorusTabBarSettings.current.appearance(dark: component.theme.overallDarkAppearance)\n            let aorusHasCustomInk = (component.isSelected ? aorusAppearance.active : aorusAppearance.inactive) != nil\n            let iconTintColor = (component.isSelected', 'chosen tab icon colour')
+    s = edit(s, '            let iconTintColor = (component.isSelected', '            let aorusAppearance = AorusTabBarSettings.current.appearance(dark: component.theme.overallDarkAppearance)\n            let aorusHasCustomInk = !component.aorusUsesNativeAppearance && (component.isSelected ? aorusAppearance.active : aorusAppearance.inactive) != nil\n            let iconTintColor = (component.isSelected', 'chosen tab icon colour')
     # A template is tinted by the item itself (13.1.1), so a chosen colour only has to make one.
     s = edit(s, 'let iconImage = aorusStillImage ?? (component.isSelected ? tabBarItem.selectedImage : tabBarItem.image)\n', 'let iconImage = aorusTabBarImage(aorusStillImage ?? (component.isSelected ? tabBarItem.selectedImage : tabBarItem.image), customInk: aorusHasCustomInk)\n', 'static tab icon template')
     s = patch_theme_tab_colours(s)

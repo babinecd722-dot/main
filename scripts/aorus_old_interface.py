@@ -1913,9 +1913,10 @@ def _patch_lens(tg: Path) -> None:
         "    private let aorusUsesNativeAppearance: Bool\n",
         "native market bar appearance field",
     )
+    last_option = "        compactPanel: Bool = false\n" if "        compactPanel: Bool = false\n" in text else "        usesSystemLayout: Bool = true\n"
     text = _edit(
-        text, "        usesSystemLayout: Bool = true\n",
-        "        usesSystemLayout: Bool = true,\n"
+        text, last_option,
+        last_option.rstrip("\n") + ",\n"
         "        aorusUsesNativeAppearance: Bool = false\n",
         "native market bar appearance option",
     )
@@ -1948,6 +1949,46 @@ def _patch_lens(tg: Path) -> None:
         "    public func makeView() -> View {\n        return View(frame: CGRect())\n",
         "    public func makeView() -> View {\n        return View(frame: CGRect(), aorusUsesNativeAppearance: self.aorusUsesNativeAppearance)\n",
         "instantiate the native plugin tab bar",
+    )
+    text = _edit(
+        text,
+        "    let isUnconstrained: Bool\n",
+        "    let isUnconstrained: Bool\n"
+        "    let aorusUsesNativeAppearance: Bool\n",
+        "keep native appearance through item layout",
+    )
+    text = _edit(
+        text,
+        "isSystemLayout: Bool, isUnconstrained: Bool) {\n",
+        "isSystemLayout: Bool, isUnconstrained: Bool, aorusUsesNativeAppearance: Bool) {\n",
+        "select native tab icon colours",
+    )
+    text = _edit(
+        text,
+        "        self.isUnconstrained = isUnconstrained\n",
+        "        self.isUnconstrained = isUnconstrained\n"
+        "        self.aorusUsesNativeAppearance = aorusUsesNativeAppearance\n",
+        "store the native item appearance",
+    )
+    text = _edit(
+        text,
+        "        if lhs.isUnconstrained != rhs.isUnconstrained {\n",
+        "        if lhs.isUnconstrained != rhs.isUnconstrained || lhs.aorusUsesNativeAppearance != rhs.aorusUsesNativeAppearance {\n",
+        "compare the native item appearance",
+    )
+    text = _edit(
+        text,
+        "isUnconstrained: true\n",
+        "isUnconstrained: true,\n"
+        "                        aorusUsesNativeAppearance: component.aorusUsesNativeAppearance\n",
+        "measure using the native item appearance",
+    )
+    text = _edit(
+        text,
+        "isUnconstrained: false\n",
+        "isUnconstrained: false,\n"
+        "                        aorusUsesNativeAppearance: component.aorusUsesNativeAppearance\n",
+        "draw both layers with the native item appearance", count=2,
     )
     path.write_text(text, encoding="utf-8")
 
