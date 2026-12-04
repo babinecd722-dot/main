@@ -757,16 +757,13 @@ def patch_chat_list_header(tg: Path) -> None:
     )
     nav_text = _edit(
         nav_text,
-        "                var searchFrame = CGRect(origin: CGPoint(x: 0.0, y: visibleSize.height - searchSize.height - self.bottomContentsContainer.bounds.height - 2.0), size: searchSize)\n",
-        "                let searchHeaderHeight: CGFloat\n"
+        "                let clippedSearchOffset = max(0.0, min(clippedScrollOffset, searchOffsetDistance))\n",
         "                if aorusInactiveMaxSearch, clippedScrollOffset < 0.0,\n"
         "                   !allowAvatarsExpansion || component.storySubscriptions?.items.isEmpty != false {\n"
         "                    // Elastic overscroll only moves search down if there is a story row to reveal.\n"
-        "                    searchHeaderHeight = currentLayout.size.height\n"
-        "                } else {\n"
-        "                    searchHeaderHeight = visibleSize.height\n"
+        "                    searchFrame.origin.y += clippedScrollOffset\n"
         "                }\n"
-        "                var searchFrame = CGRect(origin: CGPoint(x: 0.0, y: searchHeaderHeight - searchSize.height - self.bottomContentsContainer.bounds.height - 2.0), size: searchSize)\n",
+        "                let clippedSearchOffset = max(0.0, min(clippedScrollOffset, searchOffsetDistance))\n",
         "MAX search stays in place during elastic overscroll without stories",
     )
     nav_text = _edit(
