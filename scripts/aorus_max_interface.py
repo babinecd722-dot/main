@@ -3036,7 +3036,7 @@ def patch_chat_header(tg: Path) -> None:
         (
             "public final class ChatNavigationBarTitleView: UIView, NavigationBarGlassPillTitleView {\n",
             "public final class ChatNavigationBarTitleView: UIView, NavigationBarGlassPillTitleView, AorusCenteredNavigationTitle {\n"
-            "    public var aorusCentersTitle = false\n\n",
+            "    public var aorusCentersTitle: Bool = false\n\n",
         ),
         (
             "                    leadingIcon: contentData.leadingIcon,\n",
