@@ -102,6 +102,7 @@ private final class AorusPluginMarketTelegramHost: AorusPluginMarketHost {
 }
 
 private final class AorusPluginMarketTabBar: UIView {
+    private let titleFont = aorusUIFont(15, .semibold)
     private let context: AccountContext
     private let tabs: [UITabBarItem]
     private let onSelect: (Int) -> Void
@@ -111,7 +112,7 @@ private final class AorusPluginMarketTabBar: UIView {
     init(context: AccountContext, items: [(title: String, symbol: String)], onSelect: @escaping (Int) -> Void) {
         self.context = context
         self.tabs = items.map { item in
-            let image = UIImage(systemName: item.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .regular))?.withRenderingMode(.alwaysTemplate)
+            let image = UIImage(systemName: item.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))?.withRenderingMode(.alwaysTemplate)
             return UITabBarItem(title: item.title, image: image, selectedImage: image)
         }
         self.onSelect = onSelect
@@ -119,6 +120,18 @@ private final class AorusPluginMarketTabBar: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var intrinsicContentSize: CGSize {
+        let width = tabs.reduce(CGFloat(8.0)) { width, item in
+            width + ceil(((item.title ?? "") as NSString).size(withAttributes: [.font: titleFont]).width) + 52.0
+        }
+        return CGSize(width: width, height: 40.0)
+    }
+
+    override func sizeThatFits(_ size: CGSize) -> CGSize {
+        let ideal = intrinsicContentSize
+        return CGSize(width: size.width > 0.0 ? min(size.width, ideal.width) : ideal.width, height: ideal.height)
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -148,14 +161,20 @@ private final class AorusPluginMarketTabBar: UIView {
                 axis: .horizontal,
                 isCompact: false,
                 usesSystemLayout: false,
-                aorusUsesNativeAppearance: true
+                aorusUsesNativeAppearance: true,
+                aorusHeaderFont: titleFont
             )),
             environment: {},
             containerSize: bounds.size
         )
         if let view = tabBar.view {
             if view.superview == nil { addSubview(view) }
-            transition.setFrame(view: view, frame: CGRect(origin: .zero, size: size))
+            transition.setFrame(view: view, frame: CGRect(
+                x: floor((bounds.width - size.width) / 2.0),
+                y: floor((bounds.height - size.height) / 2.0),
+                width: size.width,
+                height: size.height
+            ))
         }
     }
 }

@@ -1907,30 +1907,33 @@ def _patch_lens(tg: Path) -> None:
 
     path = tg / "submodules/TelegramUI/Components/TabBarComponent/Sources/TabBarComponent.swift"
     text = _read(path)
-    if "        aorusUsesNativeAppearance: Bool = false\n" in text:
+    if "        aorusHeaderFont: UIFont? = nil\n" in text:
         return
     text = _edit(
         text, "    public let usesSystemLayout: Bool\n",
         "    public let usesSystemLayout: Bool\n"
-        "    private let aorusUsesNativeAppearance: Bool\n",
+        "    private let aorusUsesNativeAppearance: Bool\n"
+        "    private let aorusHeaderFont: UIFont?\n",
         "native market bar appearance field",
     )
     last_option = "        compactPanel: Bool = false\n" if "        compactPanel: Bool = false\n" in text else "        usesSystemLayout: Bool = true\n"
     text = _edit(
         text, last_option,
         last_option.rstrip("\n") + ",\n"
-        "        aorusUsesNativeAppearance: Bool = false\n",
+        "        aorusUsesNativeAppearance: Bool = false,\n"
+        "        aorusHeaderFont: UIFont? = nil\n",
         "native market bar appearance option",
     )
     text = _edit(
         text, "        self.usesSystemLayout = usesSystemLayout\n",
         "        self.usesSystemLayout = usesSystemLayout\n"
-        "        self.aorusUsesNativeAppearance = aorusUsesNativeAppearance\n",
+        "        self.aorusUsesNativeAppearance = aorusUsesNativeAppearance\n"
+        "        self.aorusHeaderFont = aorusHeaderFont\n",
         "store the native market bar appearance",
     )
     text = _edit(
         text, "        if lhs.usesSystemLayout != rhs.usesSystemLayout {\n",
-        "        if lhs.usesSystemLayout != rhs.usesSystemLayout || lhs.aorusUsesNativeAppearance != rhs.aorusUsesNativeAppearance {\n",
+        "        if lhs.usesSystemLayout != rhs.usesSystemLayout || lhs.aorusUsesNativeAppearance != rhs.aorusUsesNativeAppearance || lhs.aorusHeaderFont != rhs.aorusHeaderFont {\n",
         "compare tab bar appearance",
     )
     text = _edit(
@@ -1956,41 +1959,124 @@ def _patch_lens(tg: Path) -> None:
         text,
         "    let isUnconstrained: Bool\n",
         "    let isUnconstrained: Bool\n"
-        "    let aorusUsesNativeAppearance: Bool\n",
+        "    let aorusUsesNativeAppearance: Bool\n"
+        "    let aorusHeaderFont: UIFont?\n",
         "keep native appearance through item layout",
     )
     text = _edit(
         text,
         "isSystemLayout: Bool, isUnconstrained: Bool) {\n",
-        "isSystemLayout: Bool, isUnconstrained: Bool, aorusUsesNativeAppearance: Bool) {\n",
+        "isSystemLayout: Bool, isUnconstrained: Bool, aorusUsesNativeAppearance: Bool, aorusHeaderFont: UIFont?) {\n",
         "select native tab icon colours",
     )
     text = _edit(
         text,
         "        self.isUnconstrained = isUnconstrained\n",
         "        self.isUnconstrained = isUnconstrained\n"
-        "        self.aorusUsesNativeAppearance = aorusUsesNativeAppearance\n",
+        "        self.aorusUsesNativeAppearance = aorusUsesNativeAppearance\n"
+        "        self.aorusHeaderFont = aorusHeaderFont\n",
         "store the native item appearance",
     )
     text = _edit(
         text,
         "        if lhs.isUnconstrained != rhs.isUnconstrained {\n",
-        "        if lhs.isUnconstrained != rhs.isUnconstrained || lhs.aorusUsesNativeAppearance != rhs.aorusUsesNativeAppearance {\n",
+        "        if lhs.isUnconstrained != rhs.isUnconstrained || lhs.aorusUsesNativeAppearance != rhs.aorusUsesNativeAppearance || lhs.aorusHeaderFont != rhs.aorusHeaderFont {\n",
         "compare the native item appearance",
     )
     text = _edit(
         text,
         "isUnconstrained: true\n",
         "isUnconstrained: true,\n"
-        "                        aorusUsesNativeAppearance: component.aorusUsesNativeAppearance\n",
+        "                        aorusUsesNativeAppearance: component.aorusUsesNativeAppearance,\n"
+        "                        aorusHeaderFont: component.aorusHeaderFont\n",
         "measure using the native item appearance",
     )
     text = _edit(
         text,
         "isUnconstrained: false\n",
         "isUnconstrained: false,\n"
-        "                        aorusUsesNativeAppearance: component.aorusUsesNativeAppearance\n",
+        "                        aorusUsesNativeAppearance: component.aorusUsesNativeAppearance,\n"
+        "                        aorusHeaderFont: component.aorusHeaderFont\n",
         "draw both layers with the native item appearance", count=2,
+    )
+    text = _edit(
+        text, "            if isSystemLayout {\n                barHeight = tabBarSystemBarThickness\n",
+        "            if component.aorusHeaderFont != nil {\n"
+        "                barHeight = 40.0\n"
+        "            } else if isSystemLayout {\n"
+        "                barHeight = tabBarSystemBarThickness\n",
+        "keep the title switcher 40 points tall",
+    )
+    text = _edit(
+        text, "            if isSystemLayout {\n                itemsLayout = tabBarSystemItemsLayout",
+        """            if component.aorusHeaderFont != nil {
+                let widths = titleWidths.map { $0 + 52.0 }
+                let contentWidth = widths.reduce(0.0, +)
+                let ratio = min(1.0, max(0.0, availableLength - innerInset * 2.0) / max(1.0, contentWidth))
+                var x = innerInset
+                let frames = widths.map { width -> CGRect in
+                    let width = width * ratio
+                    defer { x += width }
+                    return CGRect(x: x, y: innerInset, width: width, height: barHeight - innerInset * 2.0)
+                }
+                itemsLayout = TabBarItemsLayout(size: CGSize(width: x + innerInset, height: barHeight), itemFrames: frames)
+            } else if isSystemLayout {
+                itemsLayout = tabBarSystemItemsLayout""",
+        "lay out navigation title segments using their original widths",
+    )
+    item_update = "        func update(component: ItemComponent, availableSize: CGSize, state: EmptyComponentState, environment: Environment<Empty>, transition: ComponentTransition) -> CGSize {\n"
+    text = _edit(
+        text, item_update,
+        """        private var aorusHeaderLabel: UILabel?
+        private var aorusHeaderIcon: UIImageView?
+
+        private func updateAorusHeader(item: UITabBarItem, font: UIFont, component: ItemComponent, size: CGSize, transition: ComponentTransition) -> CGSize {
+            let title = item.title ?? ""
+            let idealTitleWidth = ceil((title as NSString).size(withAttributes: [.font: font]).width)
+            if component.isUnconstrained {
+                return CGSize(width: idealTitleWidth, height: size.height)
+            }
+            let label: UILabel
+            let icon: UIImageView
+            if let currentLabel = self.aorusHeaderLabel, let currentIcon = self.aorusHeaderIcon {
+                label = currentLabel
+                icon = currentIcon
+            } else {
+                label = UILabel()
+                label.lineBreakMode = .byTruncatingTail
+                label.isAccessibilityElement = false
+                icon = UIImageView()
+                icon.contentMode = .center
+                self.aorusHeaderLabel = label
+                self.aorusHeaderIcon = icon
+                self.contextContainerView.contentView.addSubview(label)
+                self.contextContainerView.contentView.addSubview(icon)
+            }
+            let color = component.isSelected && component.tintSelectedItem ? component.theme.rootController.tabBar.selectedTextColor : tabBarUnselectedItemColor(theme: component.theme)
+            label.font = font
+            label.text = title
+            label.textColor = color
+            icon.image = component.isSelected ? item.selectedImage : item.image
+            icon.tintColor = color
+            let glyphWidth: CGFloat = size.width >= 24.0 ? 18.0 : 0.0
+            let gap: CGFloat = glyphWidth > 0.0 ? 6.0 : 0.0
+            let titleWidth = min(idealTitleWidth, max(0.0, size.width - glyphWidth - gap - 8.0))
+            let x = floor((size.width - glyphWidth - gap - titleWidth) / 2.0)
+            icon.isHidden = glyphWidth == 0.0
+            transition.setFrame(view: icon, frame: CGRect(x: x, y: 0.0, width: glyphWidth, height: size.height))
+            transition.setFrame(view: label, frame: CGRect(x: x + glyphWidth + gap, y: 0.0, width: titleWidth, height: size.height))
+            let frame = CGRect(origin: .zero, size: size)
+            transition.setFrame(view: self.contextContainerView, frame: frame)
+            transition.setFrame(view: self.contextContainerView.contentView, frame: frame)
+            self.contextContainerView.contentRect = frame
+            return size
+        }
+
+""" + item_update + """            if let font = component.aorusHeaderFont, case let .tabBarItem(item) = component.item.content {
+                return self.updateAorusHeader(item: item, font: font, component: component, size: availableSize, transition: transition)
+            }
+""",
+        "render horizontal navigation title content in the native lens layers",
     )
     path.write_text(text, encoding="utf-8")
 

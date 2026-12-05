@@ -1411,6 +1411,9 @@ jobs:
           checked([sys.executable, "aorusgram/scripts/plugin_icons_check.py", "aorusgram", "--telegram-source", "telegram-ios"])
           PY
 
+      - name: Untrusted profile and sticker content preflight
+        run: python3 aorusgram/scripts/content_safety_check.py telegram-ios --native-gzip
+
       - name: Native message details preflight
         run: python3 aorusgram/scripts/message_details_check.py aorusgram --telegram-source telegram-ios
 

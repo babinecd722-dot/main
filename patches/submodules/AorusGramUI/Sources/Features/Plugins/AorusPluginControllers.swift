@@ -126,6 +126,7 @@ private final class AorusPluginsListController: ViewController, UITableViewDataS
             (AorusPluginUIString.plugins.text, "puzzlepiece.fill"),
             (AorusPluginMarketText.market, "bag.fill"),
         ], onSelect: { [weak self] index in self?.showMarket(index == 1) })
+        navigationItem.titleView = modeSwitch
         themeSubscription = AorusLiveTheme.follow({ [weak self] in self?.presentationData.theme }, { [weak self] presentationData in
             self?.updatePresentationData(presentationData)
         })
@@ -183,9 +184,6 @@ private final class AorusPluginsListController: ViewController, UITableViewDataS
             displayNode.view.addSubview(button)
             createButton = button
         }
-        if let modeSwitch {
-            displayNode.view.addSubview(modeSwitch)
-        }
         observer = NotificationCenter.default.addObserver(forName: AorusPluginStore.changedNotification, object: nil, queue: .main) { [weak self] _ in self?.reload() }
         reload()
         displayNodeDidLoad()
@@ -199,17 +197,7 @@ private final class AorusPluginsListController: ViewController, UITableViewDataS
         aorusConfigureTableLayout(tableView, layout: layout)
         transition.updateFrame(view: tableView, frame: tableView.frameForLayout(frame))
         let side = Self.createButtonSide
-        let dockHeight: CGFloat = 64
-        let dockBottom = max(layout.intrinsicInsets.bottom, 12) + 12
-        let contentBottom = dockBottom + dockHeight + 12
-        tableView.contentInset.bottom = contentBottom
-        if let modeSwitch {
-            let left = layout.safeInsets.left + 16
-            let right = layout.size.width - layout.safeInsets.right - 20 - side - 12
-            let width = max(0, min(280, right - left))
-            let x = min(max(left, floor((layout.size.width - width) / 2)), right - width)
-            transition.updateFrame(view: modeSwitch, frame: CGRect(x: x, y: layout.size.height - dockBottom - dockHeight, width: width, height: dockHeight))
-        }
+        tableView.contentInset.bottom = layout.intrinsicInsets.bottom + side + 28
         if let createButton {
             transition.updateFrame(view: createButton, frame: CGRect(
                 x: layout.size.width - layout.safeInsets.right - 20 - side,
@@ -220,7 +208,7 @@ private final class AorusPluginsListController: ViewController, UITableViewDataS
         }
         if let marketView {
             transition.updateFrame(view: marketView, frame: frame)
-            marketView.setInsets(top: 0, bottom: contentBottom, sideInsets: tableView.nativeSideInsets)
+            marketView.setInsets(top: 0, bottom: layout.intrinsicInsets.bottom, sideInsets: tableView.nativeSideInsets)
         }
     }
 

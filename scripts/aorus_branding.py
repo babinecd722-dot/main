@@ -33658,6 +33658,9 @@ def main() -> None:
     from aorus_feature_access import patch as patch_feature_access
     patch_feature_access(tg)
 
+    from aorus_content_safety import patch_content_safety
+    patch_content_safety(tg)
+
 
 if __name__ == "__main__":
     try:
