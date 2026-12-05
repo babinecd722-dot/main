@@ -561,7 +561,17 @@ def _video_cache(source: str) -> str:
 
 
 def _cache_static_sticker(source: str) -> str:
-    return _edit(source, """            } else if let pngImage = UIImage(data: data) {
+    prefix, anchor, rest = source.partition("private func fetchCachedStickerAJpegRepresentation(")
+    if not anchor:
+        raise RuntimeError("Content safety: missing sticker thumbnail generator")
+    generator, next_anchor, suffix = rest.partition("private func fetchCachedScaledImageRepresentation(")
+    if not next_anchor:
+        raise RuntimeError("Content safety: missing scaled image generator")
+    generator = _edit(generator, """    return Signal({ subscriber in
+""", """    return Signal({ subscriber in
+        defer { subscriber.putCompletion() }
+""")
+    generator = _edit(generator, """            } else if let pngImage = UIImage(data: data) {
                 image = pngImage
             }
             if let image = image {
@@ -573,6 +583,10 @@ def _cache_static_sticker(source: str) -> str:
             }
             if let image = image, image.size.width * image.scale <= 2048, image.size.height * image.scale <= 2048 {
                 let path = NSTemporaryDirectory()""")
+    generator = _edit(generator, "                        let _ = try? finalData.write(to: url, options: [.atomic])\n",
+                      "                        guard (try? finalData.write(to: url, options: [.atomic])) != nil else { return EmptyDisposable }\n")
+    generator = _edit(generator, "                        subscriber.putCompletion()\n", "")
+    return prefix + anchor + generator + next_anchor + suffix
 
 
 def _dct_cache(source: str) -> str:
