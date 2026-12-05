@@ -9,6 +9,7 @@ from telegram13_list_check import block
 def check_refinements(tg, swiftc='swiftc'):
     from composer_controls_check import check_controls
     check_controls(tg, swiftc)
+    check_profile_capsule(tg, swiftc)
     music = (tg / 'submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/AorusProfileMusicPlayback.swift').read_text()
     native = (tg / 'submodules/MediaPlayer/Sources/MediaPlayer.swift').read_text()
     geometry_import = '#if canImport(CoreGraphics)\nimport CoreGraphics\n#endif\n'
@@ -174,6 +175,65 @@ print("Native draft prepared editor ownership: \(checks) assertions passed")
             subprocess.run([swiftc, '-warnings-as-errors', '-module-cache-path', str(work / 'cache'), str(path), '-o', str(work / 'tests')], check=True)
             subprocess.run([str(work / 'tests')], check=True)
     print('Composer/profile native send, editor, height and playback bindings passed')
+
+
+def check_profile_capsule(tg: Path, swiftc: str) -> None:
+    display = tg / 'submodules/Display/Source'
+    transition = (display / 'NavigationBarTransition.swift').read_text()
+    layer = (display / 'NavigationBarTransitionLayer.swift').read_text()
+    renderer = (tg / 'submodules/TelegramUI/Components/NavigationBarNode/Sources/NavigationBarTransitionRenderer.swift').read_text()
+    expansion = (tg / 'submodules/TelegramUI/Components/NavigationExpansionTransition/Sources/NavigationExpansionRendererImpl.swift').read_text()
+    source = (tg / 'submodules/TelegramUI/Sources/Chat/ChatExpansionSource.swift').read_text()
+    put_back = block(layer, '    func putBack(lingering: Bool) -> Bool {')
+    assert put_back.index('self.renderer.aorusCanLinger') < put_back.index('source.holdGlass(true')
+    assert 'self.putBack()' in put_back.split('source.holdGlass(true')[0]
+    assert 'buttonView.window === window' in source and 'screenView.bounds.contains(center)' in source
+    assert 'if sourceLoan.companion != nil, let companionView = sourceLoan.companionView' in expansion
+
+    origin = block(source, '            if side > 0.0, side.isFinite, screenView.bounds.contains(center) {')
+    fixture = '''import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
+''' + block(transition, 'public protocol AorusNavigationControlWithScreenLifetime') + '''
+class ASDisplayNode {}
+final class GhostCapsule: ASDisplayNode, AorusNavigationControlWithScreenLifetime {
+    var aorusReturnsAtScreenTransitionEnd = false
+}
+struct Exclusions { var nodes: [ASDisplayNode] = [] }
+struct Renderer {
+    var lentNodes: [Int: ASDisplayNode] = [:]
+    var bottomExclusions = Exclusions()
+''' + block(renderer, '    var aorusCanLinger: Bool {') + block(renderer, '    private static func aorusReturnsWithScreen(') + '''
+}
+let ghost = GhostCapsule()
+for returnsWithScreen in [false, true] {
+    ghost.aorusReturnsAtScreenTransitionEnd = returnsWithScreen
+    precondition(Renderer(lentNodes: [0: ghost]).aorusCanLinger == !returnsWithScreen)
+    precondition(Renderer(bottomExclusions: Exclusions(nodes: [ghost])).aorusCanLinger == !returnsWithScreen)
+    precondition(Renderer(lentNodes: [0: ASDisplayNode()]).aorusCanLinger)
+}
+print("Profile capsule handover: 6 assertions passed")
+func capsuleOrigin(center: CGPoint, side: CGFloat) -> CGRect? {
+    let screenView = (bounds: CGRect(x: 0, y: 0, width: 390, height: 844), mock: false)
+    var companion: CGRect?
+''' + origin + '''
+    return companion
+}
+precondition(capsuleOrigin(center: CGPoint(x: 360, y: 80), side: 44)?.minX == 338)
+precondition(capsuleOrigin(center: CGPoint(x: 404, y: 80), side: 44) == nil)
+precondition(capsuleOrigin(center: CGPoint(x: 360, y: -25), side: 44) == nil)
+precondition(capsuleOrigin(center: CGPoint(x: 360, y: 80), side: .infinity) == nil)
+precondition(capsuleOrigin(center: CGPoint(x: 360, y: 80), side: 0) == nil)
+print("Profile capsule geometry: 5 assertions passed")
+'''
+    with tempfile.TemporaryDirectory(prefix='aorus-profile-capsule-') as directory:
+        work = Path(directory)
+        unit = work / 'main.swift'
+        unit.write_text(fixture)
+        binary = work / 'test'
+        subprocess.run([swiftc, '-warnings-as-errors', '-module-cache-path', str(work / 'cache'), str(unit), '-o', str(binary)], check=True)
+        subprocess.run([str(binary)], check=True)
 
 
 MUSIC_TESTS = r'''

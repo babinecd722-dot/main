@@ -2097,8 +2097,9 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
                 if controller.navigationItem.leftBarButtonItem == nil {
                     controller.navigationItem.leftBarButtonItem = self.makeRefreshItem()
                 }
-                refreshItem = controller.navigationItem.leftBarButtonItem
-                if controller.navigationItem.rightBarButtonItem?.image == nil {
+                let leftItem = controller.navigationItem.leftBarButtonItem
+                refreshItem = leftItem?.action == #selector(AorusWallChatContents.refreshWall) ? leftItem : nil
+                if controller.navigationItem.rightBarButtonItem == nil {
                     controller.navigationItem.rightBarButtonItem = self.makeSettingsItem()
                 }
             } else {
@@ -2115,19 +2116,30 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
                 }
                 refreshItem = items.first(where: { $0.action == #selector(AorusWallChatContents.refreshWall) })
             }
-            refreshItem?.isEnabled = !searching
-
-            // Language can change at runtime, so refresh the titles here rather than leaving
-            // whatever was resolved when the tab was built.
             let aorusL10n = AorusL10n(presentationData.strings.baseLanguageCode)
-            controller.tabBarItem.title = aorusL10n.wallTitle
-            refreshItem?.title = aorusL10n.wallRefresh
+            if let refreshItem {
+                if refreshItem.isEnabled != !searching {
+                    refreshItem.isEnabled = !searching
+                }
+                if refreshItem.title != aorusL10n.wallRefresh {
+                    refreshItem.title = aorusL10n.wallRefresh
+                }
+            }
+            if controller.tabBarItem.title != aorusL10n.wallTitle {
+                controller.tabBarItem.title = aorusL10n.wallTitle
+            }
 
             // The tab bar draws plain images untinted, so recolour the house on theme changes.
             // A plugin's icons reach it the way they reach Telegram's tabs: replaced or styled.
             let tabBarTheme = presentationData.theme.rootController.tabBar
-            controller.tabBarItem.image = AorusPluginIconValues.own(aorusFilledHouseTabImage(color: tabBarTheme.iconColor), named: "AorusGram/Tabs/Wall")
-            controller.tabBarItem.selectedImage = AorusPluginIconValues.own(aorusFilledHouseTabImage(color: tabBarTheme.selectedIconColor), named: "AorusGram/Tabs/Wall")
+            let image = AorusPluginIconValues.own(aorusFilledHouseTabImage(color: tabBarTheme.iconColor), named: "AorusGram/Tabs/Wall")
+            let selectedImage = AorusPluginIconValues.own(aorusFilledHouseTabImage(color: tabBarTheme.selectedIconColor), named: "AorusGram/Tabs/Wall")
+            if controller.tabBarItem.image !== image {
+                controller.tabBarItem.image = image
+            }
+            if controller.tabBarItem.selectedImage !== selectedImage {
+                controller.tabBarItem.selectedImage = selectedImage
+            }
         })
     }
 

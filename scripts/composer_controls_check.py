@@ -22,6 +22,11 @@ def check_controls(tg: Path, swiftc: str) -> None:
     assert 'sendButtonShown && !AorusOldInterface.isEnabled ? effectiveActionButtonsSize.width' not in panel
     classic_reserve = block(panel, '        if AorusOldInterface.isEnabled && sendButtonIsLaidOut {')
     send_frame = re.search(r'sendActionButtonsFrame.origin = (CGPoint\(x: textInputContainerBackgroundFrame.maxX[^\n]+)', panel).group(1)
+    send_host = re.search(r'let sendActionButtonsInField = ([^\n]+)', panel).group(1)
+    send_host = send_host.replace('self.sendActionButtons.usesSendButtonGlass(interfaceState: interfaceState)', 'usesSendGlass')
+    assert 'sendActionButtonsInField ? self.textInputContainerBackgroundView.contentView : self.glassBackgroundContainer.contentView' in panel
+    assert 'sendActionButtonsInField ? textInputContainerBackgroundFrame.origin : CGPoint()' in panel
+    assert 'sendButtonPressed()' in panel and 'sendButtonPressed), forControlEvents: .touchUpInside' in panel
     picker = (tg / 'submodules/MediaPickerUI/Sources/MediaPickerScreen.swift').read_text()
     assert picker.count('self.aorusLayoutSelectionCounter(size:') == 2
     # 13.2 works the bar's darkness out once (isDarkBar) for the title and the sheet's pill.
@@ -67,8 +72,18 @@ struct Gallery {
 func previewFrame(size: CGSize, params: Params) -> CGRect {
 ''' + preview_frame + '''
 }
+func usesFieldHost(isAgentLayout: Bool, usesSendGlass: Bool) -> Bool {
+    return ''' + send_host + '''
+}
 var checks = 0
 func expect(_ value: Bool, _ label: String) { checks += 1; precondition(value, label) }
+for classic in [false, true] {
+    AorusOldInterface.isEnabled = classic
+    for glass in [false, true] {
+        expect(usesFieldHost(isAgentLayout: true, usesSendGlass: glass), "Agent send stays inside the input field")
+        expect(usesFieldHost(isAgentLayout: false, usesSendGlass: glass) == (!classic && !glass), "send uses the host that contains its hit area")
+    }
+}
 for width: CGFloat in [320, 375, 390, 428, 768, 1024] {
     for sendWidth: CGFloat in [39, 46, 72, 110, 148] {
         let sendActionButtonsSize = CGSize(width: sendWidth, height: 39)
@@ -79,6 +94,9 @@ for width: CGFloat in [320, 375, 390, 428, 768, 1024] {
         let textInputContainerBackgroundFrame = CGRect(x: 42, y: 0, width: width - textFieldInsets.left - textFieldInsets.right, height: 180)
         let minimalInputHeight: CGFloat = 33
         let origin = ''' + send_frame + '''
+        let sendCenter = CGPoint(x: origin.x + sendWidth / 2.0, y: origin.y + sendActionButtonsSize.height / 2.0)
+        let hitArea = usesFieldHost(isAgentLayout: false, usesSendGlass: false) ? textInputContainerBackgroundFrame : CGRect(x: 0, y: 0, width: width, height: 244)
+        expect(hitArea.contains(sendCenter), "regular and paid classic send slots receive a tap")
         expect(abs(origin.x - textInputContainerBackgroundFrame.maxX - 1.5) < 0.001, "paid capsule never covers caption or draft media")
         expect(origin.x + sendWidth <= width + 5, "classic paid capsule remains inside the existing outer send slot")
         expect(abs(textFieldInsets.right - 42 - max(0, sendWidth - 39)) < 0.001, "classic measurement and painting reserve the same width")

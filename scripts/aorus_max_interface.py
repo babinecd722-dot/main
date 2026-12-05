@@ -3032,6 +3032,41 @@ def patch_chat_header(tg: Path) -> None:
 
     path = path.with_name("ChatTitleComponent.swift")
     text = _read(path)
+    for old, new in (
+        (
+            "public final class ChatNavigationBarTitleView: UIView, NavigationBarGlassPillTitleView {\n",
+            "public final class ChatNavigationBarTitleView: UIView, NavigationBarGlassPillTitleView, AorusCenteredNavigationTitle {\n"
+            "    public var aorusCentersTitle = false\n\n",
+        ),
+        (
+            "                    leadingIcon: contentData.leadingIcon,\n",
+            "                    leadingIcon: contentData.leadingIcon,\n"
+            "                    aorusCentersTitle: self.aorusCentersTitle,\n",
+        ),
+        (
+            "    public let activities: Activities?\n",
+            "    private let aorusCentersTitle: Bool\n"
+            "    public let activities: Activities?\n",
+        ),
+        (
+            "        leadingIcon: ChatTitleLeadingIcon? = nil,\n        activities: Activities?,\n",
+            "        leadingIcon: ChatTitleLeadingIcon? = nil,\n"
+            "        aorusCentersTitle: Bool = false,\n"
+            "        activities: Activities?,\n",
+        ),
+        (
+            "        self.leadingIcon = leadingIcon\n        self.activities = activities\n",
+            "        self.leadingIcon = leadingIcon\n        self.aorusCentersTitle = aorusCentersTitle\n        self.activities = activities\n",
+        ),
+        (
+            "    public static func ==(lhs: ChatTitleComponent, rhs: ChatTitleComponent) -> Bool {\n",
+            "    public static func ==(lhs: ChatTitleComponent, rhs: ChatTitleComponent) -> Bool {\n"
+            "        if lhs.aorusCentersTitle != rhs.aorusCentersTitle {\n"
+            "            return false\n"
+            "        }\n",
+        ),
+    ):
+        text = _edit(text, old, new, "Wall title alignment in chat component")
     text = _edit(
         text,
         "    public let activities: Activities?\n",
@@ -3052,8 +3087,8 @@ def patch_chat_header(tg: Path) -> None:
     text = _edit(
         text,
         "            let containerSideInset: CGFloat = 14.0\n",
-        "            let aorusLeading = AorusMaxInterface.isEnabled\n"
-        "            let containerSideInset: CGFloat = aorusLeading ? 0.0 : 14.0\n",
+        "            let aorusLeading = AorusMaxInterface.isEnabled && !component.aorusCentersTitle\n"
+        "            let containerSideInset: CGFloat = aorusLeading ? 0.0 : min(14.0, max(0.0, (availableSize.width - 1.0) * 0.5))\n",
         "MAX component zero leading container side inset",
     )
     text = _edit(
@@ -3092,6 +3127,31 @@ def patch_chat_header(tg: Path) -> None:
         "MAX component zero capsule cornerRadius prevents title/status corner clipping",
     )
     path.write_text(text, encoding="utf-8")
+
+    controller_path = tg / "submodules/TelegramUI/Sources/ChatController.swift"
+    controller = _edit(
+        _read(controller_path),
+        "        self.chatTitleView = ChatNavigationBarTitleView(frame: CGRect())\n",
+        "        self.chatTitleView = ChatNavigationBarTitleView(frame: CGRect())\n"
+        "        if case let .customChatContents(contents) = self.subject, contents.aorusIsWall {\n"
+        "            self.chatTitleView?.aorusCentersTitle = true\n"
+        "        }\n",
+        "Wall opts into a centered title",
+    )
+    controller_path.write_text(controller, encoding="utf-8")
+
+    navigation_path = tg / "submodules/TelegramUI/Components/NavigationBarNode/Sources/NavigationBarNode.swift"
+    navigation = _edit(
+        _read(navigation_path),
+        "            let titleSize = titleView.updateLayout(availableSize: CGSize(width: max(0.0, size.width - leftTitleInset - rightTitleInset), height: nominalHeight), transition: titleViewTransition)\n"
+        "            let titleX = navigationBarTitleViewOriginX(width: size.width, leftInset: layout.leftInset, rightInset: layout.rightInset, leftTitleInset: leftTitleInset, rightTitleInset: rightTitleInset, titleWidth: titleSize.width)\n",
+        "            let centersTitle = (titleView as? AorusCenteredNavigationTitle)?.aorusCentersTitle == true\n"
+        "            let reservedWidth = centersTitle ? 2.0 * max(leftTitleInset, rightTitleInset) : leftTitleInset + rightTitleInset\n"
+        "            let titleSize = titleView.updateLayout(availableSize: CGSize(width: max(0.0, size.width - reservedWidth), height: nominalHeight), transition: titleViewTransition)\n"
+        "            let titleX = centersTitle ? floorToScreenPixels((size.width - titleSize.width) * 0.5) : navigationBarTitleViewOriginX(width: size.width, leftInset: layout.leftInset, rightInset: layout.rightInset, leftTitleInset: leftTitleInset, rightTitleInset: rightTitleInset, titleWidth: titleSize.width)\n",
+        "center the Wall title in the glass bar as well",
+    )
+    navigation_path.write_text(navigation, encoding="utf-8")
     print("MaxInterface: chat headers use readable titles and flush leading alignment on both ChatTitleView and ChatTitleComponent")
 
 

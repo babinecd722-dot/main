@@ -18348,7 +18348,7 @@ final class AorusGhostAvatarNavigationNode: ASDisplayNode, AorusNavigationBarRes
     /// out as the profile opens, in as the avatar lands back in the chat -- instead of leaving them
     /// over the profile, or bringing them back only once the chat is on screen again.
     var expansionFollowers: [UIView] {
-        return [self.ghostLayerNode.view]
+        return self.ghostVisible ? [self.ghostLayerNode.view] : []
     }
 
     func setLentToExpansion(_ lent: Bool) {
@@ -18542,6 +18542,12 @@ final class AorusGhostAvatarNavigationNode: ASDisplayNode, AorusNavigationBarRes
     }
 }
 
+extension AorusGhostAvatarNavigationNode: AorusNavigationControlWithScreenLifetime {
+    var aorusReturnsAtScreenTransitionEnd: Bool {
+        return self.ghostVisible
+    }
+}
+
 func aorusChatAvatarNavigationNode(_ item: UIBarButtonItem?) -> ChatAvatarNavigationNode? {
     if let node = item?.customDisplayNode as? ChatAvatarNavigationNode {
         return node
@@ -18665,6 +18671,21 @@ func aorusChatAvatarNavigationNode(_ item: UIBarButtonItem?) -> ChatAvatarNaviga
                 "                button = CGRect(x: avatarFrame.midX - button.height * 0.5, y: button.minY, width: button.height, height: button.height)\n"
                 "            }\n",
                 "companion on the avatar",
+            ),
+            (
+                "        if let avatarItem = self.avatarItem, let buttonView = self.navigationBar?.rightButtonView(for: avatarItem) {\n",
+                "        if let avatarItem = self.avatarItem, let buttonView = self.navigationBar?.rightButtonView(for: avatarItem),\n"
+                "           let window = screenView.window, buttonView.window === window {\n",
+                "companion belongs to the active screen",
+            ),
+            (
+                "            companion = CGRect(x: button.midX - side * 0.5, y: button.midY - side * 0.5, width: side, height: side)\n",
+                "            // A relayout can temporarily park a navigation item outside the screen.\n"
+                "            let center = CGPoint(x: button.midX, y: button.midY)\n"
+                "            if side > 0.0, side.isFinite, screenView.bounds.contains(center) {\n"
+                "                companion = CGRect(x: center.x - side * 0.5, y: center.y - side * 0.5, width: side, height: side)\n"
+                "            }\n",
+                "ignore an offscreen companion origin",
             ),
             (
                 "    func returnExpansionSource() {\n"

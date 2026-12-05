@@ -25,6 +25,15 @@ def check(repo: Path, tg: Path, swiftc: str):
             raise RuntimeError('Wall removal is not applied to all snapshots: ' + marker)
     if 'context.account' in action or 'interfaceInteraction.deleteMessages' in action:
         raise RuntimeError('Wall deletion must only mutate the feed')
+    controller = (tg / 'submodules/TelegramUI/Sources/ChatController.swift').read_text()
+    title = (tg / 'submodules/TelegramUI/Components/ChatTitleView/Sources/ChatTitleComponent.swift').read_text()
+    classic = (tg / 'submodules/Display/Source/AorusClassicNavigationBar.swift').read_text()
+    assert 'if case let .customChatContents(contents) = self.subject, contents.aorusIsWall {\n            self.chatTitleView?.aorusCentersTitle = true' in controller
+    assert 'aorusCentersTitle: self.aorusCentersTitle' in title
+    available = re.search(r'let reservedWidth = .*\n +let availableWidth = .*', classic).group()
+    centers = block(classic, '                if centersTitle {')
+    leading = re.search(r'let aorusLeading = .*', title).group()
+    title_x = re.search(r'let titleOriginX = .*', title).group()
     routes = []
     session = (tg / 'submodules/SettingsUI/Sources/Privacy and Security/Recent Sessions/RecentSessionsController.swift').read_text()
     for opening, closing in (('    }, openSession:', '    }, openConnectedBotSession:'), ('    }, openWebSession:', '    }, removeWebSession:')):
@@ -102,6 +111,39 @@ ROUTES
 }
 '''.replace('METHODS', methods).replace('ACTION', action).replace('GATE', gate[1].replace('boolPreference("aorusgram_feature_edit_locally")', 'boolPreference("aorusgram_feature_edit_locally", in: testDefaults)')).replace('ROUTES', '\n'.join('case ' + str(i) + ':\n' + route.replace('presentControllerImpl?(controller,', 'presentControllerImpl?(controller!,').replace('pushControllerImpl?(controller)', 'pushControllerImpl?(controller!)') for i, route in enumerate(routes)))
     source += (repo / 'scripts/tests/AorusWallMenuTests.swift').read_text()
+    source += '''
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
+enum AorusMaxInterface { static let isEnabled = true }
+func floorToScreenPixels(_ value: CGFloat) -> CGFloat { floor(value * 2) / 2 }
+func wallTitleGeometry(width: CGFloat, leftTitleInset: CGFloat, rightTitleInset: CGFloat) -> (CGRect, CGFloat) {
+    let centersTitle = true
+    let size = CGSize(width: width, height: 44)
+    let nominalHeight = size.height
+    let contentVerticalOrigin: CGFloat = 0
+    AVAILABLE
+    let titleSize = CGSize(width: min(availableWidth, 178), height: 44)
+    var titleFrame = CGRect.zero
+    CENTER_FRAME
+    let component = (aorusCentersTitle: centersTitle, unused: false)
+    LEADING
+    let titleLeftIconsWidth: CGFloat = 0
+    let titleRightIconsWidth: CGFloat = 0
+    let containerFrame = titleFrame
+    let titleSizeForText = CGSize(width: min(63, availableWidth), height: 20)
+    TITLE_X
+    return (titleFrame, titleOriginX + titleSizeForText.width / 2.0)
+}
+for width: CGFloat in [320, 375, 390, 428, 768] {
+    for (left, right): (CGFloat, CGFloat) in [(16, 96), (110, 16), (64, 64), (19, 120)] {
+        let (frame, textMidX) = wallTitleGeometry(width: width, leftTitleInset: left, rightTitleInset: right)
+        precondition(frame.minX >= left && frame.maxX <= width - right)
+        precondition(abs(frame.minX + textMidX - width / 2.0) < 1.0)
+    }
+}
+print("Wall title alignment: 40 assertions passed")
+'''.replace('AVAILABLE', available).replace('CENTER_FRAME', centers).replace('LEADING', leading).replace('TITLE_X', title_x.replace('titleSize.width', 'titleSizeForText.width'))
     with tempfile.TemporaryDirectory(prefix='aorus-wall-menu-') as directory:
         unit = Path(directory) / 'Wall.swift'
         unit.write_text(source)

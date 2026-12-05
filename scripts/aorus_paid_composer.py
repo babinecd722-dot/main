@@ -45,4 +45,14 @@ def patch_paid_composer(tg: Path) -> None:
         'CGPoint(x: textInputContainerBackgroundFrame.maxX + 40.5 - sendActionButtonsSize.width,',
         'CGPoint(x: textInputContainerBackgroundFrame.maxX + 1.5,',
         'classic send capsule begins beside the field at every width')
+    source = edit(source,
+        '        // The send button sits inside the input container in every layout (at its trailing end), on its glass, so that\n'
+        '        // it goes with the glass as that gives under a finger (a drag on a voice draft\'s trim handles, a tap in the\n'
+        '        // text). Except where it is live glass of its own (bubble-free mode, outside the agent layout): live glass in a\n'
+        '        // glass\'s content renders nothing, so that one stays on the panel\'s glass, as it was.\n'
+        '        let sendActionButtonsInField = isAgentLayout || !self.sendActionButtons.usesSendButtonGlass(interfaceState: interfaceState)\n',
+        '        // Agent send follows the input glass. The classic slot and a separate glass send\n'
+        '        // button sit on the panel so they can draw and receive taps outside the field.\n'
+        '        let sendActionButtonsInField = isAgentLayout || (!AorusOldInterface.isEnabled && !self.sendActionButtons.usesSendButtonGlass(interfaceState: interfaceState))\n',
+        'classic and MAX send outside the field receives touches')
     path.write_text(source)

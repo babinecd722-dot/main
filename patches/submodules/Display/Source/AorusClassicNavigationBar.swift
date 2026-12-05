@@ -3,6 +3,10 @@ import UIKit
 import AsyncDisplayKit
 import AppBundle
 
+public protocol AorusCenteredNavigationTitle: AnyObject {
+    var aorusCentersTitle: Bool { get }
+}
+
 /// AorusGram: the old interface's navigation bar -- Telegram's classic bar, as 12.0 drew it and as
 /// Telegram 13.0 still carried it beside its glass bar.
 ///
@@ -872,10 +876,14 @@ public final class AorusClassicNavigationBar: ASDisplayNode, NavigationBar {
                 if isFirstTitleLayout || AorusMaxInterface.isEnabled {
                     titleViewTransition = .immediate
                 }
-                let availableWidth = max(1.0, size.width - leftTitleInset - rightTitleInset)
+                let centersTitle = (titleView as? AorusCenteredNavigationTitle)?.aorusCentersTitle == true
+                let reservedWidth = centersTitle ? 2.0 * max(leftTitleInset, rightTitleInset) : leftTitleInset + rightTitleInset
+                let availableWidth = max(1.0, size.width - reservedWidth)
                 let titleSize = titleView.updateLayout(availableSize: CGSize(width: availableWidth, height: nominalHeight), transition: titleViewTransition)
                 var titleFrame: CGRect
-                if isMaxLeadingChatTitle {
+                if centersTitle {
+                    titleFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((size.width - titleSize.width) * 0.5), y: contentVerticalOrigin + floorToScreenPixels((nominalHeight - titleSize.height) / 2.0)), size: titleSize)
+                } else if isMaxLeadingChatTitle {
                     titleFrame = CGRect(origin: CGPoint(x: leftTitleInset, y: contentVerticalOrigin + floorToScreenPixels((nominalHeight - titleSize.height) / 2.0)), size: titleSize)
                 } else {
                     titleFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((size.width - titleSize.width) * 0.5), y: contentVerticalOrigin + floorToScreenPixels((nominalHeight - titleSize.height) / 2.0)), size: titleSize)

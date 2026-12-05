@@ -19,7 +19,62 @@ def patch(tg: Path) -> None:
     if "aorusFadesUncarriedCompanion" not in text:
         text = _fade_uncarried_companion(text)
     path.write_text(text)
+    _finish_live_controls_with_screen(tg)
     print("ProfileTransition: avatar crossfade and ghost flight share the expansion clock")
+
+
+def _finish_live_controls_with_screen(tg: Path) -> None:
+    display = tg / "submodules/Display/Source"
+    renderer = tg / "submodules/TelegramUI/Components/NavigationBarNode/Sources/NavigationBarTransitionRenderer.swift"
+    renderer_text = renderer.read_text()
+    if "var aorusCanLinger: Bool" in renderer_text:
+        return
+    transition = display / "NavigationBarTransition.swift"
+    text = transition.read_text()
+    text = replace(text,
+        "/// Draws what a bar transition shows once for both bars: the backdrop and the morphing row.\n",
+        """/// A live navigation control whose view must be returned when the screen stops moving.
+public protocol AorusNavigationControlWithScreenLifetime: AnyObject {
+    var aorusReturnsAtScreenTransitionEnd: Bool { get }
+}
+
+/// Draws what a bar transition shows once for both bars: the backdrop and the morphing row.
+""", "navigation control lifetime")
+    text = replace(text,
+        "    var isGlassAnimating: Bool { get }\n",
+        "    var isGlassAnimating: Bool { get }\n    var aorusCanLinger: Bool { get }\n",
+        "glass linger contract")
+    text = replace(text,
+        "public extension NavigationBarTransitionRenderer {\n",
+        """public extension NavigationBarTransitionRenderer {
+    var aorusCanLinger: Bool { return true }
+
+""", "default glass linger")
+    transition.write_text(text)
+
+    layer = display / "NavigationBarTransitionLayer.swift"
+    text = replace(layer.read_text(),
+        "        guard lingering, self.renderer.isGlassAnimating, let source = destination.source else {\n",
+        "        guard lingering, self.renderer.aorusCanLinger, self.renderer.isGlassAnimating, let source = destination.source else {\n",
+        "return interactive controls when the screen transition finishes")
+    layer.write_text(text)
+
+    text = replace(renderer_text,
+        "    var glassSettled: (() -> Void)?\n",
+        """    var aorusCanLinger: Bool {
+        // A regular push can borrow the live capsule. The profile expansion instead excludes it
+        // from the bar and borrows its contents directly. Neither loan outlives the screens.
+        return !self.lentNodes.values.contains(where: Self.aorusReturnsWithScreen)
+            && !self.bottomExclusions.nodes.contains(where: Self.aorusReturnsWithScreen)
+    }
+
+    private static func aorusReturnsWithScreen(_ node: ASDisplayNode) -> Bool {
+        return (node as? AorusNavigationControlWithScreenLifetime)?.aorusReturnsAtScreenTransitionEnd == true
+    }
+
+    var glassSettled: (() -> Void)?
+""", "scope screen lifetime to the live capsule")
+    renderer.write_text(text)
 
 
 def _fade_uncarried_companion(text: str) -> str:
@@ -35,7 +90,7 @@ def _fade_uncarried_companion(text: str) -> str:
     private let aorusFadesUncarriedCompanion = AorusInterfaceV2Run.isEnabled
 ''', "uncarried companion flag")
     # Out of the chat's bar, which the expansion hides whole, and under the card that grows over them.
-    text = replace(text, "        if let originContent = sourceLoan.originContent {\n            self.originContentHome = originContent.frame\n", '''        if destinationLoan.avatarView == nil, self.aorusFadesUncarriedCompanion, let companionView = sourceLoan.companionView, let choreography = self.choreography {
+    text = replace(text, "        if let originContent = sourceLoan.originContent {\n            self.originContentHome = originContent.frame\n", '''        if destinationLoan.avatarView == nil, self.aorusFadesUncarriedCompanion, sourceLoan.companion != nil, let companionView = sourceLoan.companionView, let choreography = self.choreography {
             self.aorusCompanionHost.frame = self.underView.bounds
             self.aorusCompanionHost.isUserInteractionEnabled = false
             self.underView.addSubview(self.aorusCompanionHost)
@@ -52,7 +107,7 @@ def _fade_uncarried_companion(text: str) -> str:
         if let originContent = sourceLoan.originContent {
             self.originContentHome = originContent.frame
 ''', "uncarried companion loan")
-    text = replace(text, "        if let originContent = sourceLoan.originContent, let placement = self.originContentPlacement(f) {\n", '''        if self.companionHome == nil, self.aorusFadesUncarriedCompanion {
+    text = replace(text, "        if let originContent = sourceLoan.originContent, let placement = self.originContentPlacement(f) {\n", '''        if self.companionHome == nil, !self.aorusCompanionHomes.isEmpty {
             sourceLoan.companionView?.alpha = f.companionContent
             for follower in sourceLoan.aorusCompanionFollowers {
                 follower.alpha = f.companionContent
@@ -60,7 +115,7 @@ def _fade_uncarried_companion(text: str) -> str:
         }
         if let originContent = sourceLoan.originContent, let placement = self.originContentPlacement(f) {
 ''', "interactive uncarried companion")
-    text = replace(text, "        if let originContent = sourceLoan.originContent {\n            let placements = frames.compactMap { self.originContentPlacement($0) }\n", '''        if self.companionHome == nil, self.aorusFadesUncarriedCompanion, let companionView = sourceLoan.companionView {
+    text = replace(text, "        if let originContent = sourceLoan.originContent {\n            let placements = frames.compactMap { self.originContentPlacement($0) }\n", '''        if self.companionHome == nil, !self.aorusCompanionHomes.isEmpty, let companionView = sourceLoan.companionView {
             add(companionView.layer, "opacity", frames.map { number($0.companionContent) })
             for follower in sourceLoan.aorusCompanionFollowers {
                 add(follower.layer, "opacity", frames.map { number($0.companionContent) })
@@ -73,6 +128,10 @@ def _fade_uncarried_companion(text: str) -> str:
 
 
 def _lend_companion(text: str) -> str:
+    text = replace(text,
+        "            if let companionView = sourceLoan.companionView, let choreography = self.choreography, let start =",
+        "            if sourceLoan.companion != nil, let companionView = sourceLoan.companionView, let choreography = self.choreography, let start =",
+        "only fly the avatar from a valid companion origin")
     text = replace(text, "    private let photoWrapper = UIView()\n", '''    private let photoWrapper = UIView()
     // Outside the photo's circular mask: the ghost is beside the avatar, never clipped by it.
     private let aorusCompanionHost = UIView()
