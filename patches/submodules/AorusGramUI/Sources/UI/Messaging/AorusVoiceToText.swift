@@ -37,20 +37,29 @@ public enum AorusVoiceToText {
         set { UserDefaults.standard.set(newValue, forKey: onboardedKey) }
     }
 
-    // Dictate in the language AorusGram is showing. Only if the device has no recognizer
-    // for it does this fall back to the system locale and then to English — the previous
-    // version could only ever pick Russian or the system.
+    // Prefer the app's language, including compatible regional models.
     static func makeRecognizer() -> SFSpeechRecognizer? {
         var seen = Set<String>()
-        for identifier in [AorusLang.current.localeIdentifier, Locale.current.identifier, "en-US"] {
+        func availableRecognizer(_ identifier: String) -> SFSpeechRecognizer? {
             let locale = identifier.replacingOccurrences(of: "_", with: "-")
-            if seen.insert(locale).inserted,
-               let recognizer = SFSpeechRecognizer(locale: Locale(identifier: locale)),
-               recognizer.supportsOnDeviceRecognition, recognizer.isAvailable {
-                return recognizer
+            guard seen.insert(locale.lowercased()).inserted,
+                  let recognizer = SFSpeechRecognizer(locale: Locale(identifier: locale)),
+                  recognizer.supportsOnDeviceRecognition, recognizer.isAvailable else { return nil }
+            return recognizer
+        }
+
+        let appLocale = Locale(identifier: AorusLang.current.localeIdentifier)
+        if let preferred = availableRecognizer(appLocale.identifier) { return preferred }
+        if let language = appLocale.languageCode {
+            let compatibleLocales = (
+                Locale.preferredLanguages.map { Locale(identifier: $0) } +
+                SFSpeechRecognizer.supportedLocales().sorted { $0.identifier < $1.identifier }
+            ).filter { $0.languageCode == language && (appLocale.scriptCode == nil || appLocale.scriptCode == $0.scriptCode) }
+            for locale in compatibleLocales {
+                if let recognizer = availableRecognizer(locale.identifier) { return recognizer }
             }
         }
-        return nil
+        return availableRecognizer(Locale.current.identifier)
     }
 }
 
@@ -258,33 +267,70 @@ public final class AorusVoiceOnboardingController: UIViewController {
 // MARK: - Recording session + live overlay
 
 struct AorusDictationTranscript {
+    private static let maximumLength = 16_384
+    private static let closingPunctuation: Set<Character> = [".", ",", "!", "?", ":", ";", "…", "。", "，", "、", "！", "？", "；", "：", "؟", "،", "؛", "।", "॥", ")", "]", "}", "»", "”", "’", "」", "』", "）"]
     private var completed = ""
     private var partial = ""
     private var lastEnd: TimeInterval?
 
     var text: String {
-        return [completed, partial].filter { !$0.isEmpty }.joined(separator: " ")
+        guard let first = partial.first, let last = completed.last else {
+            return completed.isEmpty ? partial : completed
+        }
+        let joinsCJK = Self.isCJK(last) && Self.isCJK(first)
+        let separator = Self.closingPunctuation.contains(first) || joinsCJK ? "" : " "
+        return completed + separator + partial
     }
 
-    mutating func update(_ text: String, start: TimeInterval?, end: TimeInterval?) {
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        if let start, let lastEnd, start > lastEnd + 0.3 {
+    @discardableResult
+    mutating func update(_ text: String, start: TimeInterval?, end: TimeInterval?, isFinal: Bool = false) -> Bool {
+        let text = String(text.prefix(Self.maximumLength)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return false }
+        let end = end.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        if let start, start.isFinite, let lastEnd, start > lastEnd + 0.3 {
             advance()
         }
-        // Empty and truncated updates can arrive while Speech is settling after a pause.
-        if partial != text, !partial.hasPrefix(text) {
-            partial = text
+        if partial == text {
+            if let end { lastEnd = max(lastEnd ?? 0, end) }
+            return false
         }
-        if let end {
-            lastEnd = max(lastEnd ?? 0, end)
+        // A short preview after a pause is common. A final hypothesis can correct
+        // the text, including its punctuation, when it covers the same audio.
+        let textWithoutPunctuation = text.last.map { Self.closingPunctuation.contains($0) } == true ? text.dropLast() : text[...]
+        let shortened = textWithoutPunctuation.count < partial.count && partial.hasPrefix(textWithoutPunctuation)
+        let endsEarlier = if let end, let lastEnd { end < lastEnd - 0.08 } else { false }
+        if shortened && (!isFinal || endsEarlier) {
+            return false
         }
+        partial = String(text.prefix(max(0, Self.maximumLength - completed.count - (completed.isEmpty ? 0 : 1))))
+        if let end { lastEnd = max(lastEnd ?? 0, end) }
+        return true
     }
 
     mutating func advance() {
         completed = text
         partial = ""
         lastEnd = nil
+    }
+
+    func finalizedText(locale: Locale) -> String {
+        let text = self.text
+        guard let last = text.last, last.isLetter || last.isNumber else { return text }
+        let language = locale.languageCode
+        if (language == "zh" || language == "ja") && Self.isCJK(last), text.prefix(4).count >= 4 {
+            return text + "。"
+        }
+        let lastWord = text.split(whereSeparator: \.isWhitespace).last
+        guard text.split(maxSplits: 2, whereSeparator: \.isWhitespace).count == 3,
+              let lastWord, !lastWord.contains("."), !lastWord.contains("/"), !lastWord.contains("@") else {
+            return text
+        }
+        return text + (language == "hi" || language == "bn" ? "।" : ".")
+    }
+
+    private static func isCJK(_ character: Character) -> Bool {
+        guard let scalar = character.unicodeScalars.first?.value else { return false }
+        return (0x3040 ... 0x30ff).contains(scalar) || (0x3400 ... 0x9fff).contains(scalar) || (0x20000 ... 0x323af).contains(scalar)
     }
 }
 
@@ -303,6 +349,7 @@ public final class AorusVoiceSession {
     // The audio tap takes a reference here. Only the main queue starts or changes requests.
     private var audioRequest: SFSpeechAudioBufferRecognitionRequest?
     private var audioEngine: AVAudioEngine?
+    private var tapNode: AVAudioInputNode?
     private var ownsAudioSession = false
     private var recognizer: SFSpeechRecognizer?
     private var recognitionTask: SFSpeechRecognitionTask?
@@ -310,10 +357,17 @@ public final class AorusVoiceSession {
     private var finishTimeout: DispatchWorkItem?
     private var insert: ((String) -> Void)?
     private var interruptionObserver: NSObjectProtocol?
+    private var backgroundObserver: NSObjectProtocol?
+    private var recognitionLocale = Locale.current
 
     private var overlay: AorusVoiceOverlayView?
     private var transcript = AorusDictationTranscript()
     private var state: State = .idle
+    public var isActive: Bool { state == .listening || state == .finishing }
+
+    public func belongs(to view: UIView) -> Bool {
+        return self.hostView === view
+    }
 
     public init(hostView: UIView, anchorView: UIView, accent: UIColor, isRu: Bool, isDark: Bool = true) {
         self.hostView = hostView
@@ -325,8 +379,8 @@ public final class AorusVoiceSession {
 
     deinit {
         finishTimeout?.cancel()
-        if let interruptionObserver {
-            NotificationCenter.default.removeObserver(interruptionObserver)
+        if let backgroundObserver {
+            NotificationCenter.default.removeObserver(backgroundObserver)
         }
         stopCapture()
         setAudioRequest(nil)?.endAudio()
@@ -351,25 +405,40 @@ public final class AorusVoiceSession {
         mountView.addSubview(overlay)
         overlay.appear()
         self.overlay = overlay
+        backgroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.cancel()
+        }
 
-        SFSpeechRecognizer.requestAuthorization { [weak self] status in
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.state == .listening else { return }
-                guard status == .authorized else {
-                    self.overlay?.showMessage(aorusL("Нет доступа к распознаванию речи", "No speech recognition access"))
-                    return
-                }
-                AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, self.state == .listening else { return }
-                        guard granted else {
-                            self.overlay?.showMessage(aorusL("Нет доступа к микрофону", "No microphone access"))
-                            return
-                        }
+        let authorization = SFSpeechRecognizer.authorizationStatus()
+        if authorization == .notDetermined {
+            SFSpeechRecognizer.requestAuthorization { [weak self] status in
+                DispatchQueue.main.async { [weak self] in self?.startMicrophone(authorization: status) }
+            }
+        } else {
+            startMicrophone(authorization: authorization)
+        }
+    }
+
+    private func startMicrophone(authorization: SFSpeechRecognizerAuthorizationStatus) {
+        guard state == .listening else { return }
+        guard authorization == .authorized else {
+            overlay?.showMessage(aorusL("Нет доступа к распознаванию речи", "No speech recognition access"))
+            return
+        }
+        let session = AVAudioSession.sharedInstance()
+        if session.recordPermission == .undetermined {
+            session.requestRecordPermission { [weak self] granted in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.state == .listening else { return }
+                    if granted {
                         self.beginAudio()
+                    } else {
+                        self.overlay?.showMessage(aorusL("Нет доступа к микрофону", "No microphone access"))
                     }
                 }
             }
+        } else {
+            beginAudio()
         }
     }
 
@@ -404,16 +473,17 @@ public final class AorusVoiceSession {
         let inputNode = engine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
         // installTap throws an Objective-C exception for a zero-rate or channel-free route.
-        guard format.sampleRate > 0, format.channelCount > 0 else {
+        guard format.sampleRate.isFinite, format.sampleRate > 0, format.channelCount > 0 else {
             stopCapture()
             overlay?.showMessage(aorusL("Не удалось включить микрофон", "Could not start microphone"))
             return
         }
 
         self.recognizer = recognizer
+        self.recognitionLocale = recognizer.locale
         startRecognition(recognizer)
         var lastMeterUpdate: CFTimeInterval = 0
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
             guard let self else { return }
             self.audioRequestLock.lock()
             self.audioRequest?.append(buffer)
@@ -428,6 +498,7 @@ public final class AorusVoiceSession {
             }
         }
         audioEngine = engine
+        tapNode = inputNode
         engine.prepare()
         do {
             try engine.start()
@@ -453,6 +524,9 @@ public final class AorusVoiceSession {
         request.shouldReportPartialResults = true
         request.requiresOnDeviceRecognition = true
         request.taskHint = .dictation
+        if #available(iOS 16.0, *) {
+            request.addsPunctuation = true
+        }
 
         recognitionRevision += 1
         let revision = recognitionRevision
@@ -464,8 +538,8 @@ public final class AorusVoiceSession {
                 if let result {
                     let transcription = result.bestTranscription
                     let last = transcription.segments.last
-                    self.transcript.update(transcription.formattedString, start: transcription.segments.first?.timestamp, end: last.map { $0.timestamp + $0.duration })
-                    if self.state == .listening {
+                    let changed = self.transcript.update(transcription.formattedString, start: transcription.segments.first?.timestamp, end: last.map { $0.timestamp + $0.duration }, isFinal: result.isFinal)
+                    if changed && self.state == .listening {
                         self.overlay?.updateTranscript(self.transcript.text)
                     }
                 }
@@ -508,11 +582,14 @@ public final class AorusVoiceSession {
     }
 
     private func stopCapture() {
-        if let engine = audioEngine {
-            engine.stop()
-            engine.inputNode.removeTap(onBus: 0)
-            audioEngine = nil
+        if let interruptionObserver {
+            NotificationCenter.default.removeObserver(interruptionObserver)
+            self.interruptionObserver = nil
         }
+        audioEngine?.stop()
+        tapNode?.removeTap(onBus: 0)
+        tapNode = nil
+        audioEngine = nil
         if ownsAudioSession {
             ownsAudioSession = false
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -543,7 +620,7 @@ public final class AorusVoiceSession {
         recognitionTask.finish()
         let timeout = DispatchWorkItem { [weak self] in self?.complete() }
         finishTimeout = timeout
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: timeout)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.75, execute: timeout)
     }
 
     private func complete() {
@@ -552,7 +629,7 @@ public final class AorusVoiceSession {
         finishTimeout?.cancel()
         finishTimeout = nil
         endRecognition()
-        let result = transcript.text
+        let result = transcript.finalizedText(locale: recognitionLocale)
         let insert = self.insert
         self.insert = nil
         insert?(result)

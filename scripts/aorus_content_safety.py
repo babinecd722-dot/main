@@ -48,6 +48,9 @@ func aorusProfileDisplayText(_ value: String, multiline: Bool = false) -> String
             if properties.generalCategory != .control && properties.generalCategory != .format &&
                 !properties.isDefaultIgnorableCodePoint && !properties.isNoncharacterCodePoint {
                 filtered.append(scalar)
+            } else if multiline {
+                // Do not join separated URL or mention tokens when the biography is parsed.
+                filtered.append(" ")
             }
         }
     }
@@ -67,9 +70,21 @@ func aorusProfileDisplayText(_ value: String, multiline: Bool = false) -> String
         }
         if !hasBase { continue }
         // Keep ordinary composed letters, flags and emoji sequences together.
-        if scalars.count > 48 { continue }
+        if scalars.count > 48 {
+            if multiline, remaining > 0 {
+                result.append(" ")
+                remaining -= 1
+            }
+            continue
+        }
         let length = character.utf16.count
-        if length > remaining { break }
+        if length > remaining {
+            if multiline {
+                guard let boundary = result.lastIndex(where: \.isWhitespace) else { return "" }
+                result = String(result[..<boundary])
+            }
+            break
+        }
         result.append(character)
         remaining -= length
     }
@@ -398,6 +413,22 @@ def _sticker_source(source: str) -> str:
 """, """                            let written = compression_decode_buffer(decodeBytes, decodeBufferLength, bytes.advanced(by: self.offset), Int(frameLength), UnsafeMutableRawPointer(scratchBytes), COMPRESSION_LZFSE)
                             guard written == decodeBufferLength else { return }
 """)
+    source = _edit(source, """        if Int64(offset) + Int64(length) > 200 * 1024 * 1024 {
+            return .corruptedFile
+        }
+""", """        let end = Int64(offset) + Int64(length)
+        let maximumLength = self.useHardware ? self.width * self.height * 12 + 4096 : self.decodeBuffer.count
+        guard Int(offset) >= self.frameCount * 8, Int(length) <= maximumLength,
+              end <= 200 * 1024 * 1024, let fileSize = self.file.getSize(), end <= Int64(fileSize) else {
+            return .corruptedFile
+        }
+""")
+    source, count = re.subn(r"(?m)^( +)var offset = Int32\(currentSize\)\n\1var length = Int32\((compressedData(?:\.data)?\.count)\)\n",
+                            r"\1guard currentSize >= 0, currentSize <= 200 * 1024 * 1024,\n"
+                            r"\1      var offset = Int32(exactly: currentSize), var length = Int32(exactly: \2),\n"
+                            r"\1      length > 0, Int64(offset) + Int64(length) <= 200 * 1024 * 1024 else { return }\n", source)
+    if count != 2:
+        raise RuntimeError(f"Content safety: expected two size-bounded sticker cache writes, got {count}")
     direct_signature = "    public init?(queue: Queue, data: Data, width: Int, height: Int, cachePathPrefix: String?, useMetalCache: Bool = false, fitzModifier: EmojiFitzModifier?) {\n"
     source = _edit(source, direct_signature, direct_signature + '''        guard aorusStickerYUVAByteCount(width: width, height: height) != nil,
               let decompressedData = aorusStickerAnimationData(data) else { return nil }
@@ -474,6 +505,26 @@ def _software_renderer(source: str) -> str:
 """, "")
 
 
+def _frame_compression(source: str) -> str:
+    source = _edit(source, "    let bytesPerRow = rgbData.count / height\n"
+                   "    \n"
+                   "    let yuvaPixelsPerAlphaRow = (Int(width) + 1) & (~1)\n"
+                   "    assert(yuvaPixelsPerAlphaRow % 2 == 0)\n"
+                   "    \n"
+                   "    let yuvaLength = Int(width) * Int(height) * 2 + yuvaPixelsPerAlphaRow * Int(height) / 2\n"
+                   "    let yuvaFrameData = malloc(yuvaLength)!\n",
+                   """    // AORUS_CONTENT_SAFETY: losing a cache frame under memory pressure is recoverable.
+    guard let yuvaLength = aorusStickerYUVAByteCount(width: width, height: height),
+          rgbData.count % height == 0, rgbData.count / height >= width * 4,
+          let yuvaFrameData = malloc(yuvaLength) else { return nil }
+    let bytesPerRow = rgbData.count / height
+""")
+    source = _edit(source, "    let scratchData = malloc(compression_encode_scratch_buffer_size(COMPRESSION_LZFSE))!\n",
+                   "    guard let scratchData = malloc(compression_encode_scratch_buffer_size(COMPRESSION_LZFSE)) else { return nil }\n", count=2)
+    return _edit(source, "    guard let resultSize = maybeResultSize else {\n",
+                 "    guard let resultSize = maybeResultSize, resultSize > 0 else {\n", count=2)
+
+
 def _yuv(source: str) -> str:
     source = _edit(source, "                uint8_t a1 = (argbRow[(x + 1) * 4 + 0] >> 4) << 4;\n",
                    "                // AORUS_CONTENT_SAFETY: odd widths have no second source pixel in the last pair.\n"
@@ -548,6 +599,21 @@ def _video_sticker(source: str) -> str:
                    "                            frameData = Data(bytes: decodeBytes, count: resultLength)\n"
                    "                        }\n")
     source = _edit(source, "        if frameCount < 0 {\n", "        if frameCount < 0 || frameCount > maximumFrameCount {\n")
+    source = _edit(source, """        if Int64(offset) + Int64(length) > 100 * 1024 * 1024 {
+            return .corruptedFile
+        }
+""", """        let end = Int64(offset) + Int64(length)
+        guard Int(offset) >= 8 + maximumFrameCount * 8, Int(length) <= self.decodeBuffer.count,
+              end <= 100 * 1024 * 1024, let fileSize = self.file.getSize(), end <= Int64(fileSize) else {
+            return .corruptedFile
+        }
+""")
+    source = _edit(source, """                var offset = Int32(currentSize)
+                var length = Int32(compressedData.count)
+""", """                guard currentSize >= 0, currentSize <= 100 * 1024 * 1024,
+                      var offset = Int32(exactly: currentSize), var length = Int32(exactly: compressedData.count),
+                      length > 0, Int64(offset) + Int64(length) <= 100 * 1024 * 1024 else { return }
+""")
     return _edit(source, "        if frameRate < 0 {\n", "        if frameRate < 0 || frameRate > 240 {\n")
 
 
@@ -793,6 +859,7 @@ def patch_content_safety(root: Path) -> None:
         (_STICKER + "AnimatedStickerFrameSource.swift", _sticker_source),
         (_STICKER + "DirectAnimatedStickerNode.swift", _direct_sticker),
         (_STICKER + "SoftwareAnimationRenderer.swift", _software_renderer),
+        (_STICKER + "FrameCompression.swift", _frame_compression),
         (_STICKER + "VideoStickerFrameSource.swift", _video_sticker),
         ("submodules/TelegramUI/Components/VideoAnimationCache/Sources/VideoAnimationCache.swift", _video_cache),
         ("submodules/TelegramUI/Components/DCTAnimationCacheImpl/Sources/DCTAnimationCacheImpl.swift", _dct_cache),

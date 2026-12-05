@@ -21,6 +21,7 @@ expect(aorusProfileDisplayText("  ") == "", "empty profile title uses Telegram's
 expect(aorusProfileDisplayText("Anna\nMaria") == "Anna Maria", "names stay on one line")
 let biography = "First line\nSecond line https://example.com"
 expect(aorusProfileDisplayText(biography, multiline: true) == biography, "biography line breaks and URL")
+expect(aorusProfileDisplayText("first\u{200b}second", multiline: true) == "first second", "discarded controls must not merge link tokens")
 expect(aorusProfileDisplayText(String(repeating: "A", count: 520)).utf16.count == 512, "bound profile title output")
 expect(aorusProfileDisplayText(String(repeating: "👩🏽‍💻", count: 80)).hasSuffix("👩🏽‍💻"), "truncate at a character boundary")
 expect(aorusStickerYUVAByteCount(width: 512, height: 512) == 655360, "all three planes must fit")
@@ -77,6 +78,8 @@ def main() -> None:
     sticker = sources / "AnimatedStickerNode/Sources/AnimatedStickerFrameSource.swift"
     tabbar = sources / "TelegramUI/Components/TabBarComponent/Sources/TabBarComponent.swift"
     plugin_controller = Path(__file__).resolve().parents[1] / "patches/submodules/AorusGramUI/Sources/Features/Plugins/AorusPluginControllers.swift"
+    chat_search = sources / "ChatListUI/Sources/ChatListSearchListPaneNode.swift"
+    contacts_search = sources / "ContactListUI/Sources/ContactsSearchContainerNode.swift"
 
     before = header.read_text()
     if "End AORUS_CONTENT_SAFETY profile display text." not in before:
@@ -86,6 +89,11 @@ def main() -> None:
         raise SystemExit("Replaying the content safety patch changed the profile")
     if "navigationItem.titleView = modeSwitch" not in plugin_controller.read_text():
         raise SystemExit("The plugin switcher must live in the navigation title")
+    for search in (chat_search, contacts_search):
+        source = search.read_text()
+        for token in ("aorusRevealsPeerResults", "cached.query == query", ".AnimateInsertion", "UIAccessibility.isReduceMotionEnabled"):
+            if token not in source:
+                raise SystemExit(f"Missing search transition contract in {search.name}: {token}")
 
     profile_helper = before.split("// AORUS_CONTENT_SAFETY: bound shaping work", 1)[1]
     profile_helper = profile_helper[profile_helper.index("\n"):].split("// End AORUS_CONTENT_SAFETY", 1)[0]

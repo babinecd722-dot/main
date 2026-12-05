@@ -32218,7 +32218,7 @@ def patch_voice_to_text(tg: Path) -> None:
         "    @objc private func aorusVoiceLongPress(_ gesture: UILongPressGestureRecognizer) {\n"
         "        switch gesture.state {\n"
         "        case .began:\n"
-        "            guard AorusVoiceToText.isEnabled, self.aorusVoiceSession == nil else { return }\n"
+        "            guard AorusVoiceToText.isEnabled, self.aorusVoiceSession?.isActive != true else { return }\n"
         "            if !AorusVoiceToText.isOnboarded {\n"
         "                self.aorusPresentVoiceOnboarding()\n"
         "                return\n"
@@ -32245,10 +32245,17 @@ def patch_voice_to_text(tg: Path) -> None:
         "                    self.aorusVoiceSession = nil\n"
         "                    session.cancel()\n"
         "                } else {\n"
-        "                    session.finish(insert: { [weak self, weak session] text in\n"
+        "                    guard let originatingController = self.interfaceInteraction?.chatController() as? UIViewController,\n"
+        "                          let hostView = originatingController.viewIfLoaded, session.belongs(to: hostView) else {\n"
+        "                        self.aorusVoiceSession = nil\n"
+        "                        session.cancel()\n"
+        "                        return\n"
+        "                    }\n"
+        "                    session.finish(insert: { [weak self, weak session, weak originatingController] text in\n"
         "                        guard let self, self.aorusVoiceSession === session else { return }\n"
         "                        self.aorusVoiceSession = nil\n"
-        "                        if !text.isEmpty, AorusVoiceToText.isEnabled { self.aorusInsertVoiceText(text) }\n"
+        "                        if let originatingController, (self.interfaceInteraction?.chatController() as? UIViewController) === originatingController,\n"
+        "                           !text.isEmpty, AorusVoiceToText.isEnabled { self.aorusInsertVoiceText(text) }\n"
         "                    })\n"
         "                }\n"
         "            }\n"
@@ -32274,10 +32281,21 @@ def patch_voice_to_text(tg: Path) -> None:
         "            let lower = min(ns.length, max(0, current.selectionRange.lowerBound))\n"
         "            let upper = min(ns.length, max(lower, current.selectionRange.upperBound))\n"
         "            let value = ns.string as NSString\n"
-        "            let needsSpace = lower > 0 && !(value.substring(to: lower).last?.isWhitespace ?? true)\n"
-        "            let insertion = needsSpace ? \" \" + text : text\n"
-        "            ns.replaceCharacters(in: NSRange(location: lower, length: upper - lower), with: insertion)\n"
-        "            let newPosition = lower + (insertion as NSString).length\n"
+        "            let range: NSRange\n"
+        "            if upper > lower {\n"
+        "                range = value.rangeOfComposedCharacterSequences(for: NSRange(location: lower, length: upper - lower))\n"
+        "            } else {\n"
+        "                let position = lower < value.length ? value.rangeOfComposedCharacterSequence(at: lower).location : lower\n"
+        "                range = NSRange(location: position, length: 0)\n"
+        "            }\n"
+        "            let end = NSMaxRange(range)\n"
+        "            let before = range.location > 0 ? value.substring(with: value.rangeOfComposedCharacterSequence(at: range.location - 1)).first : nil\n"
+        "            let after = end < value.length ? value.substring(with: value.rangeOfComposedCharacterSequence(at: end)).first : nil\n"
+        "            let addLeadingSpace = before.map { !$0.isWhitespace && !\"([{«“\".contains($0) } ?? false\n"
+        "            let addTrailingSpace = after.map { $0.isLetter || $0.isNumber } ?? false\n"
+        "            let insertion = (addLeadingSpace ? \" \" : \"\") + text + (addTrailingSpace ? \" \" : \"\")\n"
+        "            ns.replaceCharacters(in: range, with: insertion)\n"
+        "            let newPosition = range.location + (insertion as NSString).length\n"
         "            return (ChatTextInputState(inputText: ns, selectionRange: newPosition ..< newPosition), inputMode)\n"
         "        }\n"
         "    }\n"
@@ -33660,6 +33678,8 @@ def main() -> None:
 
     from aorus_content_safety import patch_content_safety
     patch_content_safety(tg)
+    from aorus_max_peer_search import patch_max_peer_search
+    patch_max_peer_search(tg)
 
 
 if __name__ == "__main__":
