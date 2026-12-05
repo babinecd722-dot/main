@@ -6,7 +6,7 @@ from chat_avatar_layout_fixtures import chat_avatar_layout_source
 
 def profile_transition_test_source(tg: Path) -> str:
     renderer = (tg / "submodules/TelegramUI/Components/NavigationExpansionTransition/Sources/NavigationExpansionRendererImpl.swift").read_text()
-    lend = block(renderer, "            if let companionView = sourceLoan.companionView, let choreography")
+    lend = block(renderer, "            if sourceLoan.companion != nil, let companionView = sourceLoan.companionView, let choreography")
     apply = block(renderer, "        if self.companionHome != nil {")
     animate = block(renderer, "        if self.companionHome != nil, let companionView = sourceLoan.companionView {")
     start = renderer.index("        if let companionView = self.sourceLoan?.companionView, let home = self.companionHome {")
@@ -30,10 +30,15 @@ private struct GhostChoreography {
     func frame(_ clock: ExpansionClock, press: CGFloat) -> GhostFrame { GhostFrame(photo: start, companionContent: 1) }
 }
 @MainActor private final class GhostSourceLoan {
+    let companion: CGRect?
     let companionView: UIView?
     let aorusCompanionFollowers: [UIView]
     let press: CGFloat = 0
-    init(avatar: UIView, ghost: UIView) { companionView = avatar; aorusCompanionFollowers = [ghost] }
+    init(avatar: UIView, ghost: UIView, companion: CGRect?) {
+        self.companion = companion
+        self.companionView = avatar
+        self.aorusCompanionFollowers = [ghost]
+    }
 }
 @MainActor private final class GhostDestinationLoan { let avatarView: UIView? = UIView() }
 @MainActor private final class ProfileLoanProbe {
@@ -99,13 +104,21 @@ private struct GhostChoreography {
         let ghost = UIView(frame: bar.bounds)
         screen.addSubview(bar); bar.addSubview(ghost); bar.addSubview(avatar)
         let originalAvatar = avatar.frame, originalGhost = ghost.frame
+        let start = avatar.convert(avatar.bounds, to: screen)
+        let rest = CGRect(x: 0, y: 0, width: expanded ? 390 : 100, height: expanded ? 488 : 100)
+        let parked = ProfileLoanProbe()
+        parked.sourceLoan = GhostSourceLoan(avatar: avatar, ghost: ghost, companion: nil)
+        parked.choreography = GhostChoreography(start: start)
+        parked.lend(screen: screen, rest: rest, time: opening ? 0 : 1, isOpening: opening)
+        expect(avatar.superview === bar && ghost.superview === bar, "without an on-screen origin the capsule stays home")
+        expect(avatar.frame == originalAvatar && ghost.frame == originalGhost, "a rejected loan leaves local geometry intact")
         for _ in 0..<20 {
             bar.alpha = 1
             let probe = ProfileLoanProbe()
-            probe.sourceLoan = GhostSourceLoan(avatar: avatar, ghost: ghost)
-            probe.choreography = GhostChoreography(start: avatar.convert(avatar.bounds, to: screen))
+            probe.sourceLoan = GhostSourceLoan(avatar: avatar, ghost: ghost, companion: start)
+            probe.choreography = GhostChoreography(start: start)
             screen.addSubview(probe.photoHost)
-            probe.lend(screen: screen, rest: CGRect(x: 0, y: 0, width: expanded ? 390 : 100, height: expanded ? 488 : 100), time: opening ? 0 : 1, isOpening: opening)
+            probe.lend(screen: screen, rest: rest, time: opening ? 0 : 1, isOpening: opening)
             bar.alpha = 0
             expect(ghost.superview === probe.aorusCompanionHost && avatar.superview === probe.photoWrapper, "ghost and avatar are borrowed out of the hidden bar")
             expect(probe.aorusCompanionHost.layer.mask == nil, "the ghost is outside the photo mask")
