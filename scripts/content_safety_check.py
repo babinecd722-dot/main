@@ -97,7 +97,11 @@ def main() -> None:
     with TemporaryDirectory(prefix="aorus-content-safety-") as workdir:
         work = Path(workdir)
         swift = work / "main.swift"
-        swift.write_text("import Foundation\n" + profile_helper + sticker_helper + """
+        swift.write_text("""import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
+""" + profile_helper + sticker_helper + """
 struct TabBarItemsLayout {
     var size: CGSize
     var itemFrames: [CGRect]
