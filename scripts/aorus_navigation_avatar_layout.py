@@ -62,23 +62,37 @@ public protocol NavigationBar: ASDisplayNode, NavigationBarTransitionSource {'''
         self.avatarLayoutPending = true
         self.avatarLayoutTransition = transition
 '''),
+        ('''        return CGRect(x: self.ghostVisible ? 40.0 : 0.0, y: 0.0, width: 44.0, height: 44.0)
+''', '''        // The host can temporarily have its previous width during a relayout.
+        let avatarX = self.ghostVisible ? min(40.0, max(0.0, self.bounds.width - 44.0)) : 0.0
+        return CGRect(x: avatarX, y: 0.0, width: 44.0, height: 44.0)
+'''),
         ('''    override func layout() {
         super.layout()
         // Each subnode in the place this state puts it.''', '''    func aorusNavigationBarLayout(updateFrame: (UIView, CGRect) -> Void) {
         guard !self.isLentToExpansion else { return }
         updateFrame(self.avatarNode.view, self.avatarFrame)
+        updateFrame(self.ghostLayerNode.view, CGRect(origin: .zero, size: self.bounds.size))
+        self.ghostLayerNode.isHidden = self.ghostVisible && self.bounds.width < self.ghostSize.width
         self.avatarLayoutPending = false
-        self.updateGlass(size: self.ghostSize, transition: self.avatarLayoutTransition)
+        self.updateGlass(size: self.bounds.size, transition: self.avatarLayoutTransition)
         self.avatarLayoutTransition = .immediate
     }
 
     override func layout() {
         super.layout()
         // Each subnode in the place this state puts it.'''),
+        ('''        self.ghostLayerNode.frame = CGRect(origin: CGPoint(), size: self.bounds.size)
+''', '''        let ghostLayerFrame = CGRect(origin: .zero, size: self.bounds.size)
+        if self.ghostLayerNode.frame != ghostLayerFrame {
+            self.ghostLayerNode.frame = ghostLayerFrame
+        }
+        self.ghostLayerNode.isHidden = self.ghostVisible && self.bounds.width < self.ghostSize.width
+'''),
         ('''        self.updateGlass(size: self.ghostSize, transition: .immediate)
         self.avatarNode.frame = self.avatarFrame
         if self.ghostVisible {''', '''        if !self.avatarLayoutPending {
-            self.updateGlass(size: self.ghostSize, transition: .immediate)
+            self.updateGlass(size: self.bounds.size, transition: .immediate)
             if self.avatarNode.frame != self.avatarFrame {
                 self.avatarNode.frame = self.avatarFrame
             }

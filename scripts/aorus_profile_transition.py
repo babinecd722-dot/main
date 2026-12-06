@@ -20,7 +20,87 @@ def patch(tg: Path) -> None:
         text = _fade_uncarried_companion(text)
     path.write_text(text)
     _finish_live_controls_with_screen(tg)
-    print("ProfileTransition: avatar crossfade and ghost flight share the expansion clock")
+    _keep_ghost_capsule_in_chat(tg)
+    print("ProfileTransition: installed avatar crossfade and chat capsule ownership")
+
+
+def _keep_ghost_capsule_in_chat(tg: Path) -> None:
+    display = tg / "submodules/Display/Source"
+    view_controller = display / "ViewController.swift"
+    text = view_controller.read_text()
+    if "func aorusKeepsNavigationBarWithScreen(" in text:
+        return
+    text = replace(text,
+        "    /// This screen's side when the screen above it expands out of it",
+        """    /// A push or pop that keeps both navigation bars inside their own screens.
+    open func aorusKeepsNavigationBarWithScreen(whenPairedWith controller: ViewController) -> Bool {
+        return false
+    }
+
+    /// This screen's side when the screen above it expands out of it""", "navigation bar ownership for a screen pair")
+    view_controller.write_text(text)
+
+    expansion = display / "NavigationExpansion.swift"
+    text = replace(expansion.read_text(),
+        "    case slide\n",
+        "    case slide\n    case slideWithScreenNavigationBars\n",
+        "navigation slide with screen-owned bars")
+    text = replace(text,
+        "    guard !reduceMotion, !isFlat, !layout.presentedInFormSheet, case .compact = layout.metrics.widthClass else {\n",
+        """    if bottom.aorusKeepsNavigationBarWithScreen(whenPairedWith: top) || top.aorusKeepsNavigationBarWithScreen(whenPairedWith: bottom) {
+        return .slideWithScreenNavigationBars
+    }
+    guard !reduceMotion, !isFlat, !layout.presentedInFormSheet, case .compact = layout.metrics.widthClass else {
+""", "keep the selected bars on both push and pop")
+    text = replace(text,
+        "extension NavigationTransitionStyle {\n",
+        """extension NavigationTransitionStyle {
+    var morphsNavigationBars: Bool {
+        if case .slideWithScreenNavigationBars = self {
+            return false
+        }
+        return true
+    }
+
+""", "use the same ownership for both bar transition paths")
+    expansion.write_text(text)
+
+    coordinator = display / "NavigationTransitionCoordinator.swift"
+    text = replace(coordinator.read_text(),
+        "        self.topTransitionSource = topTransitionSource\n        self.bottomTransitionSource = bottomTransitionSource\n",
+        "        self.topTransitionSource = style.morphsNavigationBars ? topTransitionSource : nil\n"
+        "        self.bottomTransitionSource = style.morphsNavigationBars ? bottomTransitionSource : nil\n",
+        "disable lifted glass for screen-owned bars")
+    text = replace(text,
+        "        if let topNavigationBar = topNavigationBar, let bottomNavigationBar = bottomNavigationBar {\n",
+        "        if style.morphsNavigationBars, let topNavigationBar = topNavigationBar, let bottomNavigationBar = bottomNavigationBar {\n",
+        "disable inline movement for screen-owned bars")
+    coordinator.write_text(text)
+
+    chat = tg / "submodules/TelegramUI/Sources/ChatController.swift"
+    text = replace(chat.read_text(),
+        "    override public func navigationExpansionSource(above controller: ViewController, operation: NavigationExpansionOperation) -> NavigationExpansionSource? {\n",
+        """    override public func aorusKeepsNavigationBarWithScreen(whenPairedWith controller: ViewController) -> Bool {
+        // Keep the combined control out of the profile expansion and the independent glass morph.
+        guard controller is PeerInfoScreen,
+              !(self.sideListPanel != nil && self.sideListOpenFraction == 1.0 && !self.isSideListDocked),
+              let capsule = self.chatInfoNavigationButton?.buttonItem.customDisplayNode as? AorusGhostAvatarNavigationNode else {
+            return false
+        }
+        return capsule.aorusHasCombinedControls
+    }
+
+    override public func navigationExpansionSource(above controller: ViewController, operation: NavigationExpansionOperation) -> NavigationExpansionSource? {
+""", "keep the visible ghost and avatar together on profile transitions")
+    text = replace(text,
+        "    private var wantsGhost: Bool {\n",
+        """    var aorusHasCombinedControls: Bool {
+        return self.ghostVisible || self.wantsGhost
+    }
+
+    private var wantsGhost: Bool {
+""", "protect a queued capsule update as well")
+    chat.write_text(text)
 
 
 def _finish_live_controls_with_screen(tg: Path) -> None:

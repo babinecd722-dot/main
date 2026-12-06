@@ -10,6 +10,7 @@ def check_refinements(tg, swiftc='swiftc'):
     from composer_controls_check import check_controls
     check_controls(tg, swiftc)
     check_profile_capsule(tg, swiftc)
+    check_profile_bar_transition(tg, swiftc)
     music = (tg / 'submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/AorusProfileMusicPlayback.swift').read_text()
     native = (tg / 'submodules/MediaPlayer/Sources/MediaPlayer.swift').read_text()
     geometry_import = '#if canImport(CoreGraphics)\nimport CoreGraphics\n#endif\n'
@@ -228,6 +229,82 @@ precondition(capsuleOrigin(center: CGPoint(x: 360, y: 80), side: 0) == nil)
 print("Profile capsule geometry: 5 assertions passed")
 '''
     with tempfile.TemporaryDirectory(prefix='aorus-profile-capsule-') as directory:
+        work = Path(directory)
+        unit = work / 'main.swift'
+        unit.write_text(fixture)
+        binary = work / 'test'
+        subprocess.run([swiftc, '-warnings-as-errors', '-module-cache-path', str(work / 'cache'), str(unit), '-o', str(binary)], check=True)
+        subprocess.run([str(binary)], check=True)
+
+
+def check_profile_bar_transition(tg: Path, swiftc: str) -> None:
+    display = tg / 'submodules/Display/Source'
+    style = (display / 'NavigationExpansion.swift').read_text()
+    coordinator = (display / 'NavigationTransitionCoordinator.swift').read_text()
+    container = (display / 'Navigation/NavigationContainer.swift').read_text()
+    chat = (tg / 'submodules/TelegramUI/Sources/ChatController.swift').read_text()
+    bar_preference = block(chat, '    override public func aorusKeepsNavigationBarWithScreen(').replace('override public func', 'override func', 1)
+    assert container.count('let style = navigationTransitionStyle(top: topController, bottom: bottomController, operation:') == 2
+    assert container.count('style: style)') == 2, 'both tap and gesture navigation must use the chosen style'
+    assert 'self.topTransitionSource = style.morphsNavigationBars ? topTransitionSource : nil' in coordinator
+    assert 'self.bottomTransitionSource = style.morphsNavigationBars ? bottomTransitionSource : nil' in coordinator
+    assert 'if style.morphsNavigationBars, let topNavigationBar' in coordinator
+
+    fixture = '\n'.join((
+        block(style, 'public enum NavigationTransitionStyle'),
+        block(style, 'public enum NavigationExpansionOperation'),
+        block(style, 'public func navigationTransitionStyle('),
+        'extension NavigationTransitionStyle {\n' + block(style, '    var morphsNavigationBars: Bool {') + '\n}',
+        '''
+public protocol NavigationExpansionRenderer {}
+struct Renderer: NavigationExpansionRenderer {}
+let defaultNavigationExpansionRenderer: ((Int, Int, NavigationExpansionOperation) -> NavigationExpansionRenderer?)? = { _, _, _ in Renderer() }
+public struct ContainerViewLayout {
+    enum WidthClass { case compact, regular }
+    struct Metrics { var widthClass = WidthClass.compact }
+    var metrics = Metrics()
+    var presentedInFormSheet = false
+}
+public class ViewController {
+    var expansionRequests = 0
+    func aorusKeepsNavigationBarWithScreen(whenPairedWith controller: ViewController) -> Bool { false }
+    func navigationExpansionSource(above controller: ViewController, operation: NavigationExpansionOperation) -> Int? { expansionRequests += 1; return 1 }
+    func navigationExpansionDestination(below controller: ViewController, operation: NavigationExpansionOperation) -> Int? { expansionRequests += 1; return 1 }
+}
+protocol PeerInfoScreen {}
+final class Profile: ViewController, PeerInfoScreen {}
+struct AorusGhostAvatarNavigationNode { var aorusHasCombinedControls: Bool }
+struct Item { var customDisplayNode: Any? }
+struct ChatInfo { var buttonItem: Item }
+final class Chat: ViewController {
+    var sideListPanel: Int?
+    var sideListOpenFraction: Double = 0
+    var isSideListDocked: Bool = false
+    var chatInfoNavigationButton: ChatInfo?
+''', bar_preference, '''
+}
+var checks = 0
+for operation in [NavigationExpansionOperation.push, .pop, .interactivePop] {
+    for combined in [false, true] { for profile in [false, true] { for sideList in [false, true] {
+        let chat = Chat()
+        chat.chatInfoNavigationButton = ChatInfo(buttonItem: Item(customDisplayNode: AorusGhostAvatarNavigationNode(aorusHasCombinedControls: combined)))
+        chat.sideListPanel = sideList ? 1 : nil
+        chat.sideListOpenFraction = sideList ? 1 : 0
+        let destination = profile ? Profile() : ViewController()
+        let style = navigationTransitionStyle(top: destination, bottom: chat, operation: operation, isFlat: false, layout: ContainerViewLayout(), reduceMotion: false)
+        if combined && profile && !sideList {
+            guard case .slideWithScreenNavigationBars = style else { preconditionFailure("the capsule slides as part of its own screen") }
+            precondition(!style.morphsNavigationBars && chat.expansionRequests == 0 && destination.expansionRequests == 0)
+        } else {
+            guard case .expand = style else { preconditionFailure("other screens retain their normal expansion") }
+            precondition(style.morphsNavigationBars && chat.expansionRequests == 1 && destination.expansionRequests == 1)
+        }
+        checks += 1
+    } } }
+}
+print("Profile capsule navigation ownership: \\(checks) scenarios passed")
+'''))
+    with tempfile.TemporaryDirectory(prefix='aorus-profile-bar-transition-') as directory:
         work = Path(directory)
         unit = work / 'main.swift'
         unit.write_text(fixture)

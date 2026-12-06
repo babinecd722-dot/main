@@ -3342,9 +3342,7 @@ def patch_chat_header_buttons(tg: Path) -> None:
         "        return self.ghostVisible ? CGSize(width: 84.0, height: 44.0) : CGSize(width: 44.0, height: 44.0)\n"
         "    }\n"
         "\n"
-        "    private var avatarFrame: CGRect {\n"
-        "        return CGRect(x: self.ghostVisible ? 40.0 : 0.0, y: 0.0, width: 44.0, height: 44.0)\n"
-        "    }\n",
+        "    private var avatarFrame: CGRect {\n",
         "    private var ghostSize: CGSize {\n"
         "        if AorusMaxInterface.isEnabled && !self.ghostVisible {\n"
         "            return CGSize(width: 37.0, height: 37.0)\n"
@@ -3355,9 +3353,7 @@ def patch_chat_header_buttons(tg: Path) -> None:
         "    private var avatarFrame: CGRect {\n"
         "        if AorusMaxInterface.isEnabled && !self.ghostVisible {\n"
         "            return CGRect(x: 0.0, y: 0.0, width: 37.0, height: 37.0)\n"
-        "        }\n"
-        "        return CGRect(x: self.ghostVisible ? 40.0 : 0.0, y: 0.0, width: 44.0, height: 44.0)\n"
-        "    }\n",
+        "        }\n",
         "MAX compact 37x37 leading avatar wrapper without trailing dead gap",
     )
     text = _edit(

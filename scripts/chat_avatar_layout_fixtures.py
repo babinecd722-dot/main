@@ -152,6 +152,14 @@ private extension AorusGhostAvatarNavigationNode {
                 expect(screen.bounds.contains(placedFrame), "the avatar never has an offscreen resting coordinate")
                 expect(capsule.bounds.contains(avatar.frame), "the avatar fits the width measured for its current state")
             }
+            if initiallyVisible {
+                for oldWidth: CGFloat in [44, 58, 72, 84] {
+                    capsule.bounds.size.width = oldWidth
+                    capsule.aorusNavigationBarLayout(updateFrame: { $0.frame = $1 })
+                    expect(avatar.frame.maxX == oldWidth, "a stale host measurement cannot move the avatar outside the capsule")
+                    expect(capsule.expansionFollowers.first?.isHidden == (oldWidth < 84), "the toggle never overlaps the avatar while the host catches up")
+                }
+            }
         }
     } }
     AorusOldInterface.isEnabled = false
