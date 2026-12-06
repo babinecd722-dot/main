@@ -7,7 +7,11 @@ public struct AorusPluginRequestError: LocalizedError {
 }
 public enum AorusPluginSandbox {
     public static let responseLimitBytes = 5 * 1024 * 1024
-    public static func isBlocked(host: String) -> Bool { host == "localhost" || host == "127.0.0.1" }
+    // Only the native test process uses this stub to reach its in-process fixture.
+    public static var allowLoopbackFixture = false
+    public static func isBlocked(host: String) -> Bool {
+        !allowLoopbackFixture && (host == "localhost" || host == "127.0.0.1")
+    }
     public static func hostResolvesPublicly(_ host: String) -> Bool { !isBlocked(host: host) }
 }
 public final class AorusPluginRuntimeManager {

@@ -1,4 +1,5 @@
 import Foundation
+import AorusGram
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -32,9 +33,10 @@ private final class Answer {
 @main
 private enum AorusPluginHTTPTransportTests {
     static func main() throws {
+        AorusPluginSandbox.allowLoopbackFixture = true
         let transport = AorusPluginHTTPTransport()
         let base = URL(string: CommandLine.arguments[1])!
-        let all = try AorusPluginNetworkScope(["access": "all"])
+        let standard = AorusPluginNetworkScope.standard
         func start(_ path: String, owner: String = "one", scope: AorusPluginNetworkScope? = nil,
                    limit: Int = 64, headers: [String: String] = [:], body: Data? = nil) -> Answer {
             var request = URLRequest(url: URL(string: path, relativeTo: base)!.absoluteURL)
@@ -42,7 +44,7 @@ private enum AorusPluginHTTPTransportTests {
             request.allHTTPHeaderFields = headers
             if let body { request.httpMethod = "POST"; request.httpBody = body }
             let answer = Answer()
-            transport.load(pluginId: owner, request: request, scope: scope ?? all, limit: limit, completion: answer.complete)
+            transport.load(pluginId: owner, request: request, scope: scope ?? standard, limit: limit, completion: answer.complete)
             return answer
         }
         func rejects(_ path: String, scope: AorusPluginNetworkScope? = nil, limit: Int = 64) {
@@ -55,10 +57,10 @@ private enum AorusPluginHTTPTransportTests {
         rejects("/large")
         rejects("/chunked")
         expect(try start("/same").wait().get().0 == Data("hello".utf8), "same-origin redirect")
-        let manual = try AorusPluginNetworkScope(["access": "all", "redirects": "manual"])
+        let manual = try AorusPluginNetworkScope(["redirects": "manual"])
         let stopped = try start("/same", scope: manual).wait().get()
         expect(stopped.1.statusCode == 302, "manual redirect returns status")
-        let sameOrigin = try AorusPluginNetworkScope(["access": "all", "redirects": "sameOrigin"])
+        let sameOrigin = try AorusPluginNetworkScope(["redirects": "sameOrigin"])
         rejects("/other", scope: sameOrigin)
         rejects("/loop")
         let changed = try start("/other", limit: 512, headers: ["Authorization": "secret", "X-Key": "secret", "Cookie": "private=1"]).wait().get()

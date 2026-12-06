@@ -29,10 +29,13 @@ private enum AorusPluginNetworkBrokerTests {
         }
         expect(try get("network.profile")["access"] as? String == "public", "default profile")
         expect(try get("network.check", ["url": base])["allowed"] as? Bool == false, "public rejects localhost")
-        _ = try get("network.configure", ["profile": ["access": "all"]])
-        expect(try get("network.check", ["url": base])["allowed"] as? Bool == true, "all accepts localhost")
-        expect(try get("network.profile", owner: "other")["access"] as? String == "public", "profile belongs to its plugin")
+        rejects("network.configure", ["profile": ["access": "all"]])
+        expect(try get("network.check", ["url": base])["allowed"] as? Bool == false, "refused configuration does not widen access")
         rejects("network.configure", ["profile": ["access": "wrong"]])
+        AorusPluginSandbox.allowLoopbackFixture = true
+        _ = try get("network.configure", ["profile": ["hosts": ["127.0.0.1", "localhost"]]])
+        expect(try get("network.check", ["url": base])["allowed"] as? Bool == true, "the native fixture stays reachable")
+        expect(try get("network.profile", owner: "other")["hosts"] as? [String] == [], "profile belongs to its plugin")
         let fetched = try get("http.fetch", ["url": base + "ok", "headers": ["Host": "evil", "X-Test": "ok"]])
         expect(fetched["body"] as? String == "hello", "fetch body")
         expect(fetched["base64"] as? String == Data("hello".utf8).base64EncodedString(), "fetch bytes")
