@@ -694,6 +694,12 @@ def main() -> int:
         if "AorusLicenseAccess.isAllowed" not in (root / gf).read_text(encoding="utf-8"):
             fail(errors, f"{gf} bypasses the central entitlement authority")
 
+    chat_lock_controller = (root / "patches/submodules/AorusGramUI/Sources/AorusChatLockController.swift").read_text(encoding="utf-8")
+    presentation, _, actions = chat_lock_controller.partition("public func aorusChatLockController(")
+    gate = "guard !AorusChatLock.settingsRequireAuth(accountId: accountId)"
+    if gate in presentation or not re.search(r"removePeer: \{ peerId in\s+" + re.escape(gate), actions):
+        fail(errors, "Chat Protection removal must check authentication in the account-scoped controller action")
+
     # Source injected below AorusGramUI cannot import the high-level entitlement module.
     # Every low-level premium/media bypass therefore has to combine its preference with
     # the opaque lock mirror, and late branding passes must preserve native Telegram

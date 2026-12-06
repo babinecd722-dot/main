@@ -145,7 +145,6 @@ private enum ChatLockEntry: ItemListNodeEntry {
                     args.setPeerIdWithRevealedOptions(previous, current)
                 },
                 removePeer: { peerId in
-            guard !AorusChatLock.settingsRequireAuth(accountId: accountId) else { unlockSettings(); return }
                     args.removePeer(peerId)
                 }
             )
@@ -252,6 +251,7 @@ public func aorusChatLockController(context: AccountContext) -> ViewController {
             pushControllerImpl?(selectionController)
         },
         removePeer: { peerId in
+            guard !AorusChatLock.settingsRequireAuth(accountId: accountId) else { unlockSettings(); return }
             AorusChatLock.remove(accountId: accountId, peerId: peerId.toInt64())
             peerIdsPromise.set(AorusChatLock.lockedPeerIds(accountId: accountId))
             updateState { current in
