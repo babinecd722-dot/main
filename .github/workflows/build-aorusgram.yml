@@ -14,7 +14,66 @@ permissions:
   contents: read
 
 jobs:
+  ipa-fixture:
+    if: github.event.head_commit.message == 'Check release stripping on a published IPA'
+    runs-on: xcode-27
+    permissions:
+      actions: read
+    steps:
+      - name: Inspect the symbol table of a previously published build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 47628529010 --repo "$GITHUB_REPOSITORY" --name AorusGram-unsigned-910 --dir "$RUNNER_TEMP/fixture"
+          python3 - "$RUNNER_TEMP/fixture/AorusGram-unsigned.ipa" <<'PY'
+          from collections import Counter
+          import pathlib
+          import plistlib
+          import shutil
+          import struct
+          import subprocess
+          import sys
+          import tempfile
+          import zipfile
+
+          def symbols(path):
+              with path.open('rb') as binary:
+                  header = struct.unpack('<8I', binary.read(32))
+                  commands = memoryview(binary.read(header[5]))
+                  offset = 0
+                  for _ in range(header[4]):
+                      kind, length = struct.unpack_from('<II', commands, offset)
+                      if kind == 2:
+                          start, count, string_start, string_size = struct.unpack_from('<4I', commands, offset + 8)
+                          binary.seek(start)
+                          entries = list(struct.iter_unpack('<IBBHQ', binary.read(count * 16)))
+                          debug = [sym for sym in entries if sym[1] & 0xE0]
+                          binary.seek(string_start)
+                          strings = binary.read(string_size)
+                          def describe(index):
+                              name = strings[index:strings.index(0, index)]
+                              return ('Swift module' if b'.swiftmodule' in name else
+                                      'absolute path' if name.startswith(b'/') else 'other')
+                          return count, Counter((hex(sym[1]), describe(sym[0])) for sym in debug)
+                      offset += length
+                  return 0, {}
+
+          with tempfile.TemporaryDirectory() as workdir, zipfile.ZipFile(sys.argv[1]) as archive:
+              root = next(name for name in archive.namelist() if name.startswith('Payload/') and name.count('/') == 2 and name.endswith('/Info.plist'))
+              entry = root.rsplit('/', 1)[0] + '/' + plistlib.loads(archive.read(root))['CFBundleExecutable']
+              original = pathlib.Path(workdir) / 'original'
+              with archive.open(entry) as source, original.open('wb') as output:
+                  shutil.copyfileobj(source, output)
+              print('Original:', original.stat().st_size, symbols(original), flush=True)
+              for flags in [['-S', '-x'], ['-S', '-x', '-N'], ['-S', '-x', '-T'], ['-S']]:
+                  target = pathlib.Path(workdir) / 'stripped'
+                  shutil.copyfile(original, target)
+                  run = subprocess.run(['xcrun', 'strip', *flags, str(target)])
+                  print(flags, 'exit:', run.returncode, target.stat().st_size, symbols(target), flush=True)
+          PY
+
   build:
+    if: github.event.head_commit.message != 'Check release stripping on a published IPA'
     # Telegram 13.1 is built with Xcode 27.1 (its versions.json) and uses the iOS 27.1 SDK; the
     # xcode-27 image carries it, macos-15 and macos-26 stop at Xcode 26.
     runs-on: xcode-27
