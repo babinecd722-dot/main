@@ -1879,12 +1879,13 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     /// of this one conversation, and an entry for a message that no longer exists is
     /// simply never read again.
     private var measuredRowHeights: [UUID: CGFloat] = [:]
+    private var assistantRowHeights: [UUID: CGFloat] = [:]
+    private var rowMeasurementWidth: CGFloat = 0.0
+    private var isRowHeightUpdatePending = false
     /// Sum of the above, kept as it is written. `estimatedHeightForRowAt` is asked for
     /// every row of a reload and for every row a scroll passes, so the average it reads
     /// must not walk the dictionary each time.
     private var measuredHeightTotal: CGFloat = 0.0
-    /// Turns whose work trail the reader has unfolded. A view preference, so it lives
-    /// here and never in the stored conversation.
     /// The cancel handle of each running download, so a second tap stops the transfer.
     private var artifactDownloads: [String: AorusAIDownloadHandle] = [:]
     private var artifactDownloadAttempts: [String: UUID] = [:]
@@ -1964,6 +1965,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     /// compared inside that stream's own callbacks, so a stream that has been superseded
     /// cannot act on the turn that replaced it.
     private var streamGeneration = 0
+    private var replayedAnswer: AorusAIReplayedAnswer?
     /// The tool the backend asked for, executed once its `done(awaiting_tool)` arrives.
     private var pendingToolRequest: AorusAIToolRequest?
     /// The permission the backend asked for, shown once `done(awaiting_permission)`
@@ -2142,6 +2144,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
         composer.configure(context: context, theme: presentationData.theme)
         // A message cell keeps what it was drawn with and redraws only for a new theme, which
         // this is.
+        resetRowMeasurements()
         tableView.reloadData()
         // The scroll edges are drawn in the page colour.
         if let layout = lastLayout {
@@ -2423,6 +2426,10 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
         // The list runs the full height of the screen and is inset at both ends, so messages
         // pass beneath the capsules at the top and beneath the input at the bottom: the glass
         // of both shows the conversation, as it does in a chat.
+        if rowMeasurementWidth != layout.size.width {
+            rowMeasurementWidth = layout.size.width
+            resetRowMeasurements()
+        }
         transition.updateFrame(view: tableView, frame: CGRect(x: 0, y: 0, width: layout.size.width, height: layout.size.height))
         // The text fades into the page where it passes under the input and below it, as it
         // does under the capsules at the top: the same edge, mirrored, and up to the top of
@@ -2663,7 +2670,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     // toggle when the input takes or loses focus.
 
     private func sendOrStop() {
-        if streamHandle != nil || isPreparingRequest {
+        if isTurnLive {
             stopGeneration()
         } else {
             send()
@@ -2683,7 +2690,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     }
 
     private func send(displayText: String, requestText: String) {
-        guard streamHandle == nil, !isPreparingRequest else { return }
+        guard !isTurnLive, !isDiscarded else { return }
         if let resetAt = conversation.quotaResetAt {
             guard resetAt <= Date() else { return }
             conversation.quotaResetAt = nil
@@ -2711,6 +2718,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
         let assistant = AorusAIMessage(role: .assistant, rawText: "", state: .streaming)
         // From the first character: this turn is typed out, however it arrives.
         beginReveal(messageId: assistant.id)
+        replayedAnswer = nil
         conversation.messages.append(userMessage)
         conversation.messages.append(assistant)
         if conversation.title.isEmpty, !titleCameFromServer {
@@ -2986,13 +2994,15 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
         case .responseStarted:
             conversation.messages[index].statusLabel = nil
         case let .responseDelta(delta):
-            // Bounded: a stream that never ended would otherwise grow this message, the
-            // encrypted history file and every attributed string built from it forever.
-            // What arrived is kept — the turn is not failed over it — and the rest is
-            // dropped.
-            let room = AorusAIRequestLimits.responseCharacters - conversation.messages[index].rawText.count
-            if room > 0 {
-                conversation.messages[index].rawText.append(room >= delta.count ? delta : String(delta.prefix(room)))
+            let limit = AorusAIRequestLimits.responseCharacters
+            if replayedAnswer != nil {
+                let displayed = conversation.messages[index].rawText
+                if let caughtUp = replayedAnswer?.append(delta, displayed: displayed, characterLimit: limit) {
+                    conversation.messages[index].rawText = caughtUp
+                    replayedAnswer = nil
+                }
+            } else {
+                AorusAIReplayedAnswer.append(delta, to: &conversation.messages[index].rawText, characterLimit: limit)
             }
             conversation.messages[index].statusLabel = nil
         case let .artifactReady(artifact):
@@ -3005,6 +3015,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
             // with. The text replaces rather than appends: nothing was streamed before it.
             if let text, !text.isEmpty {
                 conversation.messages[index].rawText = String(text.prefix(AorusAIRequestLimits.responseCharacters))
+                replayedAnswer = nil
             }
             for artifact in artifacts {
                 guard conversation.messages[index].artifacts.count < AorusAIRequestLimits.responseArtifactCount else { break }
@@ -3110,8 +3121,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     ///
     /// "turn.resume — метаданные, не второе сообщение ассистента": nothing is appended to
     /// the conversation here. The turn is adopted, its authoritative timing is taken, and
-    /// the assistant message already on screen is emptied so the replay that follows
-    /// rebuilds it. Emptying it is what stops a resumed answer being printed twice.
+    /// the journal rebuilds the answer while its already saved text and files remain visible.
     private func applyResume(_ info: AorusAIResumeInfo) {
         guard let id = activeAssistantId,
               let index = conversation.messages.firstIndex(where: { $0.id == id }) else { return }
@@ -3121,12 +3131,11 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
         resumedTerminalTurn = info.isTerminal
         turnCursor.apply(info, deviceNowMs: Int64(Date().timeIntervalSince1970 * 1000.0))
         turnId = info.turnId
-        conversation.messages[index].rawText = ""
-        conversation.messages[index].artifacts = []
+        replayedAnswer = AorusAIReplayedAnswer()
         conversation.messages[index].workPhases = []
         conversation.messages[index].workFinishedAt = nil
-        // The answer is about to be replayed from the start, so the reveal starts there too.
-        revealedCharacters[id] = 0
+        stopReveal()
+        revealedCharacters.removeValue(forKey: id)
         // The server's own clock, so "Работал N" reports the real span rather than
         // restarting from the moment the reader came back.
         if info.startedAtMs > 0 {
@@ -3135,7 +3144,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
         if let completed = info.completedAtMs, completed > 0 {
             conversation.messages[index].workFinishedAt = Date(timeIntervalSince1970: TimeInterval(completed) / 1000.0)
         }
-        conversation.messages[index].state = info.isTerminal ? .complete : .streaming
+        conversation.messages[index].state = .streaming
         // A turn the server has already cancelled or failed must not be left looking live.
         if info.isTerminal {
             conversation.messages[index].workFinishedAt = Date()
@@ -3286,8 +3295,9 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
         // Spaced out so a server that is genuinely down is not hammered, and so a
         // momentary drop has time to clear before the next try.
         let delay = Self.resumeDelays[min(resumeAttempts, Self.resumeDelays.count) - 1]
+        let generation = streamGeneration
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self else { return }
+            guard let self, self.streamGeneration == generation, self.isTurnLive else { return }
             // Checked again here, not only when the failure arrived. The wait is over a
             // second long and the user may have left inside it — and a try made with the app
             // gone cannot succeed, so it would only spend an attempt that the return home
@@ -3420,6 +3430,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     private func completeStreaming(cancelled: Bool) {
         // The turn is over: nothing is continued any more.
         conversation.pendingTurn = nil
+        replayedAnswer = nil
         // A question belongs to the turn that raised it. Left behind, it was presented on
         // the next appearance for a turn that no longer exists — a sheet whose every button
         // does nothing, because `submit` refuses without an active assistant message.
@@ -3476,6 +3487,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     private func finishStreaming(error: AorusAIClientError, preserveText: Bool) {
         // The turn is over: nothing is continued any more.
         conversation.pendingTurn = nil
+        replayedAnswer = nil
         // A question belongs to the turn that raised it. Left behind, it was presented on
         // the next appearance for a turn that no longer exists — a sheet whose every button
         // does nothing, because `submit` refuses without an active assistant message.
@@ -3995,7 +4007,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
         // The transport handle is assigned after the composer is cleared, so the flag is
         // what keeps the button in its stop state for the whole turn instead of leaving a
         // dead grey circle over an empty input.
-        composer.isGenerating = streamHandle != nil || isPreparingRequest
+        composer.isGenerating = isTurnLive
         composer.canSend = !quotaBlocked && !composer.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         updateHeaderStatus(quotaBlocked: quotaBlocked)
         // `isPreparingRequest` changes without going through `turnState`, and it is part of
@@ -4011,7 +4023,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
             headerView?.setStatus(aorusAILocalized("слушаю…", "listening…"))
             return
         }
-        if streamHandle != nil || isPreparingRequest {
+        if isTurnLive {
             let label = activeAssistantId
                 .flatMap { id in conversation.messages.first(where: { $0.id == id })?.statusLabel }
                 .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
@@ -4049,7 +4061,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
             dictation.stop()
             return
         }
-        guard streamHandle == nil, !isPreparingRequest else { return }
+        guard !isTurnLive else { return }
         self.displayNode.view.endEditing(true)
         dictationBaseText = composer.text
         dictationSpokenText = ""
@@ -4384,7 +4396,8 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
                 guard let self, case let .result(peer) = result, let peer else { return }
                 AorusAIMentionStore.shared.store(username: username, peerId: peer.id.toInt64(), displayName: self.displayName(of: peer))
                 guard let currentMessageIndex = self.conversation.messages.firstIndex(where: { $0.id == messageId }),
-                      entityIndex < self.conversation.messages[currentMessageIndex].telegramEntities.count else { return }
+                      self.conversation.messages[currentMessageIndex].telegramEntities.indices.contains(entityIndex),
+                      self.conversation.messages[currentMessageIndex].telegramEntities[entityIndex].username == username else { return }
                 self.conversation.messages[currentMessageIndex].telegramEntities[entityIndex].peerId = peer.id.toInt64()
                 self.conversation.messages[currentMessageIndex].telegramEntities[entityIndex].displayName = self.displayName(of: peer)
                 self.reloadMessage(id: messageId)
@@ -4495,11 +4508,20 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     }
 
     private func beginReveal(messageId: UUID) {
-        if revealedCharacters[messageId] == nil { revealedCharacters[messageId] = 0 }
+        guard revealedCharacters[messageId] == nil else { return }
+        stopReveal()
+        // Only the newest answer is animated. An earlier answer stays fully visible even
+        // when the next question is sent before its last characters were revealed.
+        for id in revealedCharacters.keys {
+            assistantRowHeights.removeValue(forKey: id)
+            measuredHeightTotal -= measuredRowHeights.removeValue(forKey: id) ?? 0.0
+        }
+        revealedCharacters = [messageId: 0]
     }
 
     private func startRevealIfNeeded() {
-        guard revealTimer == nil else { return }
+        guard revealTimer == nil, let message = conversation.messages.last,
+              let revealed = revealedCharacters[message.id], revealed < message.rawText.count else { return }
         lastRevealTick = Date()
         // `Foundation.` qualified, as everywhere else in this file: SwiftSignalKit exports
         // a `Timer` of its own and both are in scope, so the bare name does not resolve.
@@ -4536,10 +4558,11 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
         let message = conversation.messages[index]
         let available = message.rawText.count
         guard revealed < available else {
-            // Caught up. The entry goes, so the message renders as itself from here on, and
-            // one more render settles the caret and the action row.
-            revealedCharacters.removeValue(forKey: message.id)
             stopReveal()
+            // Catching up during a pause keeps this turn eligible to animate its next chunk.
+            if message.state != .streaming {
+                revealedCharacters.removeValue(forKey: message.id)
+            }
             reloadMessage(id: message.id)
             return
         }
@@ -4597,31 +4620,26 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
         // a fight: the next delta pulled the list back down.
         if let cell = tableView.cellForRow(at: indexPath) as? AorusAIMessageCell,
            cell.applyIncremental(message: message, theme: presentationData.theme, canRetry: canRetry, loadingArtifactIds: loadingArtifactIds) {
-            // Laid out before the table asks for the height, not after. `endUpdates` reads
-            // whatever the cell currently reports, so a stack that has not re-measured hands
-            // back the previous answer's height and the new text is clipped inside it.
-            cell.contentView.layoutIfNeeded()
-            // Without an animation. The table animates a height change by default, and the
-            // list is then moved to the new end at once: for a third of a second every delta
-            // the content and the offset disagreed, which is the jitter of a streaming answer.
-            UIView.performWithoutAnimation {
-                tableView.beginUpdates()
-                tableView.endUpdates()
+            let width = tableView.bounds.width
+            let previousHeight = tableView.rectForRow(at: indexPath).height
+            let newHeight = width == rowMeasurementWidth ? cell.fittingAssistantHeight(for: width) : nil
+            if let newHeight {
+                assistantRowHeights[id] = newHeight
+                cacheMeasuredHeight(newHeight, id: id)
             }
-            // A streaming answer grows while it is on screen and `willDisplay` will not
-            // fire again, so the height it was remembered at is already out of date. Left
-            // stale, the estimate used the moment it scrolls out of view is the height it
-            // had several paragraphs ago.
-            recordHeight(of: cell, at: indexPath)
+            if newHeight.map({ abs($0 - previousHeight) > 0.5 }) ?? true {
+                applyRowHeightUpdates()
+            }
         } else {
             // A rebuild takes the cell apart, and any selection or menu the reader is holding
             // goes with it. While the answer is still arriving there is another delta along in
             // a moment, so the rebuild waits until they let go; once it is finished the rebuild
             // happens anyway, because there is no later delta to carry it.
-            if let cell = tableView.cellForRow(at: indexPath) as? AorusAIMessageCell,
-               cell.isReaderHolding, message.state == .streaming {
+            if let cell = tableView.cellForRow(at: indexPath) as? AorusAIMessageCell, cell.isReaderHolding {
                 return
             }
+            assistantRowHeights.removeValue(forKey: id)
+            measuredHeightTotal -= measuredRowHeights.removeValue(forKey: id) ?? 0.0
             UIView.performWithoutAnimation {
                 tableView.reloadRows(at: [indexPath], with: .none)
             }
@@ -5079,13 +5097,33 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     /// after them shifts; a height remembered against an index would then be handed to a
     /// completely different message.
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        if let messageCell = cell as? AorusAIMessageCell, let id = messageCell.configuredMessageId,
+           tableView.bounds.width == rowMeasurementWidth, assistantRowHeights[id] == nil,
+           let height = messageCell.fittingAssistantHeight(for: rowMeasurementWidth) {
+            assistantRowHeights[id] = height
+            cacheMeasuredHeight(height, id: id)
+            if abs(height - cell.bounds.height) > 0.5, !isRowHeightUpdatePending {
+                // UIKit can display its first estimate while it lays out restored rows. Apply the fit after its callback.
+                isRowHeightUpdatePending = true
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.isRowHeightUpdatePending = false
+                    self.applyRowHeightUpdates()
+                    if self.followsNewest && !self.isReturningToNewest && !self.tableView.isTracking && !self.tableView.isDecelerating {
+                        self.stickToBottom()
+                    }
+                }
+            }
+            return
+        }
         recordHeight(of: cell, at: indexPath)
     }
 
-    func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
-        // Recorded on the way out as well: a streaming answer grows while it is on screen,
-        // and `willDisplay` will not fire again to tell us about it.
-        recordHeight(of: cell, at: indexPath)
+    private func applyRowHeightUpdates() {
+        UIView.performWithoutAnimation {
+            tableView.beginUpdates()
+            tableView.endUpdates()
+        }
     }
 
     func tableView(_ tableView: UITableView, estimatedHeightForRowAt indexPath: IndexPath) -> CGFloat {
@@ -5097,13 +5135,30 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
         return measuredRowHeights[conversation.messages[indexPath.row].id] ?? averageRowHeight
     }
 
+    func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
+        guard tableView.bounds.width == rowMeasurementWidth, conversation.messages.indices.contains(indexPath.row) else {
+            return UITableView.automaticDimension
+        }
+        return assistantRowHeights[conversation.messages[indexPath.row].id] ?? UITableView.automaticDimension
+    }
+
     private func recordHeight(of cell: UITableViewCell, at indexPath: IndexPath) {
-        guard indexPath.row < conversation.messages.count else { return }
-        let height = cell.bounds.height
-        guard height > 1.0 else { return }
-        let id = conversation.messages[indexPath.row].id
+        guard let cell = cell as? AorusAIMessageCell, let id = cell.configuredMessageId,
+              conversation.messages.indices.contains(indexPath.row), conversation.messages[indexPath.row].id == id,
+              cell.contentView.bounds.width == rowMeasurementWidth, assistantRowHeights[id] == nil else { return }
+        cacheMeasuredHeight(cell.bounds.height, id: id)
+    }
+
+    private func cacheMeasuredHeight(_ height: CGFloat, id: UUID) {
+        guard height > 1.0, height.isFinite else { return }
         measuredHeightTotal += height - (measuredRowHeights[id] ?? 0.0)
         measuredRowHeights[id] = height
+    }
+
+    private func resetRowMeasurements() {
+        measuredRowHeights.removeAll(keepingCapacity: true)
+        assistantRowHeights.removeAll(keepingCapacity: true)
+        measuredHeightTotal = 0.0
     }
 
     /// Forgets the rows of messages the conversation no longer has.
@@ -5114,8 +5169,8 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     /// with, which is the one number here that is read for rows it was not measured from.
     private func pruneMeasuredHeights() {
         let live = Set(conversation.messages.map { $0.id })
-        guard measuredRowHeights.count > live.count else { return }
         measuredRowHeights = measuredRowHeights.filter { live.contains($0.key) }
+        assistantRowHeights = assistantRowHeights.filter { live.contains($0.key) }
         measuredHeightTotal = measuredRowHeights.values.reduce(0.0, +)
     }
 
@@ -5164,7 +5219,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     /// quota — so the commonest retry of all, the one offered on a quota failure, threw away
     /// the user's question and the card explaining what happened and then did nothing.
     private func retry(messageId: UUID) {
-        guard streamHandle == nil, !isPreparingRequest,
+        guard !isTurnLive, !isDiscarded,
               let assistantIndex = conversation.messages.firstIndex(where: { $0.id == messageId }),
               assistantIndex == conversation.messages.count - 1,
               assistantIndex > 0 else { return }
@@ -5174,11 +5229,12 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
             return
         }
         let user = conversation.messages[assistantIndex - 1]
-        guard user.role == .user else { return }
+        let question = user.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard user.role == .user, !question.isEmpty else { return }
         // A draft the user has started is theirs. Restoring the old question over it would
         // destroy work they cannot get back, so the retry stands down instead.
         let draft = composer.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard draft.isEmpty || draft == user.rawText.trimmingCharacters(in: .whitespacesAndNewlines) else {
+        guard draft.isEmpty || draft == question else {
             presentError(aorusAILocalized(
                 "Сначала отправьте или очистите то, что уже набрано.",
                 "Send or clear what you have typed first."
@@ -6443,6 +6499,7 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
     }
 
     private let contentStack = UIStackView()
+    private let contentInsets = UIEdgeInsets(top: 12.0, left: 20.0, bottom: 12.0, right: 20.0)
     /// The message's own box. A plain view on purpose.
     ///
     /// It used to be a `UIVisualEffectView` whose effect was set to nil and never set to
@@ -6565,7 +6622,7 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
     }
 
     private var structureSignature: String?
-    private var configuredMessageId: UUID?
+    private(set) var configuredMessageId: UUID?
     private var configuredTextColor: UIColor = .white
     private var configuredAccent: UIColor = .white
     private var configuredTheme: PresentationTheme?
@@ -6578,7 +6635,7 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
     var onReaderReleased: ((UUID) -> Void)?
     /// What the selection was the last time it changed, so that a release can be told from a
     /// re-render.
-    private var lastSelectionLength = 0
+    private var hadReaderSelection = false
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -6686,14 +6743,17 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
         // first one Auto Layout reached for was whichever had no height of its own -- the
         // file card. Measured, the row is still exactly its content: the fit below outranks
         // the table's own pull towards the smallest height.
-        let contentBottomFit = contentStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -12)
+        let contentBottomFit = contentStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -contentInsets.bottom)
         contentBottomFit.priority = UILayoutPriority(249.0)
+        let contentBottom = contentStack.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -contentInsets.bottom)
+        // A cell can still have yesterday's height while a delta is measured. The text must keep its full height.
+        contentBottom.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            contentStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
-            contentStack.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -12),
+            contentStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: contentInsets.top),
+            contentBottom,
             contentBottomFit,
-            contentStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
-            contentStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
+            contentStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: contentInsets.left),
+            contentStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -contentInsets.right),
             bodyTop, bodyBottom, bodyLeading, bodyTrailing,
             noticeCard.widthAnchor.constraint(equalTo: contentStack.widthAnchor)
         ])
@@ -6713,8 +6773,40 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     override func layoutSubviews() {
+        _ = fitAssistantText(for: bounds.width)
         super.layoutSubviews()
         positionStreamCaret()
+    }
+
+    private func fitAssistantText(for width: CGFloat) -> CGFloat? {
+        guard configuredMessageId != nil, !isUserMessage, width.isFinite, width > contentInsets.left + contentInsets.right else { return nil }
+        let contentWidth = width - contentInsets.left - contentInsets.right
+        for slot in slots {
+            switch slot {
+            case let .text(view): view.fitMessageHeight(width: contentWidth)
+            case let .quote(card): card.fitMessageHeight(width: contentWidth)
+            case .code, .table, .separator: break
+            }
+        }
+        return contentWidth
+    }
+
+    func fittingAssistantHeight(for width: CGFloat) -> CGFloat? {
+        guard let contentWidth = fitAssistantText(for: width) else { return nil }
+        let contentSize = contentStack.systemLayoutSizeFitting(
+            CGSize(width: contentWidth, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel
+        )
+        let height = ceil(contentInsets.top + contentSize.height + contentInsets.bottom)
+        return height.isFinite && height > 0.0 ? height : nil
+    }
+
+    override func systemLayoutSizeFitting(_ targetSize: CGSize, withHorizontalFittingPriority horizontal: UILayoutPriority, verticalFittingPriority vertical: UILayoutPriority) -> CGSize {
+        if horizontal == .required, let height = fittingAssistantHeight(for: targetSize.width) {
+            return CGSize(width: targetSize.width, height: height)
+        }
+        return super.systemLayoutSizeFitting(targetSize, withHorizontalFittingPriority: horizontal, verticalFittingPriority: vertical)
     }
 
     /// The pane follows the bubble, from the bubble's own layout pass: the bubble hugs its text
@@ -6793,7 +6885,7 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
         copyText = ""
         onOpenLink = nil; onArtifact = nil; onCopy = nil; onRetry = nil; onReaderReleased = nil
         onUserMenu = nil; onShare = nil; onMore = nil
-        lastSelectionLength = 0
+        hadReaderSelection = false
         endTextSelection()
         contextGesture.cancel()
         endContextExtraction()
@@ -6945,7 +7037,10 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
         guard storage.length > 0 else { return nil }
         let location = CGPoint(x: point.x - view.textContainerInset.left, y: point.y - view.textContainerInset.top)
         let manager = view.layoutManager
+        manager.ensureLayout(for: view.textContainer)
+        guard manager.numberOfGlyphs > 0 else { return nil }
         let glyph = manager.glyphIndex(for: location, in: view.textContainer)
+        guard glyph < manager.numberOfGlyphs else { return nil }
         let rect = manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: view.textContainer)
         guard rect.insetBy(dx: -3.0, dy: -3.0).contains(location) else { return nil }
         let index = manager.characterIndexForGlyph(at: glyph)
@@ -7019,24 +7114,9 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
             slotValues[index] = value
             switch (slots[index], blocks[index]) {
             case let (.text(view), .text(source)):
-                // Replacing the text drops whatever the reader had selected in it. A turn
-                // that is still arriving re-renders several times a second, so a selection
-                // made while it does would vanish under their finger.
-                let selection = view.selectedRange
-                let wasSelecting = view.isFirstResponder && selection.length > 0
                 view.attributedText = AorusAIMarkdown.attributed(source, color: configuredTextColor, accent: configuredAccent, mentions: mentions)
                 view.refreshMentionImages()
-                if wasSelecting, NSMaxRange(selection) <= view.textStorage.length {
-                    view.selectedRange = selection
-                }
-                // A non-scrolling UITextView does not reliably re-publish its intrinsic
-                // height when its attributed text is replaced. Inside a stack view that means
-                // the row keeps the height of the *first* delta: the answer went on arriving,
-                // the text view stayed one line tall, and the rest of the sentence was
-                // clipped — which is what made a finished answer look unfinished. Any later
-                // full layout pass fixed it, which is why typing a single character made the
-                // whole message appear at once.
-                view.invalidateIntrinsicContentSize()
+                view.invalidateMessageHeight()
             case let (.code(card), .code(language, code)):
                 card.configure(language: language, code: code, theme: theme)
                 card.invalidateIntrinsicContentSize()
@@ -7233,7 +7313,7 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
                 slots.append(.code(card))
             case let .quote(value):
                 let card = AorusAIQuoteCard()
-                card.configureMentions(context: context, theme: theme)
+                card.configureMentions(context: context, theme: theme, delegate: self)
                 card.configure(text: value, theme: theme, textColor: textColor, mentions: mentions)
                 bodyStack.addArrangedSubview(card)
                 slots.append(.quote(card))
@@ -7392,9 +7472,9 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
         // A RELEASE, not merely an empty selection. This fires on every re-render too — setting
         // a text view's contents changes its selection — and answering those would put a second
         // full pass through the message behind every delta of every answer.
-        let length = textView.selectedRange.length
-        let released = self.lastSelectionLength > 0 && length == 0
-        self.lastSelectionLength = length
+        let isHolding = self.isReaderHolding
+        let released = self.hadReaderSelection && !isHolding
+        self.hadReaderSelection = isHolding
         // A selection the reader asked for in their own message ends when they let all of it
         // go — a tap elsewhere in the text — and the message is held for its menu again.
         if released, isSelectingText, hasPlacedReaderSelection {
@@ -7403,9 +7483,12 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
                 self.endTextSelection()
             }
         }
-        guard released, !self.isReaderHolding else { return }
+        guard released else { return }
         guard let id = self.configuredMessageId else { return }
-        self.onReaderReleased?(id)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.configuredMessageId == id, !self.isReaderHolding else { return }
+            self.onReaderReleased?(id)
+        }
     }
 
     func textView(_ textView: UITextView, shouldInteractWith URL: URL, in characterRange: NSRange, interaction: UITextItemInteraction) -> Bool {
@@ -7852,8 +7935,13 @@ private final class AorusAIQuoteCard: UIView {
         return self.textView.selectedRange.length > 0
     }
 
-    func configureMentions(context: AccountContext, theme: PresentationTheme) {
+    func configureMentions(context: AccountContext, theme: PresentationTheme, delegate: UITextViewDelegate) {
         textView.configureMentions(context: context, theme: theme)
+        textView.delegate = delegate
+    }
+
+    func fitMessageHeight(width: CGFloat) {
+        textView.fitMessageHeight(width: max(1.0, width - 28.0))
     }
 
     override init(frame: CGRect) {
@@ -7895,6 +7983,7 @@ private final class AorusAIQuoteCard: UIView {
         textView.tintColor = accent
         textView.attributedText = AorusAIMarkdown.attributed(text, color: textColor, accent: accent, mentions: mentions)
         textView.refreshMentionImages()
+        textView.invalidateMessageHeight()
     }
 }
 

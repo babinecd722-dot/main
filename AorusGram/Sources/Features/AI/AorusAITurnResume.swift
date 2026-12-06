@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 // MARK: - AorusAI V7 RC4 turn control
 //
@@ -34,6 +35,25 @@ public struct AorusAIFrame: Equatable {
     public init(seq: Int? = nil, serverTimeMs: Int64? = nil) {
         self.seq = seq
         self.serverTimeMs = serverTimeMs
+    }
+}
+
+/// A resume replays deltas from zero while the conversation still shows and saves its last known answer.
+public struct AorusAIReplayedAnswer {
+    private var text = ""
+
+    public init() {}
+
+    public mutating func append(_ delta: String, displayed: String, characterLimit: Int) -> String? {
+        Self.append(delta, to: &text, characterLimit: characterLimit)
+        guard text.count >= displayed.count else { return nil }
+        return text
+    }
+
+    public static func append(_ delta: String, to text: inout String, characterLimit: Int) {
+        let room = characterLimit - text.count
+        guard room > 0 else { return }
+        text.append(contentsOf: delta.prefix(room))
     }
 }
 

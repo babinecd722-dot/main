@@ -135,6 +135,21 @@ private func aReplayIsReappliedFromTheStart() {
     require(cursor.admit(seq: 42, turnId: "turn-7") == .apply, "and runs to the journal head")
 }
 
+private func replayKeepsTheAnswerUntilItCatchesUp() {
+    let displayed = "Gamarjoba 🌿\nДобро пожаловать!"
+    var replay = AorusAIReplayedAnswer()
+    require(replay.append("Gamarjoba 🌿\n", displayed: displayed, characterLimit: 80) == nil,
+            "an interrupted replay cannot replace the saved answer with its prefix")
+    require(replay.append("Добро пожаловать!", displayed: displayed, characterLimit: 80) == displayed,
+            "the exact prefix is consumed once and the live stream can take over")
+    var current = displayed
+    AorusAIReplayedAnswer.append(" Продолжение.", to: &current, characterLimit: 80)
+    require(current == displayed + " Продолжение.", "new tokens do not duplicate the replayed prefix")
+    var capped = AorusAIReplayedAnswer()
+    require(capped.append("🌿🙂🧑‍💻дальше", displayed: "🌿🙂", characterLimit: 3) == "🌿🙂🧑‍💻",
+            "a replay observes the limit at a complete character boundary")
+}
+
 private func theTimerIsTheServersAndSurvivesResume() {
     // "Серверные started_at_ms / elapsed_ms авторитетны, не сбрасывать таймер в 0
     // после resume."
@@ -192,6 +207,7 @@ private enum AorusAITurnResumeTests {
         deduplicatesBySequenceNotByText()
         aContinuationStreamIsNotSwallowed()
         aReplayIsReappliedFromTheStart()
+        replayKeepsTheAnswerUntilItCatchesUp()
         theTimerIsTheServersAndSurvivesResume()
         adoptingANewTurnStartsClean()
         neverInventsATurnId()

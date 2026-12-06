@@ -523,6 +523,28 @@ extension NSAttributedString.Key {
 class AorusAIMentionTextView: UITextView, UIGestureRecognizerDelegate {
     private var avatarObserver: NSObjectProtocol?
     private weak var aorusMentionTap: UITapGestureRecognizer?
+    private var messageHeightConstraint: NSLayoutConstraint?
+    private var measuredMessageWidth: CGFloat?
+
+    /// Read-only text uses the completed row's width even when UIKit still gives the cell its old height.
+    func fitMessageHeight(width: CGFloat) {
+        guard width > 0.0, width.isFinite, measuredMessageWidth != width else { return }
+        let height = ceil(sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+        guard height.isFinite, height >= 0.0 else { return }
+        measuredMessageWidth = width
+        if let constraint = messageHeightConstraint {
+            if constraint.constant != height { constraint.constant = height }
+        } else {
+            let constraint = heightAnchor.constraint(equalToConstant: height)
+            constraint.isActive = true
+            messageHeightConstraint = constraint
+        }
+    }
+
+    func invalidateMessageHeight() {
+        measuredMessageWidth = nil
+        invalidateIntrinsicContentSize()
+    }
 
     /// Builds one with its own TextKit 1 stack.
     ///
