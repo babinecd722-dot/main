@@ -1459,6 +1459,7 @@ def check_plugin_ui_stubs(root: Path, errors: list[str]) -> None:
 # same UserDefaults keys over each other. This check exists so the next one is caught here
 # instead of in a bug report.
 _MIRROR_DIVERGENCE_ALLOWED = {
+    "AntiSpoofManager.swift": "the unused UI mirror imports the entitlement from the module that owns the live singleton",
     "DeletedMessagesView.swift": "the UI module imports the single cache owner from AorusGram",
     "AorusGramConfig.swift": "core is public for TelegramUI to read; the UI copy is internal",
     "AorusTamperGuard.swift": "AorusSessionCounter is core-only, so the UI copy reports through the mirrored flag",
