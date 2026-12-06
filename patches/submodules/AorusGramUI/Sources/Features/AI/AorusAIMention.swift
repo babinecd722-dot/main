@@ -529,7 +529,7 @@ class AorusAIMentionTextView: UITextView, UIGestureRecognizerDelegate {
     /// Read-only text uses the completed row's width even when UIKit still gives the cell its old height.
     func fitMessageHeight(width: CGFloat) {
         guard width > 0.0, width.isFinite, measuredMessageWidth != width else { return }
-        let height = ceil(sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+        let height = ceil(self.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
         guard height.isFinite, height >= 0.0 else { return }
         measuredMessageWidth = width
         if let constraint = messageHeightConstraint {
