@@ -58,6 +58,16 @@ enum AorusSeKeyBinder {
         }
     }
 
+    static func openSealed(_ bytes: Data) -> Data? {
+        guard bytes.first == tagEncrypted else { return nil }
+        return open(bytes)
+    }
+
+    static func openLegacyPlaintext(_ bytes: Data) -> Data? {
+        guard bytes.first == tagPlaintext else { return nil }
+        return Data(bytes.dropFirst())
+    }
+
     /// On devices, an unavailable Enclave prevents persistence until it can be used again.
     static func protectLicense(_ bytes: Data) -> Data? {
         #if targetEnvironment(simulator)

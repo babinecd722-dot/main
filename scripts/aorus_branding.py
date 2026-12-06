@@ -1384,7 +1384,7 @@ def patch_deleted_messages_interception(tg: Path) -> None:
             # (canonical 'rebuild StoreMessage from Message' pattern).
             hook = (
                 "    " + sentinel + " — peer-scoped\n"
-                "    for id in ids {\n"
+                "    for id in ids where aorusPreserveIncoming && !Namespaces.Message.allEphemeral.contains(id.namespace) {\n"
                 "        let userInfo: [String: Any] = [\n"
                 "            \"msgId\":  NSNumber(value: id.id),\n"
                 "            \"peerId\": NSNumber(value: id.peerId.toInt64()),\n"
@@ -1407,7 +1407,7 @@ def patch_deleted_messages_interception(tg: Path) -> None:
                 "    let __aorusPreserve = (UserDefaults.standard.object(forKey: \"aorusgram_feature_deleted_messages\") as? Bool) ?? true\n"
                 "    var __aorusIdsToDelete: [MessageId] = []\n"
                 "    for id in ids {\n"
-                "        guard __aorusPreserve, !aorusUserInitiatedDelete, !aorusInternalMessageMaintenance, !Namespaces.Message.allEphemeral.contains(id.namespace), let currentMessage = transaction.getMessage(id), currentMessage.flags.contains(.Incoming), ((transaction.getPeer(id.peerId) as? TelegramUser)?.botInfo == nil) else {\n"
+                "        guard aorusPreserveIncoming, __aorusPreserve, !Namespaces.Message.allEphemeral.contains(id.namespace), let currentMessage = transaction.getMessage(id), currentMessage.flags.contains(.Incoming), ((transaction.getPeer(id.peerId) as? TelegramUser)?.botInfo == nil) else {\n"
                 "            __aorusIdsToDelete.append(id)\n"
                 "            continue\n"
                 "        }\n"
@@ -1437,27 +1437,10 @@ def patch_deleted_messages_interception(tg: Path) -> None:
                 "    "
             )
             if anchor in t:
-                # Module-level flag — true ONLY while a user-initiated delete is in
-                # flight (interactive delete / engine deleteMessages). Server-pushed
-                # channel deletes (.DeleteMessages → _internal_deleteMessages in
-                # AccountStateManagementUtils) leave it false, so an incoming message
-                # the *other* person deleted is still preserved + marked. When the
-                # USER deletes someone else's message "for everyone", the flag is true
-                # so the delete happens immediately (no double-tap needed).
-                if "var aorusUserInitiatedDelete" not in t:
-                    t = t.replace(
-                        "import TelegramApi\n",
-                        "import TelegramApi\n\n"
-                        "// AorusGram: true only during a user-initiated delete; gates the\n"
-                        "// preserve-incoming behaviour so the user's own deletes run at once.\n"
-                        "var aorusUserInitiatedDelete = false\n"
-                        "// AorusGram: true while TelegramCore removes a row for its own\n"
-                        "// bookkeeping rather than because anyone deleted anything — a local\n"
-                        "// pending copy being replaced by the server's, a self-destruct timer,\n"
-                        "// a history range being re-validated. Those are not deletions, and\n"
-                        "// marking them left messages nobody deleted showing as deleted.\n"
-                        "var aorusInternalMessageMaintenance = false\n",
-                        1)
+                signature_end = "manualAddMessageThreadStatsDifference: ((MessageThreadKey, Int, Int) -> Void)? = nil) {"
+                if t.count(signature_end) != 1:
+                    raise RuntimeError("DeletedMessages: deletion signature changed")
+                t = t.replace(signature_end, signature_end[:-3] + ", aorusPreserveIncoming: Bool = true) {", 1)
                 # Inject hook AND swap the `ids` argument for our filtered list so
                 # only non-preserved (outgoing / unknown) messages actually delete.
                 new_call = "transaction.deleteMessages(__aorusIdsToDelete + _internal_ephemeralReplacementMessageIds(transaction: transaction, anchorIds: __aorusIdsToDelete), forEachMedia: { _ in"
@@ -1470,50 +1453,20 @@ def patch_deleted_messages_interception(tg: Path) -> None:
     else:
         print("DeleteMessages.swift: file not found — skipped")
 
-    # --- 1a-bis. Mark USER-initiated deletes so they bypass preservation ---
-    # Bug: deleting someone else's message "for everyone" marked it as deleted on
-    # our side (preserve path) instead of actually deleting, so it took two taps.
-    # The two user entry points both funnel into _internal_deleteMessages; we raise
-    # the module flag around each so the hook above performs a real deletion.
+    # Local deletes must never change another account's concurrent update handling.
     dmi_path = tg / "submodules/TelegramCore/Sources/TelegramEngine/Messages/DeleteMessagesInteractively.swift"
-    if dmi_path.is_file():
-        d = dmi_path.read_text(encoding="utf-8")
-        dmi_anchor = "    _internal_deleteMessages(transaction: transaction, mediaBox: postbox.mediaBox, ids: messageIds.map(\\.messageId))\n"
-        if "aorusUserInitiatedDelete = true" in d:
-            print("DeleteMessagesInteractively.swift: user-flag already present")
-        elif dmi_anchor in d:
-            d = d.replace(
-                dmi_anchor,
-                "    aorusUserInitiatedDelete = true\n"
-                + dmi_anchor
-                + "    aorusUserInitiatedDelete = false\n",
-                1)
-            dmi_path.write_text(d, encoding="utf-8")
-            print("DeleteMessagesInteractively.swift: user-initiated flag set around delete")
-        else:
-            print("DeleteMessagesInteractively.swift: anchor not found — skipped")
-    else:
-        print("DeleteMessagesInteractively.swift: file not found — skipped")
-
     tem_path = tg / "submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift"
-    if tem_path.is_file():
-        e = tem_path.read_text(encoding="utf-8")
-        tem_anchor = "        public func deleteMessages(transaction: Transaction, ids: [MessageId]) {\n"
-        if "aorusUserInitiatedDelete = true" in e:
-            print("TelegramEngineMessages.swift: user-flag already present")
-        elif tem_anchor in e:
-            e = e.replace(
-                tem_anchor,
-                tem_anchor
-                + "            aorusUserInitiatedDelete = true\n"
-                + "            defer { aorusUserInitiatedDelete = false }\n",
-                1)
-            tem_path.write_text(e, encoding="utf-8")
-            print("TelegramEngineMessages.swift: user-initiated flag set in deleteMessages")
-        else:
-            print("TelegramEngineMessages.swift: anchor not found — skipped")
-    else:
-        print("TelegramEngineMessages.swift: file not found — skipped")
+    for path, anchor in (
+        (dmi_path, "    _internal_deleteMessages(transaction: transaction, mediaBox: postbox.mediaBox, ids: messageIds.map(\\.messageId))"),
+        (tem_path, "            return _internal_deleteMessages(transaction: transaction, mediaBox: self.account.postbox.mediaBox, ids: ids, deleteMedia: true, manualAddMessageThreadStatsDifference: nil)"),
+    ):
+        source = path.read_text(encoding="utf-8")
+        explicit = anchor[:-1] + ", aorusPreserveIncoming: false)"
+        if explicit in source:
+            continue
+        if source.count(anchor + "\n") != 1:
+            raise RuntimeError(f"DeletedMessages: local deletion call changed in {path.name}")
+        path.write_text(source.replace(anchor + "\n", explicit + "\n", 1), encoding="utf-8")
 
     # --- 1b. Edit-message capture ---
     # Right after `case let .EditMessage(id, message):` in AccountStateManagementUtils.swift,
@@ -1651,9 +1604,7 @@ def patch_deleted_messages_interception(tg: Path) -> None:
                 "                                    attributes: current.attributes,\n"
                 "                                    media: current.media))\n"
                 "                            })\n"
-                "                            var preservedList = (UserDefaults.standard.array(forKey: \"aorusgram_preserved_msgs\") as? [[String: Int64]]) ?? []\n"
-                "                            preservedList.append([\"peerId\": mid.peerId.toInt64(), \"msgId\": Int64(mid.id), \"namespace\": Int64(mid.namespace)])\n"
-                "                            UserDefaults.standard.set(preservedList, forKey: \"aorusgram_preserved_msgs\")\n"
+                "                            AorusPreservedMessagesStore.append(peerId: mid.peerId.toInt64(), msgId: Int64(mid.id), namespace: Int64(mid.namespace), basePath: mediaBox.basePath)\n"
                 "                        }\n"
                 "                    }\n"
                 "                } else {\n"
@@ -22983,7 +22934,7 @@ def patch_internal_delete_maintenance(tg: Path) -> None:
     photo that had only just finished sending — the case where a local row is replaced by
     the server's — came back wearing the deleted marker.
 
-    Each of those call sites is bracketed with a flag the hook checks. The genuine path,
+    Each of those call sites passes its own preservation policy. The genuine path,
     where an update says messages were deleted, is left alone.
     """
     sites = [
@@ -23019,19 +22970,17 @@ def patch_internal_delete_maintenance(tg: Path) -> None:
             print(f"InternalDelete: {relative} not found, skip")
             continue
         source = path.read_text(encoding="utf-8")
+        explicit = call[:-2] + ", aorusPreserveIncoming: false)\n"
+        if explicit in source:
+            continue
         if call not in source:
             print(f"InternalDelete: anchor not found in {relative} ({reason})")
             continue
-        guarded = (
-            indent + "// AorusGram: not a deletion - " + reason + ".\n"
-            + indent + "aorusInternalMessageMaintenance = true\n"
-            + call
-            + indent + "aorusInternalMessageMaintenance = false\n"
-        )
+        guarded = indent + "// AorusGram: maintenance - " + reason + ".\n" + explicit
         source = source.replace(call, guarded, 1)
         path.write_text(source, encoding="utf-8")
         applied += 1
-    print(f"InternalDelete: bracketed {applied} maintenance deletes")
+    print(f"InternalDelete: opted out for {applied} maintenance deletes")
 
 
 def patch_settings_route_registration(tg: Path) -> None:

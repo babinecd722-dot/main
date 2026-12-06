@@ -1,4 +1,7 @@
+import CryptoKit
 import Foundation
+import Security
+import UIKit
 
 /// One imported VLESS configuration: either a subscription that produces many servers, or a
 /// hand-pasted key that produces one.
@@ -153,17 +156,12 @@ public final class AorusUserVPNStore {
     public static let callsMirrorKey = "aorusgram_uservpn_calls_enabled"
 
     private static let suiteName = "ng.session.store"
-    /// Versioned: a schema change bumps the key instead of migrating, which for a store that
-    /// does not survive reinstall is the whole migration story.
     private static let stateKey = "aorusgram_uservpn_state_v1"
     private static let latencyKey = "aorusgram_uservpn_latency_v1"
-    /// "AUVPN" and a format version.
-    ///
-    /// v1 wrapped the state with `AorusSeKeyBinder.bind`, whose plaintext fallback is
-    /// indistinguishable from ciphertext — see `openState` for what that cost. v2 wraps it
-    /// with the self-describing envelope instead. Both are still read.
     private static let stateEnvelopePrefixV1 = Data([0x41, 0x55, 0x56, 0x50, 0x4E, 0x01])
     private static let stateEnvelopePrefixV2 = Data([0x41, 0x55, 0x56, 0x50, 0x4E, 0x02])
+    private static let stateContext = Data("AorusGram VPN state v3".utf8)
+    private static let maximumStateBytes = 64 * 1024 * 1024
 
     private struct Stored: Codable, Equatable {
         var enabled: Bool
@@ -195,47 +193,47 @@ public final class AorusUserVPNStore {
     /// written over it until it has been read, which is tried again on every change and as
     /// soon as the device is unlocked.
     private var storedStateUnreadable = false
-    /// Measured round-trip times, kept out of the state blob so a probe cannot corrupt the
-    /// configurations and so writing one does not rewrite everything.
+    private var persistencePending = false
+    /// Measured round-trip times stay separate from credential storage.
     private var latencies: [String: Double]
+
+    private enum StoredRead {
+        case missing
+        case value(Stored, needsMigration: Bool)
+        case unavailable
+    }
+
+    private static var empty: Stored {
+        Stored(enabled: false, configs: [], selectedServerId: nil)
+    }
 
     private init() {
         let store = UserDefaults(suiteName: Self.suiteName)
-        var loaded = Stored(enabled: false, configs: [], selectedServerId: nil)
-        var needsMigration = false
-        var unreadable = false
-        if let persisted = store?.data(forKey: Self.stateKey) {
-            if let data = Self.openState(persisted),
-               let decoded = try? JSONDecoder().decode(Stored.self, from: data) {
-                loaded = decoded
-                // Anything that is not already v2 is rewritten as v2 at once — which is how a
-                // repaired v1 blob stops being fragile instead of being repaired again every
-                // launch.
-                needsMigration = !persisted.starts(with: Self.stateEnvelopePrefixV2)
-            } else {
-                unreadable = true
-            }
-        }
-        self.cached = loaded
-        self.storedStateUnreadable = unreadable
+        let loaded = Self.readStoredState(store: store)
         self.latencies = (store?.dictionary(forKey: Self.latencyKey) as? [String: Double]) ?? [:]
-        if needsMigration {
-            Self.persistState(loaded, store: store)
+        switch loaded {
+        case let .value(state, needsMigration):
+            self.cached = state
+            if needsMigration { self.persistencePending = !Self.persistState(state, store: store) }
+        case .missing:
+            self.cached = Self.empty
+        case .unavailable:
+            self.cached = Self.empty
+            self.storedStateUnreadable = true
         }
-        // The mirrors are rewritten from the loaded state before anything can read them, so a
-        // launch that follows a crash cannot leave a stale "on" behind.
-        Self.writeMirrors(loaded, store: store)
-        if unreadable {
-            _ = NotificationCenter.default.addObserver(
-                forName: Notification.Name("UIApplicationProtectedDataDidBecomeAvailable"), object: nil, queue: nil
-            ) { [weak self] _ in
-                self?.reloadIfUnreadable()
+        Self.writeMirrors(self.cached, store: store)
+        for notification in [UIApplication.protectedDataDidBecomeAvailableNotification, UIApplication.didBecomeActiveNotification] {
+            _ = NotificationCenter.default.addObserver(forName: notification, object: nil, queue: nil) { [weak self] _ in
+                guard let self, self.reloadIfUnreadable() else { return }
+                self.lock.lock()
+                let shouldRetry = self.persistencePending
+                self.lock.unlock()
+                if shouldRetry { self.persistLatest() }
             }
         }
     }
 
-    /// Reads the stored state that could not be opened before. Once it opens, it is what is in
-    /// force -- the user's servers, not the empty stand-in the launch had to start with.
+    /// A temporarily unavailable file is recovered before making any change to the store.
     @discardableResult
     private func reloadIfUnreadable() -> Bool {
         self.lock.lock()
@@ -244,16 +242,20 @@ public final class AorusUserVPNStore {
             return true
         }
         let store = UserDefaults(suiteName: Self.suiteName)
-        guard let persisted = store?.data(forKey: Self.stateKey),
-              let data = Self.openState(persisted),
-              let decoded = try? JSONDecoder().decode(Stored.self, from: data) else {
+        switch Self.readStoredState(store: store) {
+        case let .value(state, needsMigration):
+            self.cached = state
+            self.persistencePending = needsMigration
+        case .missing:
+            self.cached = Self.empty
+        case .unavailable:
             self.lock.unlock()
             return false
         }
-        self.cached = decoded
         self.storedStateUnreadable = false
+        let recovered = self.cached
+        Self.writeMirrors(recovered, store: store)
         self.lock.unlock()
-        self.persistLatest()
         self.postChange()
         return true
     }
@@ -740,9 +742,11 @@ public final class AorusUserVPNStore {
             let unreadable = self.storedStateUnreadable
             self.lock.unlock()
             let store = UserDefaults(suiteName: Self.suiteName)
-            if !unreadable {
-                Self.persistState(latest, store: store)
-            }
+            guard !unreadable else { return }
+            let saved = Self.persistState(latest, store: store)
+            self.lock.lock()
+            self.persistencePending = !saved
+            self.lock.unlock()
             Self.writeMirrors(latest, store: store)
         }
     }
@@ -786,50 +790,123 @@ public final class AorusUserVPNStore {
         store?.set(calls, forKey: Self.callsMirrorKey)
     }
 
-    private static func persistState(_ stored: Stored, store: UserDefaults?) {
-        guard let clear = try? JSONEncoder().encode(stored) else { return }
-        var envelope = Self.stateEnvelopePrefixV2
-        envelope.append(AorusSeKeyBinder.protect(clear))
-        store?.set(envelope, forKey: Self.stateKey)
+    private enum KeyRead {
+        case found(SymmetricKey)
+        case missing
+        case unavailable
     }
 
-    /// Reads whichever of the three formats is on disk, and never throws the user's
-    /// servers away because a wrapper could not be opened.
-    ///
-    /// v1 is the one that broke people. It wrapped with `bind`, which silently returns
-    /// PLAINTEXT when no Secure Enclave key can be had — a background launch before the
-    /// device's first unlock is enough, because the key is
-    /// `AfterFirstUnlockThisDeviceOnly` and can then be neither read nor created. That
-    /// plaintext was stored under a tag claiming it was ciphertext; the next launch had a
-    /// key, failed to decrypt it, concluded corruption and dropped every imported server.
-    /// Nothing ever rewrote it, so the loss was permanent.
-    ///
-    /// So a v1 payload that will not decrypt is tried as plaintext JSON before it is given
-    /// up on — which is what repairs those installations on the next launch — and only a
-    /// payload that is neither is refused.
-    private static func openState(_ persisted: Data) -> Data? {
-        if persisted.starts(with: Self.stateEnvelopePrefixV2) {
-            return AorusSeKeyBinder.open(Data(persisted.dropFirst(Self.stateEnvelopePrefixV2.count)))
-        }
-        guard persisted.starts(with: Self.stateEnvelopePrefixV1) else {
-            // Older still: raw JSON, accepted once and rewritten.
-            return persisted
-        }
-        let payload = Data(persisted.dropFirst(Self.stateEnvelopePrefixV1.count))
-        if let clear = AorusSeKeyBinder.unbind(payload) {
-            return clear
-        }
-        // The repair: a v1 blob that does not decrypt is very likely the plaintext `bind`
-        // handed back. `looksLikeState` keeps this from accepting arbitrary bytes.
-        return Self.looksLikeState(payload) ? payload : nil
+    private static let keyAttributes: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: "com.aorusgram.vpn.state",
+        kSecAttrAccount as String: "file-key-v3",
+    ]
+
+    private static func readStateKey() -> KeyRead {
+        var query = keyAttributes
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound { return .missing }
+        guard status == errSecSuccess, let bytes = item as? Data, bytes.count == 32 else { return .unavailable }
+        return .found(SymmetricKey(data: bytes))
     }
 
-    /// Whether a blob is this store's own JSON. Cheap, and enough to tell a plaintext
-    /// fallback from ciphertext that genuinely failed to open: ECIES output begins with an
-    /// EC point, never with `{`.
-    private static func looksLikeState(_ data: Data) -> Bool {
-        guard data.first == 0x7B else { return false }
-        return (try? JSONDecoder().decode(Stored.self, from: data)) != nil
+    private static var stateFile: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("AorusUserVPN", isDirectory: true)
+            .appendingPathComponent("state.v3")
+    }
+
+    private static func readStoredState(store: UserDefaults?) -> StoredRead {
+        guard let url = stateFile else { return .unavailable }
+        let legacy = store?.data(forKey: stateKey)
+        switch readStateKey() {
+        case let .found(key):
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                // A reinstall may retain the device key without its application directory.
+                // A legacy preference cannot replace a v3 store after it has migrated.
+                return legacy == nil ? .missing : .unavailable
+            }
+            guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+                  size > 0, size <= maximumStateBytes,
+                  let sealed = try? Data(contentsOf: url),
+                  let box = try? AES.GCM.SealedBox(combined: sealed),
+                  let clear = try? AES.GCM.open(box, using: key, authenticating: stateContext),
+                  let state = try? JSONDecoder().decode(Stored.self, from: clear) else { return .unavailable }
+            if legacy != nil { store?.removeObject(forKey: stateKey) }
+            return .value(state, needsMigration: false)
+        case .missing:
+            guard let legacy else { return .missing }
+            guard legacy.count <= maximumStateBytes, let state = decodeLegacyState(legacy) else { return .unavailable }
+            return .value(state, needsMigration: true)
+        case .unavailable:
+            return .unavailable
+        }
+    }
+
+    @discardableResult
+    private static func persistState(_ stored: Stored, store: UserDefaults?) -> Bool {
+        guard let url = stateFile, let clear = try? JSONEncoder().encode(stored),
+              clear.count <= maximumStateBytes - 28 else { return false }
+        let key: SymmetricKey
+        let needsKey: Bool
+        switch readStateKey() {
+        case let .found(existing): key = existing; needsKey = false
+        case .missing: key = SymmetricKey(size: .bits256); needsKey = true
+        case .unavailable: return false
+        }
+        guard let sealed = try? AES.GCM.seal(clear, using: key, authenticating: stateContext).combined else { return false }
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try sealed.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            var parent = url.deletingLastPathComponent()
+            var attributes = URLResourceValues()
+            attributes.isExcludedFromBackup = true
+            try? parent.setResourceValues(attributes)
+        } catch { return false }
+        // Keep old preferences until the encrypted file and its device key are both stored.
+        if needsKey {
+            var attributes = keyAttributes
+            attributes[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
+            attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            guard SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess else { return false }
+        }
+        store?.removeObject(forKey: stateKey)
+        return true
+    }
+
+    private static func decodeLegacyState(_ persisted: Data) -> Stored? {
+        let clear: Data
+        let wasSealed: Bool
+        if persisted.starts(with: stateEnvelopePrefixV2) {
+            let envelope = Data(persisted.dropFirst(stateEnvelopePrefixV2.count))
+            if let opened = AorusSeKeyBinder.openSealed(envelope) {
+                clear = opened
+                wasSealed = true
+            } else if let opened = AorusSeKeyBinder.openLegacyPlaintext(envelope) {
+                clear = opened
+                wasSealed = false
+            } else {
+                return nil
+            }
+        } else {
+            let payload = persisted.starts(with: stateEnvelopePrefixV1)
+                ? Data(persisted.dropFirst(stateEnvelopePrefixV1.count)) : persisted
+            if let opened = AorusSeKeyBinder.unbind(payload) {
+                clear = opened
+                wasSealed = true
+            } else {
+                guard payload.first == 0x7B else { return nil }
+                clear = payload
+                wasSealed = false
+            }
+        }
+        guard var state = try? JSONDecoder().decode(Stored.self, from: clear) else { return nil }
+        // Configurations from an unauthenticated legacy preference need to be enabled again.
+        if !wasSealed { state.enabled = false }
+        return state
     }
 
     private static func server(id: String?, in configs: [AorusVlessConfig]) -> AorusVlessServer? {

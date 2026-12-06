@@ -960,23 +960,17 @@ def main() -> int:
 
     user_vpn_store = (root / "AorusGram/Sources/Features/Network/AorusUserVPNStore.swift").read_text(encoding="utf-8")
     for marker in (
-        "stateEnvelopePrefixV2",
-        "AorusSeKeyBinder.protect(clear)",
-        "AorusSeKeyBinder.open(",
-        # The v1 repair is bounded: a payload that will not decrypt is accepted only when
-        # it is literally this store's own JSON. ECIES output begins with an EC point and
-        # can never begin with "{", so this cannot become a plaintext fallback for
-        # ciphertext that genuinely failed to open.
-        "private static func looksLikeState(",
+        "AES.GCM.seal(clear, using: key, authenticating: stateContext)",
+        "AES.GCM.open(box, using: key, authenticating: stateContext)",
+        "kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly",
+        "AorusSeKeyBinder.openSealed(envelope)",
+        "if !wasSealed { state.enabled = false }",
+        "store?.removeObject(forKey: stateKey)",
     ):
         if marker not in user_vpn_store:
-            fail(errors, f"user VPN credentials are not device-wrapped — missing {marker}")
-    # Pinned at the CALL SITE, not just the helper: a rule that only checks the helper
-    # exists passes while the branch beside it hands the payload back unconditionally.
-    if "return Self.looksLikeState(payload) ? payload : nil" not in user_vpn_store:
-        fail(errors, "the user VPN v1 repair must be bounded to this store's own JSON")
-    if "data.first == 0x7B" not in user_vpn_store:
-        fail(errors, "the user VPN v1 repair must check the payload really is that JSON")
+            fail(errors, f"user VPN credential protection is missing {marker}")
+    if "AorusSeKeyBinder.protect(clear)" in user_vpn_store:
+        fail(errors, "user VPN credentials still have a plaintext persistence path")
     user_vpn_manager = (root / "AorusGram/Sources/Features/Network/AorusUserVPNManager.swift").read_text(encoding="utf-8")
     # The subscription is read through a delegate that keeps redirects on HTTPS and counts the
     # body against its ceiling as it arrives, cancelling at the limit: a completion-handler
