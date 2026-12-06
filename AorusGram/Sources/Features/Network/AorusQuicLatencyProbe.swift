@@ -112,13 +112,16 @@ enum AorusQuicLatencyProbe {
 
     /// Milliseconds, or nil when nothing answered in time.
     static func measure(host: String, port: Int, timeout: TimeInterval, completion: @escaping (Double?) -> Void) {
-        guard !host.isEmpty, port > 0, let networkPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else {
+        guard !host.isEmpty, port > 0, let rawPort = UInt16(exactly: port), let networkPort = NWEndpoint.Port(rawValue: rawPort) else {
             completion(nil)
             return
         }
         let probe = AorusQuicProbePacket.make()
         let connection = NWConnection(host: NWEndpoint.Host(host), port: networkPort, using: .udp)
-        let state = AorusProbeCompletion(cancel: { connection.cancel() }, completion: completion)
+        let state = AorusProbeCompletion(cancel: {
+            connection.stateUpdateHandler = nil
+            connection.cancel()
+        }, completion: completion)
         let started = Date()
 
         func receive() {

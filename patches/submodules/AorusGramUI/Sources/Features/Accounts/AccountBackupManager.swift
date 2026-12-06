@@ -1223,6 +1223,8 @@ public final class AccountBackupManager {
     // MARK: - Delete
 
     public func deleteBackup() {
+        guard !hasUnfinishedRestore else { return }
+        cancelPendingRestore()
         try? FileManager.default.removeItem(at: archiveURL)
         deleteKey()
         deleteKeychainArchive()
@@ -1369,8 +1371,11 @@ public final class AccountBackupManager {
               meta.chunkCount <= Int(maxEncryptedArchiveSize) / keychainChunkSize + 1,
               meta.sizeBytes > 0,
               UInt64(meta.sizeBytes) <= maxEncryptedArchiveSize else { return }
-        guard fm.createFile(atPath: archiveURL.path, contents: nil),
-              let handle = try? FileHandle(forWritingTo: archiveURL) else { return }
+        let temporary = archiveURL.deletingLastPathComponent().appendingPathComponent(".aorus-materialize-" + UUID().uuidString)
+        defer { try? fm.removeItem(at: temporary) }
+        guard fm.createFile(atPath: temporary.path, contents: nil,
+                            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]),
+              let handle = try? FileHandle(forWritingTo: temporary) else { return }
         var ok = true
         var written: Int64 = 0
         for i in 0 ..< meta.chunkCount {
@@ -1381,10 +1386,11 @@ public final class AccountBackupManager {
             guard written <= meta.sizeBytes, (try? AorusBackupArchive.writeAll(handle, chunk)) != nil else { ok = false; break }
         }
         if written != meta.sizeBytes { ok = false }
-        try? handle.close()
-        if !ok {
-            try? fm.removeItem(at: archiveURL)
-        }
+        do {
+            try handle.close()
+            guard ok else { return }
+            try fm.moveItem(at: temporary, to: archiveURL)
+        } catch { return }
     }
 
     // Remove one generation's chunk items: the `count` the metadata recorded, then an

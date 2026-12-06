@@ -599,7 +599,7 @@ def main() -> int:
     store = (root / "AorusGram/Sources/Features/Subscription/LicenseStore.swift").read_text(encoding="utf-8")
     offline_block = store[store.find("func effectiveOfflineStatus"):store.find("func needsRecheck")]
     missing_timing_guard = re.search(
-        r"guard let until = snap\.activeUntil, let now = estimatedServerNow\(snap\) else \{\s*return \.expired",
+        r"guard let until = snap\.activeUntil, let deadline = offlineDeadline\(snap\),\s*let now = estimatedServerNow\(snap\) else \{ return \.networkError \}",
         offline_block,
     )
     if missing_timing_guard is None:
@@ -626,8 +626,13 @@ def main() -> int:
         fail(errors, "aorus_branding.py still injects the plaintext license-lock key")
     if '"|| message.paidContent != nil {{\\n")' in branding:
         fail(errors, "media footer patch emits a doubled Swift opening brace")
-    if "aorusRequestedMainNav && AorusLicenseAccess.isAllowed" not in branding:
+    purchase_start = branding.index("def patch_app_delegate_open_purchase_bot(")
+    purchase_end = branding.index("\ndef ", purchase_start + 1)
+    purchase_hook = branding[purchase_start:purchase_end]
+    if 'AorusLicenseAccess.isAllowed, let app = self?.contextValue else { return }' not in purchase_hook:
         fail(errors, "purchase-bot routing must require the authenticated entitlement verdict")
+    if "aorusBotNav" in purchase_hook:
+        fail(errors, "the purchase hook must not open a second Telegram navigation over the locked app")
     profile_patch = (root / "scripts/profile_personalization_patch.py").read_text(encoding="utf-8")
     if "aorusgram_license_locked" in profile_patch:
         fail(errors, "profile_personalization_patch.py still injects the plaintext license-lock key")
@@ -950,7 +955,7 @@ def main() -> int:
     for marker in ("static func protect(", "static func open(", "private static func seal("):
         if marker not in se_binder:
             fail(errors, f"Secure Enclave wrapper is not self-describing — missing {marker}")
-    if "AorusSeKeyBinder.protect(data)" not in license_store:
+    if "AorusSeKeyBinder.protectLicense(data)" not in license_store or "AorusSeKeyBinder.openLicense(data)" not in license_store:
         fail(errors, "the licence cache is not written through the self-describing envelope")
 
     user_vpn_store = (root / "AorusGram/Sources/Features/Network/AorusUserVPNStore.swift").read_text(encoding="utf-8")
@@ -978,7 +983,8 @@ def main() -> int:
     # task took the whole body into memory before anything measured it.
     for marker in ("refreshWaiters", "AorusUserVPNSubscriptionDelegate", "addingReportingOverflow",
                    "subscriptionByteLimit", "guard body.count + data.count <= limit else {",
-                   "guard request.url?.scheme?.lowercased() == \"https\" else {"):
+                   'guard request.url?.scheme?.lowercased() == "https",',
+                   'AorusPluginSandbox.hostResolvesPublicly(host)', 'redirected.setValue(nil, forHTTPHeaderField: field)'):
         if marker not in user_vpn_manager:
             fail(errors, f"user VPN runtime hardening is missing {marker}")
     hybrid_route = (root / "AorusGram/Sources/Features/Network/AorusHybridRoute.swift").read_text(encoding="utf-8")
@@ -1453,6 +1459,7 @@ def check_plugin_ui_stubs(root: Path, errors: list[str]) -> None:
 # same UserDefaults keys over each other. This check exists so the next one is caught here
 # instead of in a bug report.
 _MIRROR_DIVERGENCE_ALLOWED = {
+    "DeletedMessagesView.swift": "the UI module imports the single cache owner from AorusGram",
     "AorusGramConfig.swift": "core is public for TelegramUI to read; the UI copy is internal",
     "AorusTamperGuard.swift": "AorusSessionCounter is core-only, so the UI copy reports through the mirrored flag",
     "VoiceTranscriberView.swift": "each module localises through its own table (SubL10n / aorusL)",

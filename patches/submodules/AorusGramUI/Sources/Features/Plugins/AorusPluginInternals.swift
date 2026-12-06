@@ -1,6 +1,5 @@
 import Foundation
 import UIKit
-import ObjectiveC
 import AorusGram
 
 /// The live view tree, as a plugin can read and change it.
@@ -297,195 +296,83 @@ public final class AorusPluginHookBroker {
     }
 }
 
-/// Objective-C, as much of it as a plugin can be trusted with.
-///
-/// The contract this implements says, of its own bridge, that a wrong selector or wrong
-/// arguments crash the app. That is not a thing to reproduce. Every call here is checked
-/// before it is sent: the class is on an allowlist, the class and the selector are both off
-/// a denylist, the receiver is an object this plugin was actually handed, the receiver
-/// implements the selector, the argument count matches the colons in it, and the method's
-/// return type is one that can cross back. Anything else is refused and answered, which a
-/// plugin can handle; a crash is not.
+/// Exposes selected UIKit values without giving plugins access to the Objective-C runtime.
 enum AorusPluginObjCBridge {
-    /// Objects a plugin has been handed, by a token it cannot forge.
-    ///
-    /// A raw pointer would let a plugin invent one and send a message to an address of its
-    /// choosing, which is a way to crash the app deliberately and probably a way to do worse.
-    /// A token is meaningless unless this table put it there.
-    private static var handles: [String: AnyObject] = [:]
-    private static var handleOrder: [String] = []
-    private static let maximumHandles = 128
+    private struct Handle {
+        let className: String
+        let isClass: Bool
+    }
 
-    private static func store(_ object: AnyObject) -> String {
-        let token = "objc-" + UUID().uuidString
-        handles[token] = object
-        handleOrder.append(token)
-        // A plugin walking a view tree through this would otherwise hold every object it
-        // ever touched for as long as it runs.
-        while handleOrder.count > maximumHandles {
-            let oldest = handleOrder.removeFirst()
-            handles[oldest] = nil
+    private static let handleLock = NSLock()
+    private static var handles: [String: [String: Handle]] = [:]
+
+    static func clear(pluginId: String) {
+        handleLock.lock()
+        handles.removeValue(forKey: pluginId)
+        handleLock.unlock()
+    }
+
+    private static func issueHandle(pluginId: String, name: String, isClass: Bool) -> [String: Any] {
+        handleLock.lock()
+        defer { handleLock.unlock() }
+        var owned = handles[pluginId] ?? [:]
+        if let existing = owned.first(where: { $0.value.className == name && $0.value.isClass == isClass }) {
+            return ["handle": existing.key, "class": name, "isClass": isClass]
         }
-        return token
+        let token = "objc-" + UUID().uuidString
+        owned[token] = Handle(className: name, isClass: isClass)
+        handles[pluginId] = owned
+        return ["handle": token, "class": name, "isClass": isClass]
     }
 
-    private static func resolve(_ value: Any?) -> AnyObject? {
-        guard let token = value as? String else { return nil }
-        return handles[token]
+    private static func ownedHandle(pluginId: String, token: String) -> Handle? {
+        handleLock.lock()
+        defer { handleLock.unlock() }
+        return handles[pluginId]?[token]
     }
 
-    private static func describe(_ object: AnyObject) -> [String: Any] {
-        return ["handle": store(object), "class": String(describing: type(of: object))]
-    }
-
-    /// What can cross back into JavaScript as itself. Anything else comes back as a handle
-    /// and the name of its class, which is honest: the plugin can go on asking about it.
-    private static func bridge(_ value: Any?) -> [String: Any] {
-        guard let value else { return ["value": NSNull()] }
-        if let string = value as? String { return ["value": string] }
-        if let number = value as? NSNumber { return ["value": number] }
-        return describe(value as AnyObject)
-    }
-
-    /// Whether the method's return value can be read at all.
-    ///
-    /// `perform` hands back whatever the method returned reinterpreted as a pointer, so a
-    /// method returning an integer hands back an integer dressed as an object — and reading
-    /// it as one is the crash. The encoding says which it is: `@` an object, `#` a class,
-    /// `v` nothing. Everything else is refused rather than guessed at.
-    private static func returnIsReadable(_ receiver: NSObjectProtocol, _ selector: Selector) -> Bool {
-        guard let cls: AnyClass = object_getClass(receiver) else { return false }
-        guard let method = class_getInstanceMethod(cls, selector) else { return false }
-        let encoding = method_copyReturnType(method)
-        defer { free(encoding) }
-        let type = String(cString: encoding)
-        return type == "@" || type == "#" || type == "v"
-    }
-
-    static func perform(action: String, payload: [String: Any]) -> Result<[String: Any], Error> {
+    static func perform(pluginId: String, action: String, payload: [String: Any]) -> Result<[String: Any], Error> {
         switch action {
         case "objc.cls", "objc.inst":
-            let name = payload["className"] as? String ?? ""
-            guard AorusPluginObjCDenylist.isAllowedClass(name) else {
-                return .failure(AorusPluginRequestError("Class is not available to plugins: " + name))
+            guard let name = payload["className"] as? String, AorusPluginObjCDenylist.isAllowedClass(name) else {
+                return .failure(AorusPluginRequestError("Class is not available to plugins"))
             }
-            guard let cls = NSClassFromString(name) else {
-                return .failure(AorusPluginRequestError("No such class: " + name))
-            }
-            if action == "objc.cls" {
-                return .success(["handle": store(cls as AnyObject), "class": name, "isClass": NSNumber(value: true)])
-            }
-            // The singletons a plugin has any reason to ask for, named rather than guessed
-            // at by sending `sharedSomething` to a metatype and hoping.
-            switch name {
-            case "UIApplication":
-                return .success(describe(UIApplication.shared))
-            case "NSNotificationCenter", "NotificationCenter":
-                return .success(describe(NotificationCenter.default))
-            case "UIScreen":
-                return .success(describe(UIScreen.main))
-            case "UIDevice":
-                return .success(describe(UIDevice.current))
-            default:
-                return .failure(AorusPluginRequestError("No singleton for " + name))
-            }
+            return .success(issueHandle(pluginId: pluginId, name: name, isClass: action == "objc.cls"))
 
-        case "objc.call":
-            guard let receiver = resolve(payload["receiver"]) as? NSObjectProtocol else {
-                return .failure(AorusPluginRequestError("receiver is not an object this plugin holds"))
+        case "objc.call", "objc.get", "objc.ivar":
+            let isCall = action == "objc.call"
+            guard let token = payload[isCall ? "receiver" : "object"] as? String,
+                  let handle = ownedHandle(pluginId: pluginId, token: token),
+                  let name = payload[isCall ? "selector" : "name"] as? String,
+                  !isCall || (payload["args"] as? [Any])?.isEmpty == true else {
+                return .failure(AorusPluginRequestError("Invalid runtime handle or arguments"))
             }
-            let selectorName = payload["selector"] as? String ?? ""
-            guard AorusPluginObjCDenylist.isAllowedSelector(selectorName) else {
-                return .failure(AorusPluginRequestError("Selector is not available to plugins: " + selectorName))
+            if isCall && handle.isClass && AorusPluginObjCDenylist.singletonSelector(for: handle.className) == name {
+                return .success(issueHandle(pluginId: pluginId, name: handle.className, isClass: false))
             }
-            let arguments = (payload["args"] as? [Any]) ?? []
-            // Zero, one and two, which is every selector anybody reaches for from a plugin.
-            // Going further means building an `NSInvocation`, and that machinery is exactly
-            // what this refuses to hand out.
-            guard arguments.count <= 2 else {
-                return .failure(AorusPluginRequestError("At most two arguments"))
+            guard !handle.isClass, let value = readValue(className: handle.className, name: name) else {
+                return .failure(AorusPluginRequestError("Property is not available to plugins"))
             }
-            guard selectorName.filter({ $0 == ":" }).count == arguments.count else {
-                return .failure(AorusPluginRequestError("Selector does not take \(arguments.count) argument(s)"))
-            }
-            let selector = NSSelectorFromString(selectorName)
-            guard receiver.responds(to: selector) else {
-                return .failure(AorusPluginRequestError("\(type(of: receiver)) does not respond to " + selectorName))
-            }
-            guard returnIsReadable(receiver, selector) else {
-                return .failure(AorusPluginRequestError(selectorName + " returns something a plugin cannot be handed"))
-            }
-            func argument(_ index: Int) -> Any? {
-                guard index < arguments.count else { return nil }
-                let raw = arguments[index]
-                if let object = resolve(raw) { return object }
-                if let string = raw as? String { return string }
-                if let number = raw as? NSNumber { return number }
-                return nil
-            }
-            let result: Unmanaged<AnyObject>?
-            switch arguments.count {
-            case 0: result = receiver.perform(selector)
-            case 1: result = receiver.perform(selector, with: argument(0))
-            default: result = receiver.perform(selector, with: argument(0), with: argument(1))
-            }
-            guard let value = result?.takeUnretainedValue() else {
-                return .success(["ok": NSNumber(value: true), "value": NSNull()])
-            }
-            var answer = bridge(value)
-            answer["ok"] = NSNumber(value: true)
-            return .success(answer)
-
-        case "objc.get", "objc.ivar":
-            guard let receiver = resolve(payload["object"]) as? NSObject else {
-                return .failure(AorusPluginRequestError("object is not an object this plugin holds"))
-            }
-            guard let key = readableName(payload["name"]) else {
-                return .failure(AorusPluginRequestError("Name is not available to plugins"))
-            }
-            guard receiver.responds(to: NSSelectorFromString(key)) else {
-                return .failure(AorusPluginRequestError("\(type(of: receiver)) has no " + key))
-            }
-            return .success(bridge(receiver.value(forKey: key)))
-
-        case "objc.set":
-            guard let receiver = resolve(payload["object"]) as? NSObject else {
-                return .failure(AorusPluginRequestError("object is not an object this plugin holds"))
-            }
-            guard let key = readableName(payload["name"]) else {
-                return .failure(AorusPluginRequestError("Name is not available to plugins"))
-            }
-            let setter = "set" + key.prefix(1).uppercased() + key.dropFirst() + ":"
-            guard AorusPluginObjCDenylist.isAllowedSelector(setter),
-                  receiver.responds(to: NSSelectorFromString(setter)) else {
-                return .failure(AorusPluginRequestError("\(type(of: receiver)) has no settable " + key))
-            }
-            let value = payload["value"]
-            if let object = resolve(value) {
-                receiver.setValue(object, forKey: key)
-            } else if let string = value as? String {
-                receiver.setValue(string, forKey: key)
-            } else if let number = value as? NSNumber {
-                receiver.setValue(number, forKey: key)
-            } else if value == nil || value is NSNull {
-                receiver.setValue(nil, forKey: key)
-            } else {
-                return .failure(AorusPluginRequestError("Value is not a kind a plugin can set"))
-            }
-            return .success(["ok": NSNumber(value: true)])
+            return .success(["ok": true, "value": value])
 
         default:
-            return .failure(AorusPluginRequestError("Unknown runtime call: " + action))
+            return .failure(AorusPluginRequestError("Runtime writes and arbitrary calls are unavailable"))
         }
     }
 
-    /// A property or ivar name a plugin may use. No colons, because that is a selector and
-    /// selectors go through `objc.call`; and no dots, because a key path is a way to walk
-    /// from an object a plugin may hold to one it may not, past every check above.
-    private static func readableName(_ value: Any?) -> String? {
-        guard let key = value as? String,
-              AorusPluginObjCDenylist.isAllowedSelector(key),
-              !key.contains(":"), !key.contains(".") else { return nil }
-        return key
+    private static func readValue(className: String, name: String) -> Any? {
+        guard AorusPluginObjCDenylist.isReadable(className: className, name: name) else { return nil }
+        switch (className, name) {
+        case ("UIDevice", "model"): return UIDevice.current.model
+        case ("UIDevice", "systemName"): return UIDevice.current.systemName
+        case ("UIDevice", "systemVersion"): return UIDevice.current.systemVersion
+        case ("UIScreen", "scale"): return UIScreen.main.scale
+        case ("UIScreen", "bounds"):
+            let bounds = UIScreen.main.bounds
+            return ["x": bounds.origin.x, "y": bounds.origin.y, "width": bounds.width, "height": bounds.height]
+        case ("UIApplication", "preferredContentSizeCategory"):
+            return UIApplication.shared.preferredContentSizeCategory.rawValue
+        default: return nil
+        }
     }
 }

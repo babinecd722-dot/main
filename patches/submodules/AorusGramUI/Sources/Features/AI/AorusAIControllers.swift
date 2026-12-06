@@ -3146,7 +3146,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
         }
         conversation.messages[index].state = .streaming
         // A turn the server has already cancelled or failed must not be left looking live.
-        if info.isTerminal {
+        if info.isTerminal && conversation.messages[index].workFinishedAt == nil {
             conversation.messages[index].workFinishedAt = Date()
         }
         conversation.updatedAt = Date()
@@ -3612,29 +3612,12 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
         executeProfileTool(request)
     }
 
-    /// True when the handle appears somewhere in this conversation — in a question, in an
-    /// answer, in the quoted message it started from, or in what is being typed right now.
+    /// Only a mention typed and sent by the user in this turn can authorize the lookup.
     private func conversationMentions(_ username: String?) -> Bool {
-        guard let username = username?.trimmingCharacters(in: CharacterSet(charactersIn: "@ ")).lowercased(), !username.isEmpty else {
-            return false
-        }
-        var haystacks: [String] = []
-        for message in conversation.messages {
-            haystacks.append(message.rawText)
-            if let reference = message.referencedMessage {
-                haystacks.append(reference.text)
-            }
-        }
-        if let reference = pendingReference {
-            haystacks.append(reference.text)
-        }
-        haystacks.append(composer.text)
-        for text in haystacks where !text.isEmpty {
-            if AorusAIMentionScanner.matches(in: text).contains(where: { $0.username.lowercased() == username }) {
-                return true
-            }
-        }
-        return false
+        guard let username = username?.trimmingCharacters(in: CharacterSet(charactersIn: "@ ")).lowercased(),
+              !username.isEmpty,
+              let message = conversation.messages.last(where: { $0.role == .user }) else { return false }
+        return AorusAIMentionScanner.matches(in: message.rawText).contains { $0.username.lowercased() == username }
     }
 
     private func presentToolApproval(_ request: AorusAIToolRequest) {

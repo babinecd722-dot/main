@@ -781,11 +781,19 @@ public final class AorusUserVPNManager {
         url: String,
         completion: @escaping (Result<SubscriptionPayload, AorusVlessImportError>) -> Void
     ) {
-        guard let requestUrl = URL(string: url), requestUrl.scheme?.lowercased() == "https" else {
+        guard let requestUrl = URL(string: url), requestUrl.scheme?.lowercased() == "https",
+              requestUrl.user == nil, requestUrl.password == nil, let host = requestUrl.host,
+              !AorusPluginSandbox.isBlocked(host: host) else {
             completion(.failure(.insecureSubscription))
             return
         }
-        self.fetchSubscription(requestUrl: requestUrl, profileIndex: 0, firstError: nil, completion: completion)
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self, AorusPluginSandbox.hostResolvesPublicly(host) else {
+                completion(.failure(.insecureSubscription))
+                return
+            }
+            self.fetchSubscription(requestUrl: requestUrl, profileIndex: 0, firstError: nil, completion: completion)
+        }
     }
 
     private func fetchSubscription(
@@ -989,11 +997,20 @@ private final class AorusUserVPNSubscriptionDelegate: NSObject, URLSessionDataDe
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        guard request.url?.scheme?.lowercased() == "https" else {
+        guard request.url?.scheme?.lowercased() == "https",
+              let target = request.url, let host = target.host, target.user == nil, target.password == nil,
+              let original = task.originalRequest?.url, let originalHost = original.host,
+              AorusPluginSandbox.hostResolvesPublicly(host) else {
             completionHandler(nil)
             return
         }
-        completionHandler(request)
+        var redirected = request
+        if originalHost.caseInsensitiveCompare(host) != .orderedSame || (original.port ?? 443) != (target.port ?? 443) {
+            for field in ["x-hwid", "x-device-os", "x-ver-os", "x-device-model", "Authorization", "Cookie"] {
+                redirected.setValue(nil, forHTTPHeaderField: field)
+            }
+        }
+        completionHandler(redirected)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {

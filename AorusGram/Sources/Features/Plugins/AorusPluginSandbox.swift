@@ -1360,20 +1360,21 @@ public final class AorusPluginSandbox {
     }
 
     /// Counts a message to `peer` against the limits, or answers why it cannot go.
-    private func admitSend(to peer: Int64) -> String? {
+    private func admitSend(to peer: Int64, count: Int = 1) -> String? {
         let now = Date()
         recentSendsAll = recentSendsAll.filter { now.timeIntervalSince($0) < 60 }
         var sends = (recentSends[peer] ?? []).filter { now.timeIntervalSince($0) < AorusPluginSandbox.sendBurstWindow }
-        if sends.count >= AorusPluginSandbox.sendBurstLimit {
+        if sends.count + count > AorusPluginSandbox.sendBurstLimit {
             recentSends[peer] = sends
             return "Too many messages to one chat: at most \(AorusPluginSandbox.sendBurstLimit) in \(Int(AorusPluginSandbox.sendBurstWindow)) seconds"
         }
-        if recentSendsAll.count >= AorusPluginSandbox.sendMinuteLimit {
+        if recentSendsAll.count + count > AorusPluginSandbox.sendMinuteLimit {
             return "Too many messages: at most \(AorusPluginSandbox.sendMinuteLimit) a minute"
         }
-        sends.append(now)
+        let sent = Array(repeating: now, count: count)
+        sends.append(contentsOf: sent)
         recentSends[peer] = sends
-        recentSendsAll.append(now)
+        recentSendsAll.append(contentsOf: sent)
         if recentSends.count > 64 {
             recentSends = recentSends.filter { entry in entry.value.contains { now.timeIntervalSince($0) < AorusPluginSandbox.sendBurstWindow } }
         }
@@ -2427,6 +2428,17 @@ public final class AorusPluginSandbox {
         case "files.share", "files.send", "files.installPlugin", "files.exportPlugin":
             let permission: AorusPluginPermission = kind == "files.share" ? .dialogs : kind == "files.send" ? .sendMessages : .appCustomization
             guard require(permission, id: id) else { return }
+            if kind == "files.send" {
+                guard let names = payload["names"] as? [String], (1...10).contains(names.count),
+                      let peer = (payload["toSelf"] as? Bool == true) ? Int64(0) : int64("peerId") else {
+                    settle(id, with: .failure(AorusPluginRequestError("Choose files and a destination")))
+                    return
+                }
+                if let refusal = admitSend(to: peer, count: names.count) {
+                    settle(id, with: .failure(AorusPluginRequestError(refusal)))
+                    return
+                }
+            }
             host.pluginRuntimeCall(pluginId, action: kind, payload: payload) { [weak self] result in
                 self?.settle(id, with: result.map { $0 as Any? })
             }
@@ -2816,7 +2828,7 @@ public final class AorusPluginSandbox {
     // MARK: - HTTP
 
     public static func isBlocked(host: String) -> Bool {
-        let lowered = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        let lowered = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".[]"))
         if lowered == "localhost" || lowered.hasSuffix(".localhost") || lowered.hasSuffix(".local") || lowered.hasSuffix(".internal") || lowered.hasSuffix(".home.arpa") || isUnsafeIPAddress(lowered) {
             return true
         }
@@ -2851,7 +2863,7 @@ public final class AorusPluginSandbox {
     static func isUnsafeIPAddress(_ text: String) -> Bool {
         let text = text.split(separator: "%", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? text
         var v4 = in_addr()
-        if inet_pton(AF_INET, text, &v4) == 1 {
+        if inet_aton(text, &v4) != 0 {
             let value = UInt32(bigEndian: v4.s_addr)
             let first = UInt8((value >> 24) & 0xff)
             let second = UInt8((value >> 16) & 0xff)

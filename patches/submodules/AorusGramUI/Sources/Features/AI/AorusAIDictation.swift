@@ -42,9 +42,37 @@ final class AorusAIDictation {
     private var finishHandler: (() -> Void)?
     private var runIdentifier = 0
     private var isStarting = false
-    /// When the last microphone level was handed to the UI, so the audio thread does not
-    /// start forty animations a second. Written only from the audio tap.
-    private var lastLevelReport: Double = 0.0
+    private final class AudioFeed {
+        private let lock = NSLock()
+        private var closed = false
+        private var lastLevelReport: Double = 0.0
+        private let request: SFSpeechAudioBufferRecognitionRequest
+
+        init(request: SFSpeechAudioBufferRecognitionRequest) {
+            self.request = request
+        }
+
+        func append(_ buffer: AVAudioPCMBuffer) -> Bool {
+            guard lock.try() else { return false }
+            defer { lock.unlock() }
+            guard !closed else { return false }
+            request.append(buffer)
+            let now = CFAbsoluteTimeGetCurrent()
+            guard now - lastLevelReport >= 0.06 else { return false }
+            lastLevelReport = now
+            return true
+        }
+
+        func close(finish: Bool) {
+            lock.lock()
+            guard !closed else { lock.unlock(); return }
+            closed = true
+            lock.unlock()
+            if finish { request.endAudio() }
+        }
+    }
+
+    private var audioFeed: AudioFeed?
     /// Whether *this* instance activated the shared audio session.
     ///
     /// `tearDown` used to deactivate it unconditionally, and `tearDown` runs from `deinit`.
@@ -52,10 +80,7 @@ final class AorusAIDictation {
     /// which the microphone was never touched deactivated the session out from under
     /// whatever was playing — a voice message, a video, music.
     private var didActivateSession = false
-    /// Set the moment the run is asked to stop, and read by the audio tap. Feeding an
-    /// `SFSpeechAudioBufferRecognitionRequest` after `endAudio()` is a documented contract
-    /// violation, and the render thread can deliver one more buffer after the main thread
-    /// has ended the request.
+    /// Main-queue state while the recognizer finishes after the microphone is released.
     private var hasEndedAudio = false
     /// Audio-session observers, held for the life of one run.
     private var observers: [NSObjectProtocol] = []
@@ -199,20 +224,10 @@ final class AorusAIDictation {
                 return
             }
             self.hasEndedAudio = false
+            let audioFeed = AudioFeed(request: request)
+            self.audioFeed = audioFeed
             input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-                // The request is captured strongly here, so clearing `self.request` does not
-                // stop this block. `stop()` removes the tap before ending the audio, but a
-                // buffer already in flight on the render thread can still arrive: appending
-                // to an ended request raises an Objective-C exception Swift cannot catch.
-                guard let self, !self.hasEndedAudio else { return }
-                request.append(buffer)
-                guard let level = AorusAIDictation.level(of: buffer) else { return }
-                // A 1024-frame buffer at 44.1 kHz arrives about forty times a second, and
-                // each one would otherwise start its own animation on the main thread. The
-                // indicator is four bars; sixteen samples a second already look continuous.
-                let now = CFAbsoluteTimeGetCurrent()
-                guard now - self.lastLevelReport >= 0.06 else { return }
-                self.lastLevelReport = now
+                guard audioFeed.append(buffer), let level = AorusAIDictation.level(of: buffer) else { return }
                 // The tap runs on the audio thread; everything it feeds is on screen.
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.isRunning, self.runIdentifier == expectedRunIdentifier else { return }
@@ -356,7 +371,7 @@ final class AorusAIDictation {
         }
         // `isRunning` deliberately stays set: the recognition callback checks it, and the
         // whole point of the wait is to receive the final transcription.
-        self.request?.endAudio()
+        self.audioFeed?.close(finish: true)
         self.engine.stop()
         self.deactivateSessionIfNeeded()
         // `endAudio()` normally draws a final result out of the recognizer, and that is
@@ -384,6 +399,8 @@ final class AorusAIDictation {
 
     private func tearDown() {
         self.removeObservers()
+        self.audioFeed?.close(finish: false)
+        self.audioFeed = nil
         if self.isTapInstalled {
             self.engine.inputNode.removeTap(onBus: 0)
             self.isTapInstalled = false

@@ -43,8 +43,8 @@ final class SubscriptionExpiredController: SubscriptionBaseController {
         let enter = SubscriptionStyle.secondaryButton(secondaryTitleOverride ?? SubL10n.enterKey)
         buy.addTarget(self, action: #selector(buyTapped), for: .touchUpInside)
         enter.addTarget(self, action: #selector(enterTapped), for: .touchUpInside)
-        addBottomButton(buy)
-        addBottomButton(enter)
+        if onBuy != nil { addBottomButton(buy) }
+        if onEnterKey != nil { addBottomButton(enter) }
     }
 
     @objc private func buyTapped() { onBuy?() }

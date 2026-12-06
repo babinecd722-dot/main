@@ -1,4 +1,5 @@
 import Foundation
+import AorusGram
 import UIKit
 import Display
 import TelegramPresentationData
@@ -25,6 +26,7 @@ public enum AorusActionConfirmation {
     /// starts working after the first one.
     public static var isEnabled: Bool {
         get {
+            guard AorusLicenseAccess.isAllowed else { return false }
             return (UserDefaults.standard.object(forKey: enabledKey) as? Bool) ?? true
         }
         set {
@@ -64,6 +66,7 @@ public enum AorusActionConfirmation {
         context: AccountContext,
         action: Action,
         parentController: ViewController?,
+        cancelled: (() -> Void)? = nil,
         confirmed: @escaping () -> Void
     ) {
         guard self.isEnabled else {
@@ -76,16 +79,19 @@ public enum AorusActionConfirmation {
             title: aorusL("Подтвердите действие", "Confirm Action"),
             text: self.text(for: action),
             actions: [
-                TextAlertAction(type: .genericAction, title: aorusL("Отмена", "Cancel"), action: {}),
+                TextAlertAction(type: .genericAction, title: aorusL("Отмена", "Cancel"), action: { cancelled?() }),
                 TextAlertAction(type: .defaultAction, title: self.confirmTitle(for: action), action: {
                     confirmed()
                 })
-            ]
+            ],
+            dismissOnOutsideTap: cancelled == nil
         )
         if let parentController {
             parentController.present(controller, in: .window(.root))
+        } else if let window = context.sharedContext.mainWindow {
+            window.present(controller, on: .root)
         } else {
-            context.sharedContext.mainWindow?.present(controller, on: .root)
+            cancelled?()
         }
     }
 }
@@ -103,12 +109,14 @@ public func aorusConfirmCall(
     _ context: AccountContext,
     isVideo: Bool,
     parentController: ViewController?,
+    cancelled: (() -> Void)? = nil,
     _ confirmed: @escaping () -> Void
 ) {
     AorusActionConfirmation.confirm(
         context: context,
         action: isVideo ? .videoCall : .voiceCall,
         parentController: parentController,
+        cancelled: cancelled,
         confirmed: confirmed
     )
 }

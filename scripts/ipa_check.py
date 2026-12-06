@@ -9,6 +9,52 @@ import struct
 import zipfile
 
 
+def verify_arm64_executable(file, size):
+    header = file.read(32)
+    if len(header) != 32 or struct.unpack_from("<II", header) != (0xfeedfacf, 0x100000c):
+        raise RuntimeError("IPA application is not a native arm64 Mach-O")
+    command_count, command_bytes = struct.unpack_from("<II", header, 16)
+    if command_bytes > min(size - len(header), 16 << 20) or command_count > command_bytes // 8:
+        raise RuntimeError("Invalid Mach-O load command table")
+    commands = file.read(command_bytes)
+    if len(commands) != command_bytes:
+        raise RuntimeError("Incomplete Mach-O load command table")
+    offset = 0
+    symbols = None
+    for _ in range(command_count):
+        if offset + 8 > command_bytes:
+            raise RuntimeError("Incomplete Mach-O load command")
+        kind, length = struct.unpack_from("<II", commands, offset)
+        if length < 8 or length % 8 or offset + length > command_bytes:
+            raise RuntimeError("Invalid Mach-O load command length")
+        if kind == 2:  # LC_SYMTAB
+            if length != 24 or symbols is not None:
+                raise RuntimeError("Invalid Mach-O symbol table command")
+            start, count, string_start, string_size = struct.unpack_from("<IIII", commands, offset + 8)
+            if start + count * 16 > size or string_start + string_size > size:
+                raise RuntimeError("Mach-O symbol and string table extends beyond the executable")
+            symbols = (start, count)
+        offset += length
+    if offset != command_bytes:
+        raise RuntimeError("Invalid Mach-O load command table length")
+    if symbols is None:
+        return 0
+    start, count = symbols
+    if count == 0:
+        return 0
+    file.seek(start)
+    remaining = count
+    while remaining:
+        batch = min(remaining, 4096)
+        entries = file.read(batch * 16)
+        if len(entries) != batch * 16:
+            raise RuntimeError("Incomplete Mach-O symbol table")
+        if any(symbol_type & 0xE0 for symbol_type in entries[4::16]):  # N_STAB
+            raise RuntimeError("IPA application contains Mach-O debug symbols")
+        remaining -= batch
+    return count
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ipa", type=Path)
@@ -59,12 +105,10 @@ def main():
                 raise RuntimeError("IPA must embed the MAXimal interface's " + resource + " in the main bundle")
         executable = app_root + "/" + info["CFBundleExecutable"]
         with archive.open(executable) as file:
-            header = file.read(8)
-        if len(header) != 8 or struct.unpack("<II", header) != (0xfeedfacf, 0x100000c):
-            raise RuntimeError("IPA application is not a native arm64 Mach-O")
+            symbol_count = verify_arm64_executable(file, archive.getinfo(executable).file_size)
     with args.ipa.open("rb") as file:
         digest = hashlib.file_digest(file, "sha256").hexdigest()
-    print("Release IPA verified: " + json.dumps({"build": args.build, "version": info["CFBundleShortVersionString"], "bundle": info["CFBundleIdentifier"], "architecture": "arm64", "crc": "passed", "bytes": args.ipa.stat().st_size, "sha256": digest}))
+    print("Release IPA verified: " + json.dumps({"build": args.build, "version": info["CFBundleShortVersionString"], "bundle": info["CFBundleIdentifier"], "architecture": "arm64", "crc": "passed", "symbols": symbol_count, "bytes": args.ipa.stat().st_size, "sha256": digest}))
 
 
 if __name__ == "__main__":

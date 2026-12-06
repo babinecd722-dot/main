@@ -638,6 +638,10 @@ private enum AorusVlessLinkTests {
         writesTheWebSocketHostTheWayTheCoreAsksFor()
         boundsUntrustedFanOut()
         rejectsInsecureAndMalformedInput()
+        for host in ["::1", "0:0:0:0:0:0:0:1", "::ffff:127.0.0.1", "127.1", "localhost."] {
+            require(aorusIsLoopbackProxyHost(host), "loopback forms are refused")
+        }
+        require(!aorusIsLoopbackProxyHost("2001:4860:4860::8888"), "public IPv6 routes remain available")
         refusesTransportsTheCoreRemoved()
         refusesWhatWouldFailTheWholeConfiguration()
         neverHandsTheCoreTheFlagItRemoved()

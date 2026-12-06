@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import UIKit
 import LocalAuthentication
@@ -23,6 +24,11 @@ public final class AorusChatLock {
     private static var cachedIds: [Int64: Set<Int64>] = [:]
     private static var expiryGeneration: [Int64: Int] = [:]
     private static let stateLock = NSRecursiveLock()
+    private static let secondsPerTick: Double = {
+        var timebase = mach_timebase_info_data_t()
+        mach_timebase_info(&timebase)
+        return Double(timebase.numer) / Double(timebase.denom) / 1_000_000_000
+    }()
 
     private init() {}
 
@@ -77,7 +83,6 @@ public final class AorusChatLock {
     // MARK: - State
 
     public static func isEnabled(accountId: Int64) -> Bool {
-        guard AorusLicenseAccess.isAllowed else { return false }
         return withStateLock {
             migrateLegacyIfNeeded(accountId: accountId)
             if let cached = cachedEnabled[accountId] {
@@ -90,13 +95,14 @@ public final class AorusChatLock {
     }
 
     public static func setEnabled(_ value: Bool, accountId: Int64) {
-        let effectiveValue = AorusLicenseAccess.isAllowed ? value : false
+        guard !value || AorusLicenseAccess.isAllowed else { return }
         withStateLock {
+            guard !settingsRequireAuth(accountId: accountId) else { return }
             migrateLegacyIfNeeded(accountId: accountId)
-            UserDefaults.standard.set(effectiveValue, forKey: enabledKey(accountId: accountId))
+            UserDefaults.standard.set(value, forKey: enabledKey(accountId: accountId))
             UserDefaults.standard.synchronize()
-            cachedEnabled[accountId] = effectiveValue
-            if effectiveValue {
+            cachedEnabled[accountId] = value
+            if value {
                 markUnlocked(accountId: accountId)
             } else {
                 resetGracePeriod(accountId: accountId)
@@ -133,7 +139,9 @@ public final class AorusChatLock {
     }
 
     public static func add(accountId: Int64, peerId: Int64) {
+        guard AorusLicenseAccess.isAllowed else { return }
         withStateLock {
+            guard !settingsRequireAuth(accountId: accountId) else { return }
             var ids = lockedPeerIds(accountId: accountId)
             guard !ids.contains(peerId) else { return }
             ids.append(peerId)
@@ -145,6 +153,7 @@ public final class AorusChatLock {
 
     public static func remove(accountId: Int64, peerId: Int64) {
         withStateLock {
+            guard !settingsRequireAuth(accountId: accountId) else { return }
             var ids = lockedPeerIds(accountId: accountId)
             ids.removeAll { $0 == peerId }
             setLockedPeerIds(ids, accountId: accountId)
@@ -162,7 +171,7 @@ public final class AorusChatLock {
     // MARK: - Grace period
 
     private static func now() -> TimeInterval {
-        return ProcessInfo.processInfo.systemUptime
+        return Double(mach_continuous_time()) * secondsPerTick
     }
 
     public static func isWithinGracePeriod(accountId: Int64) -> Bool {
@@ -196,10 +205,9 @@ public final class AorusChatLock {
     }
 
     private static func notifyChanged(accountId: Int64) {
-        NotificationCenter.default.post(
-            name: changedNotification,
-            object: NSNumber(value: accountId)
-        )
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: changedNotification, object: NSNumber(value: accountId))
+        }
     }
 
     public static func resetGracePeriod(accountId: Int64) {

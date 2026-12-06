@@ -646,7 +646,11 @@ final class AorusBackgroundNotifier {
         var title = ""
         var body: String
         let category: String
-        if isSecret {
+        let isProtected = aorusChatLockIsProtected(account.id.int64, peerId.toInt64())
+        if isProtected {
+            body = aorusChatLockHiddenMessageText(strings.baseLanguageCode)
+            category = "unknown"
+        } else if isSecret {
             body = strings.PUSH_ENCRYPTED_MESSAGE("").string
             category = "unknown"
         } else {
@@ -657,9 +661,7 @@ final class AorusBackgroundNotifier {
             } else {
                 title = chatTitle
             }
-            if aorusChatLockIsProtected(account.id.int64, peerId.toInt64()) {
-                body = aorusChatLockHiddenMessageText(strings.baseLanguageCode)
-            } else if displayContents {
+            if displayContents {
                 let (description, _, isText) = descriptionStringForMessage(contentSettings: contentSettings, message: EngineMessage(message), strings: strings, nameDisplayOrder: nameOrder, dateTimeFormat: presentationData.dateTimeFormat, accountPeerId: accountPeerId)
                 let text = isText ? AorusBackgroundNotifier.textHidingSpoilers(message) : description.string
                 if let authorName {
@@ -720,7 +722,7 @@ final class AorusBackgroundNotifier {
             // two signed-in accounts are in gets a notification for each, as Telegram's pushes
             // give, rather than the second one replacing the first.
             identifier: "m\(peerId.toInt64()):\(message.id.namespace):\(message.id.id)_\(account.id.int64)",
-            title: AorusBackgroundNotifier.decoratedTitle(title, recipientName: recipientName, silent: isSilent),
+            title: isProtected ? "" : AorusBackgroundNotifier.decoratedTitle(title, recipientName: recipientName, silent: isSilent),
             body: body,
             category: category,
             threadIdentifier: threadIdentifier,
@@ -788,7 +790,8 @@ final class AorusBackgroundNotifier {
         let strings = presentationData.strings
         let nameOrder = presentationData.nameDisplayOrder
         let peerId = message.id.peerId
-        guard let mainPeer = messageMainPeer(EngineMessage(message)) else {
+        guard !aorusChatLockIsProtected(account.id.int64, peerId.toInt64()),
+              let mainPeer = messageMainPeer(EngineMessage(message)) else {
             return nil
         }
         var isGroup = false
@@ -1041,7 +1044,7 @@ final class AorusBackgroundNotifier {
                 if let path {
                     store(from: path)
                 }
-                completion(sound)
+                completion(FileManager.default.fileExists(atPath: filePath) ? sound : AorusBackgroundNotifier.telegramDefaultSound)
             })
         }
     }

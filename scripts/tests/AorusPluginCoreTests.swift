@@ -2432,42 +2432,17 @@ do {
     )
 }
 
-// What a plugin may never name through the Objective-C runtime, whatever it was granted.
-// This is the one list in the plugin system where a miss is an account rather than a bug,
-// so it is checked directly rather than only through a call that happens to use it.
-for denied in [
-    "MTProtoKeychain", "Postbox", "TGKeychain", "AuthKeyBox", "ED25519Signer",
-    "AESEncryptor", "SecretChatState", "NSFileManager", "NSUserDefaults",
-    "AorusRealityManager", "AorusLicenseStore", "DeviceFingerprint",
-] {
-    expect(AorusPluginObjCDenylist.isDenied(denied), "\(denied) is denied")
-    expect(!AorusPluginObjCDenylist.isAllowedClass(denied), "\(denied) is not a class a plugin may name")
+// The compatibility bridge exposes typed scalar values and never hands out native objects.
+for className in ["NSData", "NSString", "NSFileHandle", "NSBundle", "NSProcessInfo",
+                  "UIPasteboard", "NSHTTPCookieStorage", "NSFileManager", "UIView", "CALayer", "AorusPluginOverlayHost"] {
+    expect(!AorusPluginObjCDenylist.isAllowedClass(className), "unlisted class is refused")
 }
-for denied in [
-    "authKey", "setSecret:", "decryptData:", "performSelector:", "swizzleMethod",
-    "objc_setAssociatedObject", "class_addMethod", "setImplementation:",
-    "writeToFile:atomically:", "terminateWithSuccess", "randomBytes",
-] {
-    expect(!AorusPluginObjCDenylist.isAllowedSelector(denied), "selector \(denied) is refused")
-}
-// The denylist wins over the allowlist, which is the order these two rules have to be
-// applied in: `NSFileManager` passes the prefix and must still be refused.
-expect(!AorusPluginObjCDenylist.isAllowedClass("NSFileManager"), "a denied name is refused even with an allowed prefix")
-// And a class nobody allowed is refused whether or not it is denied by name.
-for outside in ["TelegramCore", "ChatControllerImpl", "MyClass", "", String(repeating: "U", count: 200)] {
-    expect(!AorusPluginObjCDenylist.isAllowedClass(outside), "\(outside.prefix(16)) is outside the allowlist")
-}
-for allowed in ["UIView", "UILabel", "NSString", "CALayer", "AorusPluginOverlayHost"] {
-    expect(AorusPluginObjCDenylist.isAllowedClass(allowed), "\(allowed) is a class a plugin may name")
-}
-for allowed in ["superview", "text", "alpha", "isHidden", "setText:", "addSubview:"] {
-    expect(AorusPluginObjCDenylist.isAllowedSelector(allowed), "selector \(allowed) is allowed")
-}
-// A selector is letters, numbers, colons and underscores. Anything else is a way to smuggle
-// something past a name check.
-for malformed in ["set Text:", "text;drop", "a/b", "a.b", "init()"] {
-    expect(!AorusPluginObjCDenylist.isAllowedSelector(malformed), "malformed selector \(malformed) is refused")
-}
+expect(AorusPluginObjCDenylist.singletonSelector(for: "UIDevice") == "currentDevice", "device singleton is explicitly listed")
+expect(AorusPluginObjCDenylist.isReadable(className: "UIDevice", name: "systemVersion"), "device system version is exposed")
+expect(AorusPluginObjCDenylist.isReadable(className: "UIScreen", name: "bounds"), "screen bounds are exposed")
+expect(!AorusPluginObjCDenylist.isReadable(className: "UIApplication", name: "delegate"), "app delegate is inaccessible")
+expect(!AorusPluginObjCDenylist.isReadable(className: "UIDevice", name: "identifierForVendor"), "device identifier is inaccessible")
+expect(!AorusPluginObjCDenylist.isReadable(className: "UIScreen", name: "systemVersion"), "getter belongs to its exact class")
 
 // Screen effects: the request is validated here, so the renderer is handed a recipe it can
 // draw and never a value it has to guard against. Numbers are clamped, not refused; a preset
@@ -2552,7 +2527,7 @@ expect(signedCard?.sha256 == approvedDigest && signedCard?.bytes == approvedCode
 expect(signedCard?.matches(source: approvedCode) == true, "the approved code matches its card")
 expect(signedCard?.matches(source: approvedCode + " ") == false, "code that differs by a byte does not")
 let unsignedCard = AorusPluginMarketCard.single(from: Data("{\"ok\":true,\"plugin\":{\"id\":\"com.example.ping\",\"version\":\"1.0.0\",\"name\":\"Ping\",\"status\":\"approved\",\"sha256\":\"not-hex\",\"bytes\":-5}}".utf8))
-expect(unsignedCard?.sha256 == "" && unsignedCard?.bytes == 0 && unsignedCard?.matches(source: "anything") == true, "a card without a valid digest says nothing either way")
+expect(unsignedCard?.sha256 == "" && unsignedCard?.bytes == 0 && unsignedCard?.matches(source: "anything") == false, "installation requires a valid digest")
 expect(cards.first?.permissions == ["plugin.perm.commands", "plugin.perm.http"], "permission keys are deduplicated and unknown ones ignored")
 expect(cards.first?.hasIcon == true && cards.first?.updatedAt.timeIntervalSince1970 == 1780000000, "icon flag and update time are read")
 

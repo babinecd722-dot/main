@@ -2,18 +2,7 @@ import Foundation
 import CryptoKit
 import Security
 
-/// Where AorusGram keeps the saves of its settings, and the copy of them that outlives the app.
-///
-/// The saves are files in a folder of the client's own, "AorusGram Settings" in its Documents:
-/// the client makes it, writes the saves into it and reads them from it, and nobody is asked
-/// where. A folder of the app goes with the app, so each save is also kept in the iOS keychain,
-/// which a deleted app leaves where it is: when AorusGram is installed again, the saves the
-/// folder no longer has are written back into it from there, the next time they are listed.
-///
-/// The copy is the save file as it is, already sealed, in pieces small enough for the keychain.
-/// A piece is checked against the digest the copy was made with before anything is written
-/// back. A save too large for the keychain, or past what the keychain is given in all, is kept
-/// in the folder alone; the newest saves are the ones kept twice.
+/// Saves are files in Documents. Older copies in Keychain are moved back to the folder once.
 public enum AorusSettingsVault {
     /// The folder's name, in Documents. Not one of the folders a save carries.
     public static let folderName = "AorusGram Settings"
@@ -21,7 +10,6 @@ public enum AorusSettingsVault {
     private static let service = "aorusgram.settings.saves"
     private static let chunkSize = 1 << 20
     private static let maximumSaveSize = 48 << 20
-    private static let maximumTotalSize = 96 << 20
     private static let queue = DispatchQueue(label: "com.aorusgram.settings.vault", qos: .utility)
 
     /// What the keychain says of one save it keeps.
@@ -67,57 +55,44 @@ public enum AorusSettingsVault {
         return AorusSettingsArchive.saves(in: directory)
     }
 
-    /// Writes a save of the settings as they are now, and keeps its copy. Off the main thread;
-    /// `AorusSettingsArchive.prepareCapture()` comes first, on the main thread.
+    /// Writes a password-protected save. Call off the main thread.
     @discardableResult
-    public static func save(name: String) throws -> URL {
-        let url = try AorusSettingsArchive.write(name: name, into: directory())
-        queue.sync {
-            keep(url)
-        }
-        return url
+    public static func save(name: String, password: String) throws -> URL {
+        try AorusSettingsArchive.write(name: name, password: password, into: directory())
     }
 
-    /// Adds a save made elsewhere — exported from this device or another — to the folder, keeps
-    /// its copy like any other save, and answers it as the list shows it. The file is read whole
-    /// first, as a load would read it, so a damaged one is refused here rather than listed. A save
-    /// that is already here, byte for byte, is answered as it is; another save of the same name is
-    /// not replaced — the new one is filed as "Name (2)". Off the main thread.
+    /// Copies an archive into the folder. Password-protected saves are authenticated when loaded.
     public static func importSave(from source: URL) throws -> AorusSettingsArchive.Summary {
-        let info = try AorusSettingsArchive.savedName(of: source)
-        _ = try AorusSettingsArchive.prepare(from: source)
+        let info = try AorusSettingsArchive.summary(of: source)
         let directory = try directory()
-        var data: Data?
-        var coordinationError: NSError?
-        NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: source, options: [], error: &coordinationError) { readable in
-            data = try? Data(contentsOf: readable)
-        }
-        guard coordinationError == nil, let data else {
-            throw AorusSettingsArchive.Failure.io
-        }
-        let fm = FileManager.default
-        for existing in AorusSettingsArchive.saves(in: directory) {
-            if let existingData = try? Data(contentsOf: existing.url, options: .mappedIfSafe), existingData == data {
+        return try queue.sync {
+            let fm = FileManager.default
+            for existing in AorusSettingsArchive.saves(in: directory)
+                where fm.contentsEqual(atPath: existing.url.path, andPath: source.path) {
                 return existing
             }
+            let fileName = AorusSettingsArchive.fileName(for: info.name)
+            let base = (fileName as NSString).deletingPathExtension
+            var target = directory.appendingPathComponent(fileName)
+            var number = 2
+            while fm.fileExists(atPath: target.path) {
+                target = directory.appendingPathComponent("\(base) (\(number)).\(AorusSettingsArchive.fileExtension)")
+                number += 1
+            }
+            let temporary = directory.appendingPathComponent(".import-" + UUID().uuidString)
+            defer { try? fm.removeItem(at: temporary) }
+            var coordinationError: NSError?
+            var copied = false
+            NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: source, options: [], error: &coordinationError) { readable in
+                do {
+                    try fm.copyItem(at: readable, to: temporary)
+                    try fm.moveItem(at: temporary, to: target)
+                    copied = true
+                } catch {}
+            }
+            guard coordinationError == nil, copied else { throw AorusSettingsArchive.Failure.io }
+            return try AorusSettingsArchive.summary(of: target)
         }
-        let fileName = AorusSettingsArchive.fileName(for: info.name)
-        let base = (fileName as NSString).deletingPathExtension
-        var target = directory.appendingPathComponent(fileName)
-        var number = 2
-        while fm.fileExists(atPath: target.path) {
-            target = directory.appendingPathComponent("\(base) (\(number)).\(AorusSettingsArchive.fileExtension)")
-            number += 1
-        }
-        do {
-            try data.write(to: target, options: .atomic)
-        } catch {
-            throw AorusSettingsArchive.Failure.io
-        }
-        queue.sync {
-            keep(target)
-        }
-        return AorusSettingsArchive.Summary(url: target, name: info.name, date: info.date)
     }
 
     /// Deletes a save and its copy. Off the main thread.
@@ -129,28 +104,6 @@ public enum AorusSettingsVault {
     }
 
     // MARK: - The copy in the keychain
-
-    private static func keep(_ url: URL) {
-        let fileName = url.lastPathComponent
-        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return }
-        forget(fileName: fileName)
-        guard data.count <= maximumSaveSize else { return }
-        let chunks = max(1, (data.count + chunkSize - 1) / chunkSize)
-        for index in 0 ..< chunks {
-            let lower = index * chunkSize
-            let upper = min(data.count, lower + chunkSize)
-            guard add(account: chunkAccount(fileName, index), data: data.subdata(in: lower ..< upper)) else {
-                forget(fileName: fileName)
-                return
-            }
-        }
-        let header = Header(version: Header.currentVersion, size: data.count, chunks: chunks, digest: digest(data), date: Date().timeIntervalSince1970)
-        guard let headerData = try? JSONEncoder().encode(header), add(account: headerAccount(fileName), data: headerData) else {
-            forget(fileName: fileName)
-            return
-        }
-        trimToBudget()
-    }
 
     /// Writes back the saves the folder has lost and the keychain still has.
     private static func restoreMissing(into directory: URL) {
@@ -165,7 +118,9 @@ public enum AorusSettingsVault {
                 forget(fileName: fileName)
                 continue
             }
-            try? data.write(to: target, options: .atomic)
+            if (try? data.write(to: target, options: .atomic)) != nil {
+                forget(fileName: fileName)
+            }
         }
     }
 
@@ -178,8 +133,7 @@ public enum AorusSettingsVault {
     // MARK: - A folder chosen before
 
     // The first release asked where the saves should go and kept a bookmark to that folder. Its
-    // saves are brought into the client's own folder once, kept in the keychain like any other,
-    // and the bookmark is dropped: nothing is asked any more.
+    // saves are brought into the client's own folder once, then the bookmark is dropped.
     private static let legacyBookmarkKey = "aorusgram_settings_folder_bookmark"
     private static let legacyChildKey = "aorusgram_settings_folder_child"
 
@@ -210,27 +164,17 @@ public enum AorusSettingsVault {
                 data = try? Data(contentsOf: readable)
             }
             guard let data, (try? data.write(to: target, options: .atomic)) != nil else { continue }
-            keep(target)
-        }
-    }
-
-    /// The newest copies within what the keychain is given; the older ones go.
-    private static func trimToBudget() {
-        var total = 0
-        for (fileName, header) in headers().sorted(by: { $0.1.date > $1.1.date }) {
-            total += header.size
-            if total > maximumTotalSize {
-                forget(fileName: fileName)
-            }
         }
     }
 
     private static func assemble(fileName: String, header: Header) -> Data? {
-        guard header.version <= Header.currentVersion, header.chunks > 0, header.size > 0 else { return nil }
+        guard header.version == Header.currentVersion, header.size > 0, header.size <= maximumSaveSize,
+              header.chunks == (header.size + chunkSize - 1) / chunkSize else { return nil }
         var data = Data()
         data.reserveCapacity(header.size)
         for index in 0 ..< header.chunks {
-            guard let chunk = read(account: chunkAccount(fileName, index)) else { return nil }
+            guard let chunk = read(account: chunkAccount(fileName, index)),
+                  chunk.count == min(chunkSize, header.size - data.count) else { return nil }
             data.append(chunk)
         }
         guard data.count == header.size, digest(data) == header.digest else { return nil }
@@ -292,17 +236,6 @@ public enum AorusSettingsVault {
         var value: AnyObject?
         guard SecItemCopyMatching(query as CFDictionary, &value) == errSecSuccess else { return nil }
         return value as? Data
-    }
-
-    private static func add(account: String, data: Data) -> Bool {
-        let status = SecItemAdd([
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
-        ] as CFDictionary, nil)
-        return status == errSecSuccess
     }
 
     private static func digest(_ data: Data) -> String {

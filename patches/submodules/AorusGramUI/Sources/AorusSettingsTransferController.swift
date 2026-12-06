@@ -633,14 +633,60 @@ final class AorusSettingsTransferSheet: UIViewController, UITextFieldDelegate, U
         case .save:
             let name = currentName()
             guard !name.isEmpty else { return }
-            save(name: name)
+            requestArchivePassword(saving: true) { [weak self] password in self?.save(name: name, password: password) }
         case .load:
             guard let selectedURL, let summary = saves.first(where: { $0.url == selectedURL }) else { return }
-            load(summary)
+            if summary.passwordProtected {
+                requestArchivePassword(saving: false) { [weak self] password in self?.load(summary, password: password) }
+            } else {
+                let alert = UIAlertController(
+                    title: aorusL("Оформление", "Appearance"),
+                    message: aorusL("Старое сохранение восстанавливает только оформление.", "Legacy backups restore appearance only."),
+                    preferredStyle: .alert
+                )
+                alert.addAction(UIAlertAction(title: aorusL("Отмена", "Cancel"), style: .cancel))
+                alert.addAction(UIAlertAction(title: aorusL("Загрузить", "Load"), style: .default) { [weak self] _ in
+                    self?.load(summary, password: nil)
+                })
+                present(alert, animated: true)
+            }
         }
     }
 
-    private func save(name: String) {
+    private func requestArchivePassword(saving: Bool, completion: @escaping (String) -> Void) {
+        nameField.resignFirstResponder()
+        let alert = UIAlertController(
+            title: aorusL("Пароль", "Password"),
+            message: saving ? aorusL("Минимум 12 символов. Пароль понадобится для загрузки.", "At least 12 characters. Required to load the backup.") : nil,
+            preferredStyle: .alert
+        )
+        alert.addTextField { field in
+            field.isSecureTextEntry = true
+            field.textContentType = saving ? .newPassword : .password
+            field.placeholder = aorusL("Пароль", "Password")
+        }
+        if saving {
+            alert.addTextField { field in
+                field.isSecureTextEntry = true
+                field.textContentType = .newPassword
+                field.placeholder = aorusL("Повторите пароль", "Confirm password")
+            }
+        }
+        alert.addAction(UIAlertAction(title: aorusL("Отмена", "Cancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: aorusL("Продолжить", "Continue"), style: .default) { [weak self, weak alert] _ in
+            let password = alert?.textFields?.first?.text ?? ""
+            let matches = !saving || (password.count >= 12 && password == alert?.textFields?.last?.text)
+            guard !password.isEmpty, password.utf8.count <= 1024, matches else {
+                self?.fail(aorusL("Проверьте пароль.", "Check the password."))
+                return
+            }
+            completion(password)
+        })
+        alert.overrideUserInterfaceStyle = palette.isDark ? .dark : .light
+        present(alert, animated: true)
+    }
+
+    private func save(name: String, password: String) {
         nameField.resignFirstResponder()
         setBusy(true)
         // The stores write down what they hold in memory before their files are read.
@@ -648,7 +694,7 @@ final class AorusSettingsTransferSheet: UIViewController, UITextFieldDelegate, U
         worker.async { [weak self] in
             var failure: Error?
             do {
-                try AorusSettingsVault.save(name: name)
+                try AorusSettingsVault.save(name: name, password: password)
             } catch {
                 failure = error
             }
@@ -668,13 +714,13 @@ final class AorusSettingsTransferSheet: UIViewController, UITextFieldDelegate, U
         }
     }
 
-    private func load(_ summary: AorusSettingsArchive.Summary) {
+    private func load(_ summary: AorusSettingsArchive.Summary, password: String?) {
         setBusy(true)
         worker.async { [weak self] in
             var prepared: AorusSettingsArchive.Prepared?
             var failure: Error?
             do {
-                prepared = try AorusSettingsArchive.prepare(from: summary.url)
+                prepared = try AorusSettingsArchive.prepare(from: summary.url, password: password)
             } catch {
                 failure = error
             }
@@ -702,6 +748,8 @@ final class AorusSettingsTransferSheet: UIViewController, UITextFieldDelegate, U
             return aorusL("Это сохранение сделано более новой версией AorusGram.", "This save was made by a newer version of AorusGram.")
         case .io?:
             return aorusL("Не удалось прочитать сохранение.", "Couldn't read the save.")
+        case .passwordRequired?, .invalidPassword?:
+            return aorusL("Проверьте пароль.", "Check the password.")
         case .unreadable?, nil:
             return aorusL("Файл повреждён или это не сохранение AorusGram.", "The file is damaged or isn't an AorusGram save.")
         }

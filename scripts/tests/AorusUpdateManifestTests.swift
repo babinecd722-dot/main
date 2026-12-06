@@ -38,6 +38,18 @@ private enum AorusUpdateManifestTests {
         require(AorusUpdateManifestParser.newestRelease(in: oversized) == nil,
                 "oversized IPA is rejected")
 
+        let digest = String(repeating: "AB", count: 32)
+        func release(with hash: String) -> AorusUpdateRelease? {
+            AorusUpdateManifestParser.newestRelease(in: data("""
+            {"apps":[{"bundleIdentifier":"com.aorusgram","versions":[
+              {"version":"3.1","buildVersion":"31","downloadURL":"https://download.aorusgram.com/3.1.ipa","sha256":"\(hash)"}
+            ]}]}
+            """))
+        }
+        require(release(with: digest)?.sha256 == digest.lowercased(), "valid release digest is normalized")
+        require(release(with: String(repeating: "z", count: 64)) == nil, "invalid hashes are rejected")
+        require(release(with: "abcd") == nil, "truncated hashes are rejected")
+
         print("AorusUpdateManifest tests: OK")
     }
 }

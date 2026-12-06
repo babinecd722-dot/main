@@ -438,9 +438,6 @@ public final class AorusPluginStore {
             manifest.isEnabled = false
             manifest.autostart = false
             try save(AorusPluginRecord(manifest: manifest, source: bundle.source))
-            if !bundle.settings.isEmpty {
-                try setSettings(bundle.settings, for: manifest.id)
-            }
             return manifest
         }
         guard let source = String(data: data, encoding: .utf8), !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {

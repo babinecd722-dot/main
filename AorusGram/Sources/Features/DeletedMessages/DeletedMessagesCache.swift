@@ -51,8 +51,8 @@ private func aorusBindText(_ statement: OpaquePointer?, _ index: Int32, _ value:
 // be written once it does: a background launch before the first unlock after a restart
 // cannot read anything under Application Support, and used to leave the cache dead until the
 // next launch.
-final class DeletedMessagesCache {
-    static let shared = DeletedMessagesCache()
+public final class DeletedMessagesCache {
+    public static let shared = DeletedMessagesCache()
 
     /// On `queue`, as is every other piece of state below.
     private var db: OpaquePointer?
@@ -442,7 +442,7 @@ final class DeletedMessagesCache {
     ///
     /// FNV-1a rather than `hashValue`: Swift seeds its hasher per process, so the same path
     /// would key different rows on the next launch.
-    static func accountKey(forStoragePath path: String) -> Int64 {
+    public static func accountKey(forStoragePath path: String) -> Int64 {
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
         for byte in path.utf8 {
             hash ^= UInt64(byte)
@@ -691,7 +691,7 @@ final class DeletedMessagesCache {
     ///
     /// Nil while the file cannot be read, which is not the same as there being nothing in
     /// it: a list that is empty because the device is still locked is not shown as empty.
-    func deletedMessages(accountKey: Int64, peerId: Int64, limit: Int = 200) -> [DeletedMessage]? {
+    public func deletedMessages(accountKey: Int64, peerId: Int64, limit: Int = 200) -> [DeletedMessage]? {
         guard AorusGramConfig.isEnabled(.deletedMessages) else { return [] }
         var results: [DeletedMessage]?
         queue.sync {
@@ -788,7 +788,7 @@ final class DeletedMessagesCache {
     /// Returns `(count, payloadBytes)` for confirmed deleted messages (`status=1`) belonging
     /// strictly to `accountKey`, independent of whether saving new deletions is currently enabled.
     /// Returns `nil` if the database cannot be opened right now.
-    func deletedOnlyStats(accountKey: Int64) -> (count: Int, bytes: Int64)? {
+    public func deletedOnlyStats(accountKey: Int64) -> (count: Int, bytes: Int64)? {
         var result: (count: Int, bytes: Int64)?
         queue.sync {
             guard let db = self.connection() else { return }
@@ -825,7 +825,7 @@ final class DeletedMessagesCache {
     /// Removes ONLY deleted messages (`status=1`) for `accountKey`, preserving other accounts,
     /// normal pre-cached messages (`status=0`), and edit histories (`original_text IS NOT NULL`).
     /// Invokes `completion` on the main queue ONLY after SQLite commits (or fails honestly).
-    func clearDeletedOnly(accountKey: Int64, completion: @escaping (Bool) -> Void) {
+    public func clearDeletedOnly(accountKey: Int64, completion: @escaping (Bool) -> Void) {
         queue.async { [weak self] in
             guard let self else {
                 DispatchQueue.main.async { completion(false) }
@@ -881,7 +881,7 @@ final class DeletedMessagesCache {
 
     /// Removes ONLY saved edit histories (`original_text IS NOT NULL`) for `accountKey` inside
     /// SQLite, preserving other accounts and deleted-only messages (`status=1`).
-    func clearEditedOnly(accountKey: Int64, completion: @escaping (Bool) -> Void) {
+    public func clearEditedOnly(accountKey: Int64, completion: @escaping (Bool) -> Void) {
         queue.async { [weak self] in
             guard let self else {
                 DispatchQueue.main.async { completion(false) }
@@ -919,12 +919,31 @@ final class DeletedMessagesCache {
         }
     }
 
+    /// Removes saved history scoped to the displayed account and, when selected, the chat.
+    public func clearHistory(accountKey: Int64, peerId: Int64, completion: @escaping (Bool) -> Void) {
+        queue.async { [weak self] in
+            var success = false
+            defer { DispatchQueue.main.async { [success] in completion(success) } }
+            guard let self, let db = self.connection() else { return }
+            let scope = peerId == 0 ? "" : " AND peer_id=?"
+            let sql = "DELETE FROM messages WHERE account_key=? AND (status=1 OR original_text IS NOT NULL)" + scope
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return }
+            sqlite3_bind_int64(statement, 1, accountKey)
+            if peerId != 0 { sqlite3_bind_int64(statement, 2, peerId) }
+            let code = sqlite3_step(statement)
+            self.check(code)
+            success = code == SQLITE_DONE
+        }
+    }
+
     /// Wipe ALL stored messages (deleted + edited + plain pre-cached).
     /// Called from the "Очистить кеш" button in Settings.
     ///
     /// Done as soon as the file opens if it cannot be opened now, and nothing that was
     /// waiting to be written before it is written after it.
-    func clearAll() {
+    public func clearAll() {
         queue.async { [weak self] in
             self?.pending.removeAll()
         }
@@ -1029,26 +1048,26 @@ private final class BackgroundTaskCompletion {
 
 // MARK: - Model
 
-struct DeletedMessage: Identifiable {
-    let id: Int32
-    let peerId: Int64
-    let senderId: Int64
-    let senderName: String
-    let text: String              // current (or final-before-delete) text
-    let originalText: String?     // pre-edit text — only set when isEdited
-    let editedAt: Int64?
-    let date: Int32
-    let deletedAt: Int64
-    let mediaType: String
-    let mediaPath: String
-    let isOutgoing: Bool
-    let isDeleted: Bool
+public struct DeletedMessage: Identifiable {
+    public let id: Int32
+    public let peerId: Int64
+    public let senderId: Int64
+    public let senderName: String
+    public let text: String              // current (or final-before-delete) text
+    public let originalText: String?     // pre-edit text — only set when isEdited
+    public let editedAt: Int64?
+    public let date: Int32
+    public let deletedAt: Int64
+    public let mediaType: String
+    public let mediaPath: String
+    public let isOutgoing: Bool
+    public let isDeleted: Bool
 
-    var isEdited: Bool    { originalText != nil && originalText != text }
-    var sentDate: Date    { Date(timeIntervalSince1970: TimeInterval(date)) }
-    var deletedDate: Date { Date(timeIntervalSince1970: TimeInterval(deletedAt)) }
-    var editedDate: Date? { editedAt.map { Date(timeIntervalSince1970: TimeInterval($0)) } }
-    var hasMedia: Bool    { !mediaType.isEmpty }
+    public var isEdited: Bool    { originalText != nil && originalText != text }
+    public var sentDate: Date    { Date(timeIntervalSince1970: TimeInterval(date)) }
+    public var deletedDate: Date { Date(timeIntervalSince1970: TimeInterval(deletedAt)) }
+    public var editedDate: Date? { editedAt.map { Date(timeIntervalSince1970: TimeInterval($0)) } }
+    public var hasMedia: Bool    { !mediaType.isEmpty }
 }
 
 // MARK: - TelegramCore intercept bridge (NotificationCenter)
@@ -1160,7 +1179,9 @@ extension DeletedMessagesCache {
             // those clauses this marked every account's row carrying the same number as
             // deleted — and every scheduled or quick-reply message numbered the same — and a
             // message id is only unique within one namespace of one account.
-            let sql = "UPDATE messages SET status=1, deleted_at=? WHERE account_key=? AND msg_ns=? AND id=? AND status=0;"
+            // The three namespace bits of Postbox.PeerId occupy bits 32...34.
+            // Global message IDs exclude channel and supergroup peers (CloudChannel = 2).
+            let sql = "UPDATE messages SET status=1, deleted_at=? WHERE account_key=? AND msg_ns=? AND id=? AND status=0 AND ((peer_id >> 32) & 7) != 2;"
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
                 sqlite3_finalize(stmt)

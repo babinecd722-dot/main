@@ -1,8 +1,7 @@
 import Foundation
 import CoreFoundation
 
-/// A plugin can use public hosts or include local services, and can narrow either
-/// choice to its own host and port list. The profile applies to each redirect too.
+/// A plugin can narrow its access to public hosts by host and port. The same profile applies to redirects.
 struct AorusPluginNetworkScope {
     struct Failure: LocalizedError {
         let errorDescription: String?
@@ -16,9 +15,9 @@ struct AorusPluginNetworkScope {
     init(_ value: [String: Any] = [:]) throws {
         let access = value["access"] as? String ?? "public"
         let redirects = value["redirects"] as? String ?? "allowed"
-        guard ["public", "all"].contains(access), ["allowed", "sameOrigin", "manual"].contains(redirects),
+        guard access == "public", ["allowed", "sameOrigin", "manual"].contains(redirects),
               Set(value.keys).isSubset(of: ["access", "hosts", "ports", "redirects"]) else {
-            throw Failure("Use access public or all and redirects allowed, sameOrigin or manual")
+            throw Failure("Use public access and redirects allowed, sameOrigin or manual")
         }
         if let supplied = value["access"], !(supplied is String) { throw Failure("access must be a string") }
         if let supplied = value["redirects"], !(supplied is String) { throw Failure("redirects must be a string") }
@@ -69,7 +68,7 @@ struct AorusPluginNetworkScope {
         if !hosts.isEmpty && !hosts.contains(where: {
             $0.hasPrefix("*.") ? host.hasSuffix(String($0.dropFirst())) && host != String($0.dropFirst(2)) : host == $0
         }) { return false }
-        return access == "all" || publicHost(host)
+        return publicHost(host)
     }
     func allowsRedirect(from: URL, to: URL, publicHost: (String) -> Bool) -> Bool {
         redirects != "manual" && allows(to, publicHost: publicHost)

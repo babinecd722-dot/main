@@ -2888,10 +2888,10 @@ def main() -> None:
         "modalPresentationStyle = .overFullScreen",
         "AorusLiveTheme.follow(",
         "AorusSettingsArchive.prepareCapture()",
-        "try AorusSettingsVault.save(name: name)",
+        "try AorusSettingsVault.save(name: name, password: password)",
         "try? AorusSettingsVault.saves()",
         "AorusSettingsVault.delete(summary)",
-        "AorusSettingsArchive.prepare(from: summary.url)",
+        "AorusSettingsArchive.prepare(from: summary.url, password: password)",
         "AorusSettingsArchive.apply(prepared)",
         "AorusFakeGramStore.reloadFromStorage()",
         "AorusFakeUsernamesStore.reloadFromStorage()",
@@ -2929,15 +2929,15 @@ def main() -> None:
         "guard data.count == header.size, digest(data) == header.digest else { return nil }",
         "for (fileName, header) in headers() where isSaveFileName(fileName) {",
         "public static func importSave(from source: URL) throws -> AorusSettingsArchive.Summary {",
-        "_ = try AorusSettingsArchive.prepare(from: source)",
+        "let info = try AorusSettingsArchive.summary(of: source)",
     ):
         if marker not in settings_vault_text:
             err.append(f"SettingsTransfer: the saves' store is missing {marker}")
     settings_archive = here.parent / "AorusGram" / "Sources" / "Features" / "Settings" / "AorusSettingsArchive.swift"
     settings_archive_text = settings_archive.read_text(encoding="utf-8") if settings_archive.is_file() else ""
     for marker in (
-        "try AorusBackupArchive.write(to: temporary, key: key(), limits: limits)",
-        "try AorusBackupArchive.read(url: readable, key: key(), limits: limits)",
+        "try AorusBackupArchive.write(to: temporary, key: key, limits: limits, prefix: prefix)",
+        "try AorusBackupArchive.read(url: readable, key: key, limits: limits, prefix: prefix ?? Data())",
         'guard entry.path == Path.meta, let decoded',
         "guard decoded.format <= Meta.currentFormat else { throw Failure.newerFormat }",
         '"aorusgram_lic", "aorusgram_license"',

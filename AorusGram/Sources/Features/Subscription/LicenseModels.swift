@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 
 // License state machine. Raw values match the server `status` field.
@@ -35,6 +36,13 @@ public enum LicenseStatus: String {
     }
 }
 
+struct LicenseResponseProof: Codable {
+    let body: Data
+    let timestamp: String
+    let signature: String
+    let requestNonce: String
+}
+
 // Decoded license API response. Parsed leniently from JSON so an unexpected /
 // extra field never breaks the client.
 public struct LicenseResponse {
@@ -58,8 +66,10 @@ public struct LicenseResponse {
     public let daysLeft: Int?
     public let errorCode: String?
     public let badges: [Badge]
+    let proof: LicenseResponseProof?
 
-    init(json: [String: Any]) {
+    init(json: [String: Any], proof: LicenseResponseProof? = nil) {
+        self.proof = proof
         let errorCode = (json["error"] as? String)
             ?? (json["error_code"] as? String)
             ?? (json["detail"] as? String)

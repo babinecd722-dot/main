@@ -12,7 +12,7 @@ public final class AorusGramManager {
         // After a settings load, every switch it carried: the flat keys and what this manager
         // drives live (Anti-Screenshot) follow at once, and the screens hear of it.
         NotificationCenter.default.addObserver(
-            forName: AorusSettingsLifecycle.didImport, object: nil, queue: nil
+            forName: AorusSettingsLifecycle.didImport, object: nil, queue: .main
         ) { [weak self] _ in
             // A save without the table is one from before any switch was touched: the defaults.
             if UserDefaults.standard.dictionary(forKey: "aorusgram_settings_v1") == nil {

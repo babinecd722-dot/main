@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 import AorusBadge
@@ -21,7 +22,9 @@ final class LicenseStore {
     private let kcService = "com.aorusgram.license"
     // One licence covers the whole client, every account signed in to it: there is one
     // snapshot, and switching accounts keeps it.
-    private let kcAccount = "cache_v1"
+    private let kcAccount = "cache_v2"
+    private let authenticationKeyAccount = "cache_key_v2"
+    private let offlineGrace: Int64 = 72 * 60 * 60
     private let udTelegramKey = "aorusgram_lic_tg_uid"   // non-sensitive UI/id mirror
 
     struct Snapshot: Codable {
@@ -32,9 +35,9 @@ final class LicenseStore {
         var daysLeft: Int?
         var lastCheckWall: Double      // Date().timeIntervalSince1970 at the check
         var telegramUserId: Int64?
-        // Tamper / theft protection (optional → old blobs decode and are re-signed).
-        var deviceHash: String?        // device this cache belongs to
-        var sig: String?               // HMAC over the fields above (key = license key)
+        let proof: LicenseResponseProof?
+        var deviceHash: String?
+        var sig: Data?
         // Time known to have passed since the check, whatever the clock says. Optional,
         // and signed only when present, so blobs written before it still verify.
         var elapsedFloor: LicenseElapsedFloor?
@@ -74,14 +77,11 @@ final class LicenseStore {
             return
         }
         switch readVerified() {
-        case let .found(snapshot, needsMigration):
+        case let .found(snapshot):
             lock.lock()
             snapshotValue = snapshot
             loadDeferred = false
             lock.unlock()
-            if needsMigration {
-                persistLatest()
-            }
         case .absent:
             lock.lock()
             snapshotValue = nil
@@ -147,7 +147,10 @@ final class LicenseStore {
     /// still holds for this launch and is written again at the next chance.
     @discardableResult
     func save(response: LicenseResponse, telegramUserId: Int64?) -> Bool {
-        guard Self.isStorableVerdict(response) else { return false }
+        guard Self.isStorableVerdict(response),
+              !SubscriptionConfig.requireSignedResponse || response.proof.map(LicenseResponseVerifier.isValid) == true else {
+            return false
+        }
         lock.lock()
         let snap = Snapshot(
             statusRaw: response.status.rawValue,
@@ -157,6 +160,7 @@ final class LicenseStore {
             daysLeft: response.daysLeft,
             lastCheckWall: Date().timeIntervalSince1970,
             telegramUserId: telegramUserId ?? snapshotValue?.telegramUserId,
+            proof: response.proof,
             elapsedFloor: .start(uptime: LicenseElapsedFloor.currentUptime())
         )
         snapshotValue = snap
@@ -294,14 +298,19 @@ final class LicenseStore {
         default:
             return nil
         }
-        guard let until = snap.activeUntil, let now = estimatedServerNow(snap), until > now else {
+        guard let until = offlineDeadline(snap), let now = estimatedServerNow(snap), until > now else {
             return nil
         }
         return TimeInterval(until - now)
     }
 
-    // Offline effective status: an active cache is trusted only while active_until
-    // has not passed (server-anchored estimate); otherwise it is treated expired.
+    private func offlineDeadline(_ snapshot: Snapshot) -> Int64? {
+        guard let until = snapshot.activeUntil, let anchor = snapshot.serverNow, anchor > 0 else { return nil }
+        let grace = anchor.addingReportingOverflow(offlineGrace)
+        return grace.overflow ? nil : min(until, grace.partialValue)
+    }
+
+    // A signed verdict expires at its own deadline or at the offline limit.
     func effectiveOfflineStatus() -> LicenseStatus {
         lock.lock()
         let current = snapshotWithCurrentFloorLocked()
@@ -310,10 +319,10 @@ final class LicenseStore {
         let cached = LicenseStatus.parse(snap.statusRaw)
         switch cached {
         case .trialActive, .paidActive:
-            guard let until = snap.activeUntil, let now = estimatedServerNow(snap) else {
-                return .expired
-            }
-            return now < until ? cached : .expired
+            guard let until = snap.activeUntil, let deadline = offlineDeadline(snap),
+                  let now = estimatedServerNow(snap) else { return .networkError }
+            if now >= until { return .expired }
+            return now < deadline ? cached : .networkError
         default:
             return cached
         }
@@ -327,28 +336,49 @@ final class LicenseStore {
 
     // MARK: - Integrity
 
-    // Canonical, deterministic representation of the signed fields (excludes `sig`).
-    private func canonicalString(_ s: Snapshot) -> String {
-        var parts: [String] = []
-        parts.append(s.statusRaw)
-        parts.append(s.plan ?? "")
-        parts.append(s.activeUntil.map { String($0) } ?? "")
-        parts.append(s.serverNow.map { String($0) } ?? "")
-        parts.append(s.daysLeft.map { String($0) } ?? "")
-        parts.append(String(format: "%.0f", s.lastCheckWall))
-        parts.append(s.telegramUserId.map { String($0) } ?? "")
-        parts.append(s.deviceHash ?? "")
-        if let floor = s.elapsedFloor {
-            parts.append(String(format: "%.3f,%.3f", floor.seconds, floor.uptimeMark))
-        }
-        return parts.joined(separator: "|")
+    private func authenticatedBytes(_ snapshot: Snapshot) -> Data? {
+        var unsigned = snapshot
+        unsigned.sig = nil
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try? encoder.encode(unsigned)
     }
 
-    // HMAC-SHA256 with the embedded license key. Never logged.
-    private func sign(_ s: Snapshot) -> String? {
-        return LicenseKeyProvider.withLicenseHmacKey { key in
-            LicenseCrypto.hmacSHA256Hex(message: Data(canonicalString(s).utf8), keyBytes: key)
+    /// The cache key is generated locally and cannot migrate to another device.
+    private func cacheAuthenticationKey(create: Bool) -> SymmetricKey? {
+        let base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: kcService,
+            kSecAttrAccount as String: authenticationKeyAccount,
+        ]
+        var query = base
+        query[kSecReturnData as String] = true
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecSuccess {
+            guard let data = result as? Data, data.count == 32 else { return nil }
+            return SymmetricKey(data: data)
         }
+        guard create, status == errSecItemNotFound else { return nil }
+        let key = SymmetricKey(size: .bits256)
+        var add = base
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        add[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
+        switch SecItemAdd(add as CFDictionary, nil) {
+        case errSecSuccess: return key
+        case errSecDuplicateItem: return cacheAuthenticationKey(create: false)
+        default: return nil
+        }
+    }
+
+    private func hasValidServerVerdict(_ snapshot: Snapshot) -> Bool {
+        guard let proof = snapshot.proof else { return !SubscriptionConfig.requireSignedResponse }
+        guard LicenseResponseVerifier.isValid(proof),
+              let object = (try? JSONSerialization.jsonObject(with: proof.body)) as? [String: Any] else { return false }
+        let response = LicenseResponse(json: object, proof: proof)
+        return Self.isStorableVerdict(response) && response.status.rawValue == snapshot.statusRaw
+            && response.plan == snapshot.plan && response.activeUntil == snapshot.activeUntil
+            && response.serverNow == snapshot.serverNow && response.daysLeft == snapshot.daysLeft
     }
 
     // MARK: - Persistence
@@ -382,14 +412,10 @@ final class LicenseStore {
     private func writeKeychain(_ snap: Snapshot) -> Bool {
         var s = snap
         s.deviceHash = DeviceFingerprint.deviceHash()
-        guard let signature = sign(s) else { return false }
-        s.sig = signature
-        guard let data = try? JSONEncoder().encode(s) else { return false }
-        // The self-describing envelope, for the same reason the VPN store uses it: `bind`
-        // returns plaintext when no Secure Enclave key can be had and the reader cannot
-        // tell, so a cache written before the device's first unlock became unreadable for
-        // good — and an unreadable licence cache is a user losing their offline grace.
-        let protectedData = AorusSeKeyBinder.protect(data)
+        guard let key = cacheAuthenticationKey(create: true), let unsigned = authenticatedBytes(s) else { return false }
+        s.sig = Data(HMAC<SHA256>.authenticationCode(for: unsigned, using: key))
+        guard let data = try? JSONEncoder().encode(s),
+              let protectedData = AorusSeKeyBinder.protectLicense(data) else { return false }
         let base: [String: Any] = [
             kSecClass as String:       kSecClassGenericPassword,
             kSecAttrService as String: kcService,
@@ -419,7 +445,7 @@ final class LicenseStore {
     }
 
     private enum StoredVerdict {
-        case found(Snapshot, needsMigration: Bool)
+        case found(Snapshot)
         /// Nothing usable is stored: no item, or one that is not this device's or was altered.
         case absent
         /// The keychain could not answer (the device has not been unlocked since it booted).
@@ -432,12 +458,13 @@ final class LicenseStore {
             return .unavailable
         case .absent:
             return .absent
-        case let .found(s, needsMigration):
-            guard let expected = sign(s),
-                  let signature = s.sig,
-                  signature == expected,
-                  s.deviceHash == DeviceFingerprint.deviceHash() else { return .absent }
-            return .found(s, needsMigration: needsMigration)
+        case let .found(s):
+            guard let key = cacheAuthenticationKey(create: false),
+                  let unsigned = authenticatedBytes(s), let signature = s.sig,
+                  HMAC<SHA256>.isValidAuthenticationCode(signature, authenticating: unsigned, using: key),
+                  s.deviceHash == DeviceFingerprint.deviceHash(),
+                  hasValidServerVerdict(s) else { return .absent }
+            return .found(s)
         }
     }
 
@@ -454,25 +481,8 @@ final class LicenseStore {
         if status == errSecItemNotFound { return .absent }
         guard status == errSecSuccess, let data = result as? Data else { return .unavailable }
 
-        // The current format says how it was protected, so no guessing is involved.
-        if let opened = AorusSeKeyBinder.open(data),
-           let snapshot = try? JSONDecoder().decode(Snapshot.self, from: opened) {
-            return .found(snapshot, needsMigration: false)
-        }
-
-        // Written by a build that wrapped with `bind`: ciphertext, or the plaintext its
-        // fallback produced. Both are read here and rewritten in the current format.
-        if let unbound = AorusSeKeyBinder.unbind(data),
-           let snapshot = try? JSONDecoder().decode(Snapshot.self, from: unbound) {
-            return .found(snapshot, needsMigration: true)
-        }
-
-        // Older still: no wrapping at all. Accepting it is safe because the snapshot
-        // carries its own signature over the device hash — a blob that was tampered with
-        // fails that check whatever wrapper it arrived in.
-        if let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data) {
-            return .found(snapshot, needsMigration: true)
-        }
-        return .absent
+        guard let opened = AorusSeKeyBinder.openLicense(data),
+              let snapshot = try? JSONDecoder().decode(Snapshot.self, from: opened) else { return .absent }
+        return .found(snapshot)
     }
 }

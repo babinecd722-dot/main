@@ -60,7 +60,7 @@ struct AorusRealityEndpoint: Decodable, Equatable {
         let normalizedAddress = address.lowercased()
         if address.isEmpty || address.count > 255 { return "address_length" }
         if normalizedAddress == "0.0.0.0" || normalizedAddress == "::" || normalizedAddress == "::0" { return "address_unspecified" }
-        if normalizedAddress == "localhost" || normalizedAddress.hasPrefix("127.") { return "address_loopback" }
+        if aorusIsLoopbackProxyHost(normalizedAddress) { return "address_loopback" }
         if !(1 ... 65_535).contains(port) { return "port_range" }
         if !(1 ... 100).contains(priority) { return "priority_range" }
         if !(40 ... 64).contains(publicKey.count) || !publicKey.utf8.allSatisfy(Self.isBase64URLByte) { return "public_key" }
@@ -98,8 +98,7 @@ struct AorusRealityEndpoint: Decodable, Equatable {
               normalizedAddress != "0.0.0.0",
               normalizedAddress != "::",
               normalizedAddress != "::0",
-              normalizedAddress != "localhost",
-              !normalizedAddress.hasPrefix("127."),
+              !aorusIsLoopbackProxyHost(normalizedAddress),
               (1 ... 65_535).contains(port),
               (1 ... 100).contains(priority),
               (40 ... 64).contains(publicKey.count),

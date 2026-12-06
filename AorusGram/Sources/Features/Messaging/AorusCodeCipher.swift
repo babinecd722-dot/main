@@ -1,4 +1,5 @@
 import Foundation
+import CommonCrypto
 import CryptoKit
 
 // MARK: - AorusCode cipher
@@ -92,28 +93,17 @@ public enum AorusCodeCipher {
         return cover + String(scalars)
     }
 
-    /// The hidden secret in `text`, or nil if there is none or it does not decrypt
-    /// with the supplied `passphrase` (nil = try the app key).
-    ///
-    /// A message from a build older than encryption carried its secret as plain
-    /// UTF-8 in the same invisible alphabet; that legacy form is still read, so an
-    /// in-flight conversation does not go dark on upgrade. Legacy messages never
-    /// carried a passphrase, so the fallback is only taken when none is supplied.
+    /// The authenticated hidden message, using the supplied passphrase or the shared app key.
     public static func reveal(from text: String, passphrase: String? = nil) -> String? {
         guard let container = extractPayload(from: text) else { return nil }
         if let opened = open(container, passphrase: passphrase),
            let text = String(data: opened, encoding: .utf8), !text.isEmpty {
             return text
         }
-        // Legacy v1: the raw bytes were the UTF-8 secret, with no version framing.
-        if passphrase == nil, let legacy = String(bytes: container, encoding: .utf8),
-           !legacy.isEmpty, container.first != version {
-            return legacy
-        }
         return nil
     }
 
-    /// True if `text` carries an AorusCode payload (encrypted or legacy). Says
+    /// True if `text` carries an framed AorusCode payload. Says
     /// nothing about whether it will decrypt — only that the markers are present.
     public static func containsPayload(_ text: String) -> Bool {
         text.contains(magicOpen) && text.contains(magicClose)
@@ -131,7 +121,7 @@ public enum AorusCodeCipher {
         do {
             if let passphrase, !passphrase.isEmpty {
                 let salt = randomBytes(saltLength)
-                let key = deriveKey(passphrase: passphrase, salt: salt)
+                guard let key = deriveKey(passphrase: passphrase, salt: salt) else { return nil }
                 let box = try ChaChaPoly.seal(plaintext, using: key)
                 var out = Data([version, modePassphrase])
                 out.append(salt)
@@ -162,7 +152,7 @@ public enum AorusCodeCipher {
                 guard let passphrase, !passphrase.isEmpty, body.count > saltLength else { return nil }
                 let salt = body.subdata(in: body.startIndex..<(body.startIndex + saltLength))
                 let sealed = body.subdata(in: (body.startIndex + saltLength)..<body.endIndex)
-                let key = deriveKey(passphrase: passphrase, salt: salt)
+                guard let key = deriveKey(passphrase: passphrase, salt: salt) else { return nil }
                 return try ChaChaPoly.open(ChaChaPoly.SealedBox(combined: sealed), using: key)
             default:
                 return nil
@@ -229,7 +219,7 @@ public enum AorusCodeCipher {
     /// PBKDF2-HMAC-SHA256. The salt is peppered with the app key, so a passphrase
     /// message cannot be attacked by anyone who does not also have an AorusGram
     /// build — they would be missing half the salt.
-    private static func deriveKey(passphrase: String, salt: Data) -> SymmetricKey {
+    private static func deriveKey(passphrase: String, salt: Data) -> SymmetricKey? {
         var pepperedSalt = salt
         if let appKeyData = appKey()?.withUnsafeBytes({ Data($0) }) {
             pepperedSalt.append(appKeyData)
@@ -240,32 +230,27 @@ public enum AorusCodeCipher {
             rounds: pbkdf2Rounds,
             keyLength: 32
         )
-        return SymmetricKey(data: derived)
+        return derived.count == 32 ? SymmetricKey(data: derived) : nil
     }
 
-    /// Standard PBKDF2 over HMAC-SHA256. `keyLength` here is always 32, one SHA-256
-    /// block, so a single derived block is produced; the loop is kept general so the
-    /// construction reads as the RFC 2898 definition and is verified against a known
-    /// answer in the preflight.
+    /// Native PBKDF2, keeping the on-wire derivation used by existing encrypted messages.
     static func pbkdf2SHA256(password: Data, salt: Data, rounds: Int, keyLength: Int) -> Data {
-        let key = SymmetricKey(data: password)
-        var derived = Data()
-        var blockIndex: UInt32 = 1
-        while derived.count < keyLength {
-            var block = salt
-            withUnsafeBytes(of: blockIndex.bigEndian) { block.append(contentsOf: $0) }
-            var u = Data(HMAC<SHA256>.authenticationCode(for: block, using: key))
-            var t = u
-            if rounds > 1 {
-                for _ in 1..<rounds {
-                    u = Data(HMAC<SHA256>.authenticationCode(for: u, using: key))
-                    for i in 0..<t.count { t[i] ^= u[i] }
+        guard !password.isEmpty, !salt.isEmpty, let iterations = UInt32(exactly: rounds), iterations > 0,
+              (1...64).contains(keyLength) else { return Data() }
+        var result = Data(count: keyLength)
+        let status = password.withUnsafeBytes { passwordBytes in
+            salt.withUnsafeBytes { saltBytes in
+                result.withUnsafeMutableBytes { keyBytes in
+                    CCKeyDerivationPBKDF(
+                        CCPBKDFAlgorithm(kCCPBKDF2), passwordBytes.baseAddress!.assumingMemoryBound(to: Int8.self), passwordBytes.count,
+                        saltBytes.baseAddress!.assumingMemoryBound(to: UInt8.self), saltBytes.count,
+                        CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), iterations,
+                        keyBytes.baseAddress!.assumingMemoryBound(to: UInt8.self), keyBytes.count
+                    )
                 }
             }
-            derived.append(t)
-            blockIndex &+= 1
         }
-        return derived.prefix(keyLength)
+        return status == kCCSuccess ? result : Data()
     }
 
     private static func randomBytes(_ count: Int) -> Data {

@@ -1,4 +1,5 @@
 import Foundation
+import AorusFeatureAccess
 import UIKit
 import Display
 import SwiftSignalKit
@@ -32,6 +33,7 @@ struct AorusSearchFilter: OptionSet {
     /// The kinds hidden from every chat's search: a choice made once holds everywhere it applies.
     static var current: AorusSearchFilter {
         get {
+            guard AorusProtectedAccess.isAllowed else { return [] }
             return AorusSearchFilter(rawValue: UserDefaults.standard.integer(forKey: AorusSearchFilter.defaultsKey))
         }
         set {

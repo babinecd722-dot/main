@@ -9,7 +9,7 @@ objc_library(
     textual_hdrs = glob(["Sources/**/*.h"]),
     includes = ["PublicHeaders", "Sources"],
     defines = ["ARGON2_NO_THREADS"],
-    copts = ["-std=c99", "-include", "submodules/AorusSessionKDF/Sources/Namespace.h"],
+    copts = ["-std=c99", "-fvisibility=hidden", "-fstack-protector-strong", "-include", "submodules/AorusSessionKDF/Sources/Namespace.h"],
     deps = ["//third-party/boringssl:crypto"],
     visibility = ["//visibility:public"],
 )

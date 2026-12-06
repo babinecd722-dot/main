@@ -141,6 +141,7 @@ enum AorusBackupArchive {
     static func write(to url: URL,
                       key: SymmetricKey,
                       limits: Limits,
+                      prefix: Data = Data(),
                       next: () throws -> Entry?) throws -> Manifest {
         guard let archiveId = randomArchiveId() else { throw Failure.encryption }
         let fm = FileManager.default
@@ -152,9 +153,10 @@ enum AorusBackupArchive {
             if !closed { try? handle.close() }
         }
 
+        try writeAll(handle, prefix)
         try writeAll(handle, Data(magicV2))
         try writeAll(handle, archiveId)
-        var sealedBytes = UInt64(magicV2.count + archiveIdSize)
+        var sealedBytes = UInt64(prefix.count + magicV2.count + archiveIdSize)
         var manifestEntries: [ManifestEntry] = []
         var seenPaths = Set<String>()
         var index: UInt64 = 0
@@ -244,16 +246,18 @@ enum AorusBackupArchive {
     static func read(url: URL,
                      key: SymmetricKey,
                      limits: Limits,
+                     prefix: Data = Data(),
                      accept: (Entry) throws -> Void) throws -> Manifest {
         guard let handle = try? FileHandle(forReadingFrom: url) else { throw Failure.io }
         defer { try? handle.close() }
 
+        guard try readUpTo(handle, prefix.count) == prefix else { throw Failure.corrupt }
         let head = try readUpTo(handle, magicV2.count)
         guard Array(head) == magicV2 else { throw Failure.corrupt }
         let archiveId = try readUpTo(handle, archiveIdSize)
         guard archiveId.count == archiveIdSize else { throw Failure.truncated }
 
-        var sealedBytes = UInt64(magicV2.count + archiveIdSize)
+        var sealedBytes = UInt64(prefix.count + magicV2.count + archiveIdSize)
         var observed: [ManifestEntry] = []
         var seenPaths = Set<String>()
         var index: UInt64 = 0

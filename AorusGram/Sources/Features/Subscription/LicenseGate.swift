@@ -281,6 +281,8 @@ final class LicenseGate {
         }
         setFeatureAccess(active: false)
         switch cached {
+        case .networkError:
+            showConnection()
         case .clientOutdated:
             showOutdated()
         case .banned:
@@ -548,9 +550,12 @@ final class LicenseGate {
         if banned {
             vc.titleTextOverride = SubL10n.bannedTitle
             vc.bodyTextOverride = SubL10n.bannedBody
+            vc.hidePriceCard = true
+            vc.hideFootnote = true
+        } else {
+            vc.onBuy = { [weak self] in self?.openPurchaseBotFromLock() }
+            vc.onEnterKey = { [weak self] in self?.pushActivateKeyInLock() }
         }
-        vc.onBuy = { [weak self] in self?.openPurchaseBotFromLock() }
-        vc.onEnterKey = { [weak self] in self?.pushActivateKeyInLock() }
         setLockRoot(vc)
     }
 
@@ -582,18 +587,14 @@ final class LicenseGate {
 
     private func pushUpdateDownloader() {
         guard let nav = lockWindow?.rootViewController as? UINavigationController else { return }
-        nav.pushViewController(AorusUpdateDownloadController(), animated: true)
+        let controller = AorusUpdateDownloadController()
+        controller.onReleaseChannel = { [weak self] in self?.openOfficialChannelFromLock() }
+        nav.pushViewController(controller, animated: true)
     }
 
     private func openOfficialChannelFromLock() {
-        NotificationCenter.default.post(
-            name: NSNotification.Name("aorusgram.openPurchaseBotInApp"),
-            object: nil,
-            userInfo: [
-                "url": SubscriptionConfig.officialChannelLink,
-                "mainNav": NSNumber(value: false),
-            ]
-        )
+        guard let link = URL(string: SubscriptionConfig.officialChannelLink) else { return }
+        UIApplication.shared.open(link)
     }
 
     private func pushActivateKeyInLock() {
@@ -962,19 +963,10 @@ final class LicenseGate {
 
     // MARK: - Locked purchase
 
-    // From the lock screen: open the purchase bot ABOVE the lock as the only reachable
-    // screen, WITHOUT lifting the cover.
-    //
-    // This used to call hideLock() and open the bot in the main navigation. hideLock()
-    // now refuses without a signed active license, so it would be a no-op — but the real
-    // fault was the intent: revealing the main navigation put a fully working, fully
-    // unlocked Telegram on screen behind (and instead of) the bot, and only re-locked on
-    // the next foreground. The bot is opened in its own presentation over the lock window
-    // instead (AppDelegate, inMainNav:false); the app behind the cover is never revealed,
-    // and dismissing the bot returns to the lock. pendingRelock re-verifies on foreground.
     private func openPurchaseBotFromLock() {
+        guard let link = URL(string: SubscriptionConfig.purchaseBotLink) else { return }
         pendingRelock = true
-        openPurchaseBot(inMainNav: false)
+        UIApplication.shared.open(link)
     }
 
     private func relockIfNeeded() {
@@ -1065,7 +1057,8 @@ final class LicenseGate {
     //   - inMainNav == true  → open as a normal chat in the main navigation (active user)
     //   - inMainNav == false → present above the lock window so the bot is the only
     //     reachable screen while the subscription is expired
-    private func openPurchaseBot(inMainNav: Bool = false) {
+    private func openPurchaseBot(inMainNav: Bool) {
+        guard inMainNav, AorusLicenseAccess.isAllowed else { return }
         NotificationCenter.default.post(
             name: NSNotification.Name("aorusgram.openPurchaseBotInApp"),
             object: nil,

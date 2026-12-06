@@ -1,4 +1,8 @@
 import Foundation
+
+enum AorusRealityManager {
+    static func pluginWebProxyRoute() -> (required: Bool, port: UInt16?) { (false, nil) }
+}
 import UIKit
 
 // Stand-ins for what `AorusPluginControllers.swift` borrows from Telegram, so that file can

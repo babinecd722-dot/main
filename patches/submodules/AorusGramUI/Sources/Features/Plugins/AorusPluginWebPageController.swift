@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import UIKit
 import WebKit
 import Display
@@ -14,15 +15,8 @@ import AorusGram
 // a website. Long-pressing a link does not bring up the system's link menu either, since that
 // menu leads with the address.
 //
-// Cookies, local storage and IndexedDB live in the app's default website data store, which is
-// on disk: a site signed into once is still signed in the next time a plugin opens it, after a
-// relaunch too, and every page a plugin opens shares that one session.
-//
-// What the page cannot do from in here is anything the plugin could not do from outside it: a
-// main-frame navigation to a host on the plugin blocklist — loopback, the private ranges, the
-// app's own control plane — is refused, as the first address was. A Telegram link opens in
-// Telegram, and a link to another app (tel:, mailto:, the App Store) is handed to the system,
-// but only when the person tapped it, never because a page redirected itself there.
+// Each page has an isolated WebKit session. Leaving the web view for Telegram or another
+// application requires a user tap while the page is visible.
 //
 // In a tab of the bottom bar the page is the root of that tab: it has nowhere to go back to and
 // never closes, and what the site says its unread count is — through the Badging API
@@ -38,6 +32,8 @@ final class AorusPluginWebPageController: ViewController {
     private let refreshControl = UIRefreshControl()
     private var errorView: AorusPluginWebPageErrorView?
     private var observations: [NSKeyValueObservation] = []
+    private var proxyObserver: NSObjectProtocol?
+    private var appliedProxyRoute: (required: Bool, port: UInt16?)?
     private var progress: CGFloat = 0
     private var contentFrame: CGRect = .zero
     private let badgeHandler = AorusPluginWebPageBadgeHandler()
@@ -78,10 +74,10 @@ final class AorusPluginWebPageController: ViewController {
     })();
     """
 
-    /// Every page shares one session, so this is the one place the configuration is decided.
+    /// A page keeps its own session for as long as that page is open.
     private static func makeConfiguration() -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = WKWebsiteDataStore.default()
+        configuration.websiteDataStore = WKWebsiteDataStore.nonPersistent()
         configuration.allowsInlineMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = []
         // The web view's own user agent ends at "Mobile/15E148", which a good many sites read
@@ -134,6 +130,7 @@ final class AorusPluginWebPageController: ViewController {
 
     deinit {
         observations.forEach { $0.invalidate() }
+        if let proxyObserver { NotificationCenter.default.removeObserver(proxyObserver) }
         if let webView {
             webView.stopLoading()
             webView.navigationDelegate = nil
@@ -248,8 +245,13 @@ final class AorusPluginWebPageController: ViewController {
             self?.progressChanged(CGFloat(webView.estimatedProgress))
         })
 
+        proxyObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("aorusgram_proxy_config_updated"), object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.proxyRouteChanged()
+        }
         displayNodeDidLoad()
-        webView.load(URLRequest(url: initialURL))
+        reloadPage()
     }
 
     override func containerLayoutUpdated(_ layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
@@ -315,19 +317,53 @@ final class AorusPluginWebPageController: ViewController {
         })
     }
 
+    private func configureProxy(for webView: WKWebView, route: (required: Bool, port: UInt16?)) -> Bool {
+        if appliedProxyRoute?.required == route.required, appliedProxyRoute?.port == route.port {
+            if #available(iOS 17.0, *) { return !route.required || route.port != nil }
+            return !route.required
+        }
+        appliedProxyRoute = route
+        if #available(iOS 17.0, *) {
+            if route.required, let port = NWEndpoint.Port(rawValue: route.port ?? 38_190) {
+                let proxy = ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: port))
+                webView.configuration.websiteDataStore.proxyConfigurations = [proxy]
+                return route.port != nil
+            }
+            webView.configuration.websiteDataStore.proxyConfigurations = []
+        }
+        return !route.required
+    }
+
+    private func proxyRouteChanged() {
+        let route = AorusRealityManager.pluginWebProxyRoute()
+        guard let webView, appliedProxyRoute?.required != route.required || appliedProxyRoute?.port != route.port else { return }
+        webView.stopLoading()
+        if configureProxy(for: webView, route: route) {
+            reloadPage()
+        } else {
+            webView.loadHTMLString("", baseURL: nil)
+            showError()
+        }
+    }
+
     @objc private func reloadPage() {
         hideError()
-        if let webView {
-            if webView.url == nil {
-                webView.load(URLRequest(url: initialURL))
-            } else {
-                webView.reload()
-            }
+        guard let webView else { return }
+        guard configureProxy(for: webView, route: AorusRealityManager.pluginWebProxyRoute()) else {
+            refreshControl.endRefreshing()
+            showError()
+            return
+        }
+        if webView.url?.scheme == "https" || webView.url?.scheme == "http" {
+            webView.reload()
+        } else {
+            webView.load(URLRequest(url: initialURL))
         }
     }
 
     fileprivate func didFinishLoading() {
         refreshControl.endRefreshing()
+        guard let webView, configureProxy(for: webView, route: AorusRealityManager.pluginWebProxyRoute()) else { return }
         hideError()
     }
 
@@ -377,21 +413,20 @@ final class AorusPluginWebPageController: ViewController {
     // MARK: - Navigation decisions
 
     fileprivate func decide(_ action: WKNavigationAction) -> WKNavigationActionPolicy {
-        guard let url = action.request.url, let scheme = url.scheme?.lowercased() else { return .allow }
+        guard let url = action.request.url, let scheme = url.scheme?.lowercased() else { return .cancel }
+        if scheme == "http" || scheme == "https", let webView,
+           !configureProxy(for: webView, route: AorusRealityManager.pluginWebProxyRoute()) { return .cancel }
         if Self.isTelegramLink(url) {
-            // A chat, a bot or a prompt opens over the app, so only for a tap, or for a page the
-            // person is looking at. A page loading in a tab nobody has opened does not get to
-            // redirect itself into Telegram.
-            if action.navigationType == .linkActivated || (action.targetFrame?.isMainFrame != false && viewIfLoaded?.window != nil) {
+            if action.navigationType == .linkActivated, action.sourceFrame.isMainFrame,
+               action.targetFrame?.isMainFrame != false, viewIfLoaded?.window != nil {
                 openTelegramLink(url)
             }
             return .cancel
         }
         switch scheme {
         case "http", "https":
-            if action.targetFrame?.isMainFrame != false, let host = url.host, AorusPluginSandbox.isBlocked(host: host) {
-                return .cancel
-            }
+            guard let host = url.host, url.user == nil, url.password == nil,
+                  !AorusPluginSandbox.isBlocked(host: host) else { return .cancel }
             return .allow
         case "about", "data", "blob", "javascript":
             return .allow

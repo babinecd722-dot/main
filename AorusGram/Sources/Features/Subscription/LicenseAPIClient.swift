@@ -43,6 +43,10 @@ final class LicenseAPIClient {
 
     func activate(code: String, telegramUserId: Int64?,
                   completion: @escaping (Result<LicenseResponse, LicenseError>) -> Void) {
+        guard AorusLicenseAccess.isDeviceEligible else {
+            completion(.failure(.server("device_ineligible")))
+            return
+        }
         var body = baseBody(telegramUserId: telegramUserId)
         body["code"] = code
         post(path: "/license/activate", body: body, completion: completion)
@@ -53,7 +57,7 @@ final class LicenseAPIClient {
             switch result {
             case .success(let response):
                 guard (200..<300).contains(response.statusCode) else {
-                    let policy = LicenseResponse(json: response.object)
+                    let policy = LicenseResponse(json: response.object, proof: response.proof)
                     if response.statusCode == 426, policy.status == .clientOutdated {
                         DispatchQueue.main.async {
                             NotificationCenter.default.post(
@@ -98,7 +102,7 @@ final class LicenseAPIClient {
             case .failure(let error):
                 completion(.failure(error))
             case .success(let response):
-                let parsed = LicenseResponse(json: response.object)
+                let parsed = LicenseResponse(json: response.object, proof: response.proof)
                 if !(200..<300).contains(response.statusCode) {
                     // A revoked build is a signed, authoritative policy verdict. Treat
                     // unsigned/forged 426 responses as network errors in signedPost.
@@ -131,6 +135,7 @@ final class LicenseAPIClient {
     private struct SignedJSONResponse {
         let statusCode: Int
         let object: [String: Any]
+        let proof: LicenseResponseProof?
     }
 
     // One signing/verification pipeline for every license API operation. The body is
@@ -142,8 +147,11 @@ final class LicenseAPIClient {
         guard LicenseKeyProvider.isProvisioned, AorusBuildKeyProvider.isProvisioned else {
             completion(.failure(.notProvisioned)); return
         }
-        guard AorusEnvGuard.enforceBeforeRequest() else {
+        guard DeviceFingerprint.isIdentityAvailable, AorusEnvGuard.enforceBeforeRequest() else {
             completion(.failure(.network)); return
+        }
+        guard path != "/license/activate" || AorusLicenseAccess.isDeviceEligible else {
+            completion(.failure(.server("device_ineligible"))); return
         }
         guard let url = URL(string: SubscriptionConfig.baseURLString + path) else {
             completion(.failure(.network)); return
@@ -219,19 +227,21 @@ final class LicenseAPIClient {
             // Inert until a public key is provisioned; a forged/corrupted signature is
             // treated as a network failure so it never grants access, while a
             // legitimate device still keeps its valid offline grace.
+            let proof: LicenseResponseProof?
             switch LicenseResponseVerifier.verify(bodyData: data,
                                                   headers: http.allHeaderFields,
                                                   requestNonce: nonce) {
-            case .ok:
-                break
+            case let .ok(verified):
+                proof = verified
             case .unsigned:
+                proof = nil
                 if SubscriptionConfig.requireSignedResponse {
                     completion(.failure(.network)); return
                 }
             case .invalid:
                 completion(.failure(.network)); return
             }
-            completion(.success(SignedJSONResponse(statusCode: http.statusCode, object: object)))
+            completion(.success(SignedJSONResponse(statusCode: http.statusCode, object: object, proof: proof)))
         }
         task.resume()
     }

@@ -1,4 +1,5 @@
 import Foundation
+import AorusGram
 import UIKit
 import Display
 import AccountContext
@@ -139,6 +140,7 @@ public final class AorusClipboardHistory {
     /// history changed.
     @discardableResult
     public static func captureCurrent() -> Bool {
+        guard AorusLicenseAccess.isAllowed else { return false }
         let pb = UIPasteboard.general
         guard let text = pb.string ?? pb.url?.absoluteString,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -150,6 +152,7 @@ public final class AorusClipboardHistory {
     /// Insert `text` at the front of the history, de-duplicating and capping the list.
     @discardableResult
     public static func add(_ text: String) -> Bool {
+        guard AorusLicenseAccess.isAllowed else { return false }
         let value = String(text.prefix(maxEntryCharacters))
         guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return false
@@ -167,6 +170,7 @@ public final class AorusClipboardHistory {
     }
 
     public static func entries() -> [String] {
+        guard AorusLicenseAccess.isAllowed else { return [] }
         storageLock.lock()
         defer { storageLock.unlock() }
         return loadLocked().map(\.text)

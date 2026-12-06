@@ -1,5 +1,31 @@
 import Foundation
 import CryptoKit
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+func aorusIsLoopbackProxyHost(_ host: String) -> Bool {
+    let normalized = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".[]"))
+    if normalized == "localhost" || normalized.hasSuffix(".localhost") { return true }
+    var ipv4 = in_addr()
+    if inet_aton(normalized, &ipv4) != 0 {
+        let address = UInt32(bigEndian: ipv4.s_addr)
+        return address == 0 || address >> 24 == 127
+    }
+    var ipv6 = in6_addr()
+    guard inet_pton(AF_INET6, normalized, &ipv6) == 1 else { return false }
+    return withUnsafeBytes(of: &ipv6) { bytes in
+        let mapped = bytes.prefix(10).allSatisfy { $0 == 0 } && bytes[10] == 255 && bytes[11] == 255
+        let compatible = bytes.prefix(12).allSatisfy { $0 == 0 }
+        if mapped || compatible {
+            let suffix = bytes.suffix(4)
+            return bytes[12] == 127 || (suffix.dropLast().allSatisfy { $0 == 0 } && bytes[15] <= 1)
+        }
+        return false
+    }
+}
 
 /// One proxy server the user brought themselves, and the Xray configuration it turns into.
 ///
@@ -2271,7 +2297,7 @@ public enum AorusVlessLink {
         guard let port = Int(portPart), (1 ... 65_535).contains(port) else { return nil }
         let host = hostPart.trimmingCharacters(in: .whitespaces).lowercased()
         guard !host.isEmpty, host.count <= 255 else { return nil }
-        guard host != "0.0.0.0", host != "::", host != "localhost", !host.hasPrefix("127.") else {
+        guard !aorusIsLoopbackProxyHost(host) else {
             // A loopback dial target would point the outbound at our own inbound.
             return nil
         }

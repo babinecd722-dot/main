@@ -2579,78 +2579,62 @@ def patch_ghost_mode_proactive_offline(tg: Path) -> None:
 
 
 def patch_ghost_mode_block_read(tg: Path) -> None:
-    """Block read-receipt sync (messages.readHistory / channels.readHistory)
-    when Ghost Mode is on.
-
-    Patched file: submodules/TelegramCore/Sources/State/SynchronizePeerReadState.swift
-
-    `synchronizePeerReadState(...)` is the main pipeline that pushes read state
-    to the server. It returns Signal<Never, PeerReadStateValidationError>.
-
-    CRITICAL FIX (v2): The previous implementation returned .complete() which
-    caused an infinite CPU loop and app crash when sending messages with ghost
-    mode on. Root cause:
-      ManagedSynchronizePeerReadStates.update() is driven by
-      postbox.synchronizePeerReadStatesView(). When the push operation "completes"
-      (our .complete() early return), update() removes the active operation and
-      re-checks the postbox view — which still shows the pending push (because we
-      never actually fulfilled it server-side). This restarts the operation, which
-      immediately completes again, creating an infinite tight loop on the queue
-      that the watchdog kills as a crash.
-
-    Fix: return a signal that NEVER completes. The active operation stays in
-    ManagedSynchronizePeerReadStates.activeOperations forever (until session end),
-    so update() sees it as "already in progress" and does nothing on subsequent
-    calls. No loop, no crash.
-
-    sentinel v2: invalidates old v1 injection that used the crashing .complete().
-    """
+    """Pause outgoing receipts while keeping incoming read state and the queue alive."""
     path = tg / "submodules/TelegramCore/Sources/State/SynchronizePeerReadState.swift"
     if not path.is_file():
         print("BlockRead: SynchronizePeerReadState.swift not found, skip")
         return
-
     t = path.read_text(encoding="utf-8")
-    sentinel = "// AorusGram: block read receipts v2"
+    sentinel = "// AorusGram: pause outgoing read receipts while ghost mode is active"
     if sentinel in t:
-        print("BlockRead: already injected (v2)")
         return
-
-    # Strip any old v1 injection that used the crashing .complete() return
-    old_sentinel = "// AorusGram: block read receipts"
-    if old_sentinel in t and sentinel not in t:
-        t = t.replace(
-            "    " + old_sentinel + "\n"
-            "    if UserDefaults.standard.bool(forKey: \"aorusgram_ghost_mode\") {\n"
-            "        return .complete()\n"
-            "    }",
-            "",
-            1,
-        )
-        print("BlockRead: removed crashing v1 guard")
-
     anchor = (
         "func synchronizePeerReadState(network: Network, postbox: Postbox, "
         "stateManager: AccountStateManager, peerId: PeerId, push: Bool, validate: Bool) "
         "-> Signal<Never, PeerReadStateValidationError> {"
     )
     if anchor not in t:
-        print("BlockRead: synchronizePeerReadState anchor not found — skipped")
-        return
-
-    # Return a signal that hangs forever — keeps the op "active" in the caller's
-    # activeOperations dict so update() never re-queues. No CPU loop, no crash.
-    guard = (
-        anchor + "\n"
-        "    " + sentinel + "\n"
-        + _aorus_ghost_active_swift("read") +
-        "    if aorusGhostActive {\n"
-        "        return Signal { _ in ActionDisposable {} }\n"
-        "    }"
+        raise RuntimeError("BlockRead: synchronizePeerReadState anchor not found")
+    expression = _aorus_ghost_active_swift("read")
+    old_guard = (
+        "\n    // AorusGram: block read receipts v2\n"
+        + expression
+        + "    if aorusGhostActive {\n        return Signal { _ in ActionDisposable {} }\n    }"
     )
-    t = t.replace(anchor, guard, 1)
-    path.write_text(t, encoding="utf-8")
-    print("BlockRead: injected non-completing guard in synchronizePeerReadState (v2)")
+    if old_guard not in t and "// AorusGram: block read receipts v2" in t:
+        a = t.index("\n    // AorusGram: block read receipts v2", t.index(anchor))
+        b = t.index("\n    // A channel", a)
+        t = t[:a] + t[b:]
+    else:
+        t = t.replace(old_guard, "", 1)
+
+    body = (
+        anchor + "\n    " + sentinel + "\n"
+        "    func holdsReadReceipts() -> Bool {\n"
+        + "".join("    " + line for line in expression.splitlines(keepends=True))
+        + """        return aorusGhostActive
+    }
+    if push && holdsReadReceipts() {
+        let resume = Signal<Bool, NoError> { subscriber in
+            let observer = NotificationCenter.default.addObserver(
+                forName: UserDefaults.didChangeNotification, object: nil, queue: nil
+            ) { _ in
+                subscriber.putNext(!holdsReadReceipts())
+            }
+            subscriber.putNext(!holdsReadReceipts())
+            return ActionDisposable { NotificationCenter.default.removeObserver(observer) }
+        }
+        return resume
+        |> filter { $0 }
+        |> take(1)
+        |> castError(PeerReadStateValidationError.self)
+        |> mapToSignal { _ in
+            synchronizePeerReadState(network: network, postbox: postbox, stateManager: stateManager, peerId: peerId, push: push, validate: validate)
+        }
+    }"""
+    )
+    path.write_text(t.replace(anchor, body, 1), encoding="utf-8")
+    print("BlockRead: installed resumable pause for outgoing receipts")
 
 
 def patch_chat_context_menu_translate_transcribe(tg: Path) -> None:
@@ -5008,20 +4992,7 @@ def patch_link_protection_open_url(tg: Path) -> None:
 
 
 def patch_app_delegate_open_purchase_bot(tg: Path) -> None:
-    """Open the purchase bot INSIDE AorusGram, above the lock screen.
-
-    The branded build only registers the aorusgram:// scheme (tg:// removed), so the
-    old UIApplication.open(tg://…/https://t.me/…) escaped to Safari. Instead, when the
-    license gate posts `aorusgram.openPurchaseBotInApp`, we build a fresh Telegram
-    NavigationController, resolve the bot via the in-app URL handler
-    (openExternalUrl, forceExternal: false), and present it modally on the TOPMOST
-    window — which is the gate's lock window. The result: while the subscription is
-    expired only the bot chat is reachable; dismissing it returns to the lock.
-
-    Signatures verified against Telegram-iOS release-12.9.2 (SharedAccountContext.
-    openExternalUrl, OpenURLContext.generic, NavigationController(mode:theme:),
-    NavigationControllerTheme(presentationTheme:)).
-    """
+    """Open the purchase bot in the existing navigation of a licensed session."""
     path = tg / "submodules/TelegramUI/Sources/AppDelegate.swift"
     if not path.is_file():
         print("OpenPurchaseBot: AppDelegate.swift not found, skip")
@@ -5036,54 +5007,17 @@ def patch_app_delegate_open_purchase_bot(tg: Path) -> None:
         "\n        " + sentinel + "\n"
         "        NotificationCenter.default.addObserver(forName: NSNotification.Name(\"aorusgram.openPurchaseBotInApp\"),\n"
         "            object: nil, queue: .main) { [weak self] note in\n"
-        "            let aorusBotUrl = (note.userInfo?[\"url\"] as? String) ?? \"https://t.me/AorusGram_bot?start=buy\"\n"
-        "            let aorusRequestedMainNav = (note.userInfo?[\"mainNav\"] as? NSNumber)?.boolValue ?? false\n"
-        "            let aorusMainNav = aorusRequestedMainNav && AorusLicenseAccess.isAllowed\n"
-        "            guard let app = self?.contextValue else {\n"
-        "                if let u = URL(string: aorusBotUrl) { UIApplication.shared.open(u, options: [:], completionHandler: nil) }\n"
-        "                return\n"
-        "            }\n"
+        '            guard (note.userInfo?["mainNav"] as? NSNumber)?.boolValue == true,\n'
+        "                  AorusLicenseAccess.isAllowed, let app = self?.contextValue else { return }\n"
         "            let aorusPresentationData = app.context.sharedContext.currentPresentationData.with { $0 }\n"
-        "            // Active user: open the bot as a normal chat in the EXISTING main\n"
-        "            // navigation (reliable, like tapping a t.me link — no browser, no\n"
-        "            // fragile present over Telegram's custom main window).\n"
-        "            if aorusMainNav {\n"
-        "                app.context.sharedContext.openExternalUrl(\n"
-        "                    context: app.context,\n"
-        "                    urlContext: .generic,\n"
-        "                    url: aorusBotUrl,\n"
-        "                    forceExternal: false,\n"
-        "                    presentationData: aorusPresentationData,\n"
-        "                    navigationController: app.rootController,\n"
-        "                    dismissInput: {})\n"
-        "                return\n"
-        "            }\n"
-        "            // Locked: open the bot ABOVE the lock as the only reachable screen.\n"
-        "            let aorusBotNav = NavigationController(mode: .single, theme: NavigationControllerTheme(presentationTheme: aorusPresentationData.theme))\n"
-        "            // A page sheet keeps the lock visible (dimmed) behind it and gives a\n"
-        "            // built-in swipe-down to return to the lock — only the bot is usable.\n"
-        "            aorusBotNav.modalPresentationStyle = .pageSheet\n"
-        "            // Topmost non-hidden window == the license gate's lock window.\n"
-        "            let aorusTopWindow = UIApplication.shared.connectedScenes\n"
-        "                .compactMap { $0 as? UIWindowScene }\n"
-        "                .flatMap { $0.windows }\n"
-        "                .filter { !$0.isHidden }\n"
-        "                .max(by: { $0.windowLevel < $1.windowLevel })\n"
-        "            var aorusPresenter = aorusTopWindow?.rootViewController\n"
-        "            while let aorusNext = aorusPresenter?.presentedViewController { aorusPresenter = aorusNext }\n"
-        "            // Present FIRST, then open the bot in the completion — the nav must be\n"
-        "            // in the window hierarchy before the chat is pushed, otherwise the push\n"
-        "            // is dropped and an empty (black) navigation is left on screen.\n"
-        "            aorusPresenter?.present(aorusBotNav, animated: true, completion: {\n"
-        "                app.context.sharedContext.openExternalUrl(\n"
-        "                    context: app.context,\n"
-        "                    urlContext: .generic,\n"
-        "                    url: aorusBotUrl,\n"
-        "                    forceExternal: false,\n"
-        "                    presentationData: aorusPresentationData,\n"
-        "                    navigationController: aorusBotNav,\n"
-        "                    dismissInput: {})\n"
-        "            })\n"
+        "            app.context.sharedContext.openExternalUrl(\n"
+        "                context: app.context,\n"
+        "                urlContext: .generic,\n"
+        '                url: "https://t.me/AorusGram_bot?start=buy",\n'
+        "                forceExternal: false,\n"
+        "                presentationData: aorusPresentationData,\n"
+        "                navigationController: app.rootController,\n"
+        "                dismissInput: {})\n"
         "        }\n"
     )
 
@@ -24105,8 +24039,9 @@ def patch_action_confirmation(tg: Path) -> None:
                 (
                     "    public func requestCall(peerId: EnginePeer.Id, isVideo: Bool, completion: @escaping () -> Void) {\n",
                     "    public func requestCall(peerId: EnginePeer.Id, isVideo: Bool, completion: @escaping () -> Void) {\n"
-                    "        aorusConfirmCall(self, isVideo: isVideo, parentController: nil) { [weak self] in // AorusGram: Action confirmation\n"
-                    "            self?.aorusPerformRequestCall(peerId: peerId, isVideo: isVideo, completion: completion)\n"
+                    "        aorusConfirmCall(self, isVideo: isVideo, parentController: nil, cancelled: completion) { [weak self] in // AorusGram: Action confirmation\n"
+                    "            guard let self else { completion(); return }\n"
+                    "            self.aorusPerformRequestCall(peerId: peerId, isVideo: isVideo, completion: completion)\n"
                     "        }\n"
                     "    }\n"
                     "\n"

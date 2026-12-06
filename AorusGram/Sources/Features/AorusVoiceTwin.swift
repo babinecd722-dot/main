@@ -8,6 +8,7 @@ import AorusVoiceDSP
 public final class AorusVoiceTwin {
     public static let shared = AorusVoiceTwin()
 
+    private let processorLock = NSLock()
     private let processor: OpaquePointer?
     private var enabled = false
     private var preset: Int32 = 0
@@ -27,6 +28,8 @@ public final class AorusVoiceTwin {
     }
 
     public func reset() {
+        processorLock.lock()
+        defer { processorLock.unlock() }
         AorusVoiceDSPReset(self.processor)
         self.lastTimestamp = nil
         self.lastSettingsRead = -.infinity
@@ -63,9 +66,10 @@ public final class AorusVoiceTwin {
     /// ManagedAudioRecorder captures packed native-endian Int16 PCM at 48 kHz.
     public func processBuffer(_ buffer: AudioBuffer) {
         guard buffer.mNumberChannels == 1, buffer.mDataByteSize % 2 == 0,
-              let raw = buffer.mData, self.prepare(sampleRate: 48000.0, channels: 1) else {
-            return
-        }
+              let raw = buffer.mData else { return }
+        processorLock.lock()
+        defer { processorLock.unlock() }
+        guard self.prepare(sampleRate: 48000.0, channels: 1) else { return }
         AorusVoiceDSPProcessInt16(self.processor, raw.assumingMemoryBound(to: Int16.self), Int(buffer.mDataByteSize) / 2)
     }
 
@@ -99,7 +103,6 @@ public final class AorusVoiceTwin {
               asbd.mBytesPerFrame == asbd.mChannelsPerFrame * (asbd.mBitsPerChannel / 8),
               (asbd.mBitsPerChannel == 16 && asbd.mFormatFlags & kAudioFormatFlagIsSignedInteger != 0 && asbd.mFormatFlags & kAudioFormatFlagIsFloat == 0)
                 || (asbd.mBitsPerChannel == 32 && asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0 && asbd.mFormatFlags & kAudioFormatFlagIsSignedInteger == 0),
-              self.prepare(sampleRate: asbd.mSampleRate, channels: asbd.mChannelsPerFrame),
               let block = CMSampleBufferGetDataBuffer(sampleBuffer) else {
             return
         }
@@ -113,6 +116,9 @@ public final class AorusVoiceTwin {
               CMSampleBufferGetNumSamples(sampleBuffer) == total / Int(asbd.mBytesPerFrame) else {
             return
         }
+        processorLock.lock()
+        defer { processorLock.unlock() }
+        guard self.prepare(sampleRate: asbd.mSampleRate, channels: asbd.mChannelsPerFrame) else { return }
         let timestamp = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
         if timestamp.isFinite {
             if let lastTimestamp = self.lastTimestamp, !Self.continues(from: lastTimestamp, to: timestamp, sampleRate: asbd.mSampleRate) {

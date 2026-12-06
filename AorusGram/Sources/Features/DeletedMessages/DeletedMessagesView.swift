@@ -49,8 +49,16 @@ struct DeletedMessagesView: View {
             ToolbarItem(placement: .destructiveAction) {
                 if !messages.isEmpty {
                     Button(role: .destructive) {
-                        DeletedMessagesCache.shared.clearAll()
-                        reload()
+                        isLoading = true
+                        let accountKey = DeletedMessagesCache.accountKey(forStoragePath: accountStoragePath)
+                        DeletedMessagesCache.shared.clearHistory(accountKey: accountKey, peerId: peerId) { succeeded in
+                            if succeeded {
+                                reload()
+                            } else {
+                                isLoading = false
+                                isUnavailable = true
+                            }
+                        }
                     } label: {
                         AorusSystemSymbol("trash")
                     }

@@ -1359,9 +1359,8 @@ await aorus.files.createPlugin('Example.aorusplugin',
     { name: 'Example', summary: 'Пример', version: '1.0.0', author: 'Автор' });
 await aorus.files.share('Example.aorusplugin');
 await aorus.files.send('me', 'Example.aorusplugin');
-const installed = await aorus.files.installPlugin('Example.aorusplugin');
+await aorus.files.installPlugin('Example.aorusplugin');
 await aorus.files.exportPlugin('Current.aorusplugin');
-await aorus.files.exportPlugin('Copy.aorusplugin', installed.pluginId);
 ```
 
 `createPlugin` создаёт совместимый `.aorusplugin` с исходником и метаданными, без установки.
@@ -1372,7 +1371,7 @@ await aorus.files.exportPlugin('Copy.aorusplugin', installed.pluginId);
 `installPlugin` и `exportPlugin` требуют `appCustomization`. Импорт принимает
 `.aorusplugin` или JavaScript до 2 МБ и создаёт новую выключенную установку. Ответ:
 `{ pluginId, name, enabled: false }`. Включение выполняется через обычный экран плагина.
-`exportPlugin` сохраняет текущий плагин либо плагин по `pluginId`. Экспорт содержит код
+`exportPlugin` сохраняет только вызывающий плагин. Экспорт содержит код
 и метаданные; разрешения, локальные настройки и хранилище установки в него не входят.
 
 В справочнике клиента кнопка в правом верхнем углу отправляет `Plugins_Documentation.md`
@@ -1473,22 +1472,21 @@ cookies, сохранённых паролей и кеша. Авторизаци
 
 ```js
 await aorus.network.configure({
-    access: 'all',
-    hosts: ['localhost', '127.0.0.1', '[::1]', '*.example.com'],
-    ports: [8080, 443],
+    access: 'public',
+    hosts: ['*.example.com'],
+    ports: [443],
     redirects: 'sameOrigin'
 });
 const profile = await aorus.network.profile();
-const check = await aorus.network.check('http://localhost:8080/status');
+const check = await aorus.network.check('https://api.example.com/status');
 if (check.allowed) {
-    console.log((await aorus.http.get('http://localhost:8080/status')).text());
+    console.log((await aorus.http.get('https://api.example.com/status')).text());
 }
 await aorus.network.reset();
 ```
 
 `access: 'public'` — профиль по умолчанию: имя должно резолвиться в публичные адреса.
-`access: 'all'` включает localhost, локальную сеть и остальные адреса. Домены AorusGram
-не исключаются из общей сети. Запросы используют собственные заголовки плагина;
+Внутренние сервисы AorusGram, loopback и локальная сеть исключены. Запросы используют собственные заголовки плагина;
 подписи лицензии и ключи клиента к ним не добавляются.
 
 `hosts` — до 64 имён. Точное имя включает только этот хост; `*.example.com` включает
@@ -2770,12 +2768,10 @@ const changed = await aorus.tree.mutate('UILabel[name=title]', { color: 'FF3B30'
 
 ### Objective-C
 
-`aorus.objc.cls`, `inst`, `call`, `get`, `set` и `ivar` дают ограниченный доступ к классам
-UIKit и Foundation. Объект передаётся плагину как непрозрачный хэндл, а не адрес; вызов
-принимает не больше двух аргументов; классы, селекторы и свойства, связанные с сессией,
-ключами, файлами и самой средой выполнения, недоступны при любых разрешениях. Всё, что
-можно сделать через `tree`, `ui` или другой раздел этого документа, лучше делать там — это
-стабильный контракт, а внутренние классы меняются от версии к версии Telegram.
+`aorus.objc.cls` и `inst` выдают хэндлы для `UIApplication`, `UIScreen` и `UIDevice`.
+Через `call`, `get` и `ivar` доступны параметры экрана, категория размера текста,
+модель устройства и версия ОС. Хэндл действует в выдавшем его плагине, пока тот запущен.
+Для изменения поддерживаемых элементов интерфейса используйте `tree` и `ui`.
 
 ## 31. Утилиты
 

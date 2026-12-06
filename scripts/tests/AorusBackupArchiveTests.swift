@@ -353,6 +353,15 @@ private func migratesTheLegacyFormat() {
 private enum AorusBackupArchiveTests {
     static func main() {
         roundTrips()
+        let key = SymmetricKey(size: .bits256)
+        let prefix = Data("settings-prefix".utf8)
+        let url = scratch.appendingPathComponent("prefixed.archive")
+        var iterator = sample.makeIterator()
+        _ = try! AorusBackupArchive.write(to: url, key: key, limits: limits, prefix: prefix) { iterator.next() }
+        var entries = [AorusBackupArchive.Entry]()
+        try! AorusBackupArchive.read(url: url, key: key, limits: limits, prefix: prefix) { entries.append($0) }
+        precondition(entries.map(\.path) == sample.map(\.path))
+        rejects(url, key: key, "prefixed archives must not open as ordinary account archives")
         refusesASwappedPath()
         refusesASwappedBody()
         refusesADeletedEntry()

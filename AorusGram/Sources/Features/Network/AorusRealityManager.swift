@@ -1230,6 +1230,20 @@ public final class AorusRealityManager {
         postProxyUpdate()
     }
 
+    /// The route to use for isolated plugin web sessions, bound to this process.
+    public static func pluginWebProxyRoute() -> (required: Bool, port: UInt16?) {
+        guard let store = UserDefaults(suiteName: suiteName) else { return (true, nil) }
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let requirement = store.dictionary(forKey: requirementKey)
+        let required = (requirement?["pid"] as? NSNumber)?.int32Value == pid
+            ? (requirement?["required"] as? NSNumber)?.boolValue ?? true : true
+        let endpoint = store.dictionary(forKey: endpointKey)
+        guard (endpoint?["pid"] as? NSNumber)?.int32Value == pid,
+              let value = (endpoint?["port"] as? NSNumber)?.intValue,
+              let port = UInt16(exactly: value), port > 0 else { return (required, nil) }
+        return (required, port)
+    }
+
     private func endpointForCurrentProcess() -> Int? {
         guard let endpoint = UserDefaults(suiteName: Self.suiteName)?.dictionary(forKey: Self.endpointKey),
               let pid = endpoint["pid"] as? NSNumber,

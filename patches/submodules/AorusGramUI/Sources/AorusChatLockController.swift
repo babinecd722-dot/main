@@ -145,6 +145,7 @@ private enum ChatLockEntry: ItemListNodeEntry {
                     args.setPeerIdWithRevealedOptions(previous, current)
                 },
                 removePeer: { peerId in
+            guard !AorusChatLock.settingsRequireAuth(accountId: accountId) else { unlockSettings(); return }
                     args.removePeer(peerId)
                 }
             )
@@ -193,6 +194,21 @@ public func aorusChatLockController(context: AccountContext) -> ViewController {
 
     let peerIdsPromise = ValuePromise<[Int64]>(AorusChatLock.lockedPeerIds(accountId: accountId), ignoreRepeated: true)
     let actionsDisposable = DisposableSet()
+    let needsAuthorization = ValuePromise(AorusChatLock.settingsRequireAuth(accountId: accountId), ignoreRepeated: true)
+    func updateAuthorization() {
+        needsAuthorization.set(AorusChatLock.settingsRequireAuth(accountId: accountId))
+    }
+    for name in [AorusChatLock.changedNotification, UIApplication.didBecomeActiveNotification] {
+        let observer = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+            updateAuthorization()
+        }
+        actionsDisposable.add(ActionDisposable { NotificationCenter.default.removeObserver(observer) })
+    }
+    func unlockSettings() {
+        AorusChatLock.authenticate(accountId: accountId, reason: aorusL("Разблокировать настройки защиты чатов", "Unlock Chat Protection settings")) { _ in
+            updateAuthorization()
+        }
+    }
 
     var pushControllerImpl: ((ViewController) -> Void)?
     var presentAlertImpl: ((UIAlertController) -> Void)?
@@ -200,6 +216,7 @@ public func aorusChatLockController(context: AccountContext) -> ViewController {
     let arguments = ChatLockArguments(
         context: context,
         setEnabled: { value in
+            guard !AorusChatLock.settingsRequireAuth(accountId: accountId) else { unlockSettings(); return }
             if value && !AorusChatLock.isBiometryAvailable() {
                 let alert = UIAlertController(
                     title: nil,
@@ -213,11 +230,12 @@ public func aorusChatLockController(context: AccountContext) -> ViewController {
             AorusChatLock.setEnabled(value, accountId: accountId)
             updateState { current in
                 var next = current
-                next.isEnabled = value
+                next.isEnabled = AorusChatLock.isEnabled(accountId: accountId)
                 return next
             }
         },
         addChats: {
+            guard !AorusChatLock.settingsRequireAuth(accountId: accountId) else { unlockSettings(); return }
             // Private chats and groups only — channels (and secret chats, which already have
             // their own protection) are excluded per the feature brief.
             let selectionController = context.sharedContext.makePeerSelectionController(PeerSelectionControllerParams(
@@ -276,17 +294,20 @@ public func aorusChatLockController(context: AccountContext) -> ViewController {
     let signal = combineLatest(
         aorusSettingsPresentationData(context),
         statePromise.get(),
-        peersSignal
+        peersSignal,
+        needsAuthorization.get()
     )
     |> deliverOnMainQueue
-    |> map { presentationData, state, peers -> (ItemListControllerState, (ItemListNodeState, Any)) in
-        let entries = chatLockEntries(state: state, peers: peers, presentationData: presentationData)
+    |> map { presentationData, state, peers, needsAuthorization -> (ItemListControllerState, (ItemListNodeState, Any)) in
+        let entries = needsAuthorization ? [] : chatLockEntries(state: state, peers: peers, presentationData: presentationData)
 
         let controllerState = ItemListControllerState(
             presentationData: ItemListPresentationData(presentationData),
             title: .text(aorusL("Защита чатов", "Chat Protection")),
             leftNavigationButton: nil,
-            rightNavigationButton: nil,
+            rightNavigationButton: needsAuthorization ? ItemListNavigationButton(
+                content: .text(aorusL("Открыть", "Unlock")), style: .bold, enabled: true, action: unlockSettings
+            ) : nil,
             backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back)
         )
         let listState = ItemListNodeState(

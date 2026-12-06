@@ -3,9 +3,14 @@ load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
 swift_library(
     name = "AorusGramUI",
     module_name = "AorusGramUI",
-    srcs = glob([
-        "Sources/**/*.swift",
-    ]),
+    srcs = glob(
+        ["Sources/**/*.swift"],
+        exclude = [
+            "Sources/AntiSpoofManager.swift",
+            "Sources/Core/AorusGramBootstrap.swift",
+            "Sources/Features/DeletedMessages/DeletedMessagesCache.swift",
+        ],
+    ),
     # Telegram’s deployment target is below iOS 14; SwiftUI uses .toolbar / ToolbarItem (14+).
     copts = ["-Xfrontend", "-disable-availability-checking"],
     # No sdk_frameworks here: this rules_swift removed the attribute from

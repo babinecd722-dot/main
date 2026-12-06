@@ -76,7 +76,7 @@ public final class AntiSpoofManager {
     // updateDeleteMessages. Кэш других клиентов фиксирует decoy.
     // «Edited» badge видно не более ~50ms (скорость сети) — незаметно.
     public func prepareDelete(messageId: Int64, peerId: Int64, completion: @escaping () -> Void) {
-        guard antiSpoofDeleted else { completion(); return }
+        guard AorusLicenseAccess.isAllowed, antiSpoofDeleted else { completion(); return }
 
         // Запускаем edit и delete одновременно
         NotificationCenter.default.post(
@@ -118,7 +118,7 @@ public final class AntiSpoofManager {
     private var persistScheduled = false
 
     public func recordActivity(peerId: Int64, kind: ActivityKind) {
-        guard antiSpoofOnline else { return }
+        guard AorusLicenseAccess.isAllowed, UserDefaults.standard.bool(forKey: "aorusgram_antispoof_online") else { return }
         activityQueue.async { [weak self] in
             guard let self else { return }
             let record = PeerActivityRecord(peerId: peerId, kind: kind, date: Date())

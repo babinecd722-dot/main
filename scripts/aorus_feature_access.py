@@ -103,9 +103,9 @@ def patch(tg: Path) -> None:
             # the asynchronous Postbox write, including "restore original".
             text = re.sub(r'(transaction -> Void in\n)([ \t]+)(transaction\.updateMessage\((?:editMessage\.messageId|aorusEditMid),)',
                           r'\1\2guard ' + BRIDGE + r'.isAllowed else { return }\n\2\3', text)
-        if text == original:
-            continue
         module = "AorusGram" if ui else "AorusFeatureAccess"
+        if text == original and (ui or f"import {module}\n" not in text):
+            continue
         if not re.search(r'^import ' + module + r'$', text, re.M):
             text = "import " + module + "\n" + text
         _wire(tg, source, module)

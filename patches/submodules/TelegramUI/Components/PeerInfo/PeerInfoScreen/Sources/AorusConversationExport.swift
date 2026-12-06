@@ -1,4 +1,5 @@
 import Foundation
+import AorusFeatureAccess
 import UIKit
 import Display
 import Postbox
@@ -25,6 +26,7 @@ public enum AorusConversationExport {
 
     // Entry point invoked from the profile "…" menu item.
     public static func start(context: AccountContext, peer: EnginePeer, parentController: ViewController?) {
+        guard AorusProtectedAccess.isAllowed else { return }
         let isRu = self.isRu
         let chatTitle = self.peerName(peer._asPeer()) ?? (aorusL("Чат", "Chat"))
         let myName = aorusL("Вы", "You")
@@ -47,6 +49,7 @@ public enum AorusConversationExport {
         |> deliverOnMainQueue
 
         let _ = signal.start(next: { viewData in
+            guard AorusProtectedAccess.isAllowed else { return }
             let messages = viewData.0.entries.map { $0.message }.sorted(by: { lhs, rhs in
                 if lhs.timestamp != rhs.timestamp {
                     return lhs.timestamp < rhs.timestamp

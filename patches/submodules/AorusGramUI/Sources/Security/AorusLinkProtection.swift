@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import UIKit
 import AorusGram
@@ -6,6 +7,7 @@ public enum AorusLinkProtection {
     private static let enabledKey = "aorusgram_link_protection_enabled"
     private static let redirectsKey = "aorusgram_link_protection_redirects"
     private static let blockFilesKey = "aorusgram_link_protection_block_files"
+    private static let allowLock = NSLock()
     private static var allowedOnce = Set<String>()
 
     // ru/en are templates, not finished text. The scheme, TLD, brand or extension is
@@ -62,15 +64,14 @@ public enum AorusLinkProtection {
     }
 
     public static func consumeAllowed(_ raw: String) -> Bool {
-        let key = canonicalKey(raw)
-        if allowedOnce.contains(key) {
-            allowedOnce.remove(key)
-            return true
-        }
-        return false
+        allowLock.lock()
+        defer { allowLock.unlock() }
+        return allowedOnce.remove(canonicalKey(raw)) != nil
     }
 
     public static func allowOnce(_ raw: String) {
+        allowLock.lock()
+        defer { allowLock.unlock() }
         allowedOnce.insert(canonicalKey(raw))
     }
 
@@ -153,12 +154,22 @@ public enum AorusLinkProtection {
         let url = URL(string: parseSource)
         let components = URLComponents(string: parseSource)
         let scheme = (declared ?? components?.scheme ?? url?.scheme ?? "").lowercased()
-        let host = (components?.host ?? url?.host ?? "").lowercased()
+        let authority = parseSource.range(of: "://").map { range in
+            parseSource[range.upperBound...].prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+        }
+        let rawHostAndPort = authority?.split(separator: "@", omittingEmptySubsequences: false).last ?? ""
+        let rawHost = rawHostAndPort.first == "["
+            ? rawHostAndPort.prefix { $0 != "]" }.dropFirst()
+            : rawHostAndPort.prefix { $0 != ":" }
+        let parsedHost = components?.host ?? url?.host ?? String(rawHost)
+        let host = (parsedHost.removingPercentEncoding ?? parsedHost).lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".[ ]"))
         // Decoded, so that `.%6dobileconfig` is examined as `.mobileconfig`. Percent
         // encoding is the sender's choice and iOS decodes it before acting on it; reading
         // the encoded form meant the extension list could be stepped around by spelling
         // one letter differently.
-        let encodedPath = components?.percentEncodedPath ?? url?.path ?? ""
+        let rawPath = authority.map { String(parseSource[$0.endIndex...].prefix { $0 != "?" && $0 != "#" }) } ?? ""
+        let encodedPath = components?.percentEncodedPath ?? url?.path ?? rawPath
         let path = encodedPath.removingPercentEncoding ?? encodedPath
         var risks: [Risk] = []
 
@@ -187,7 +198,7 @@ public enum AorusLinkProtection {
             ))
         }
 
-        if containsNonASCII(host) {
+        if containsNonASCII(host) || containsNonASCII(rawHost.removingPercentEncoding ?? String(rawHost)) {
             risks.append(Risk(
                 ru: "домен содержит не ASCII-символы",
                 en: "domain contains non-ASCII characters",
@@ -203,7 +214,7 @@ public enum AorusLinkProtection {
             ))
         }
 
-        if hasCredentials(raw: trimmed, host: host) {
+        if components?.user != nil || authority?.contains("@") == true {
             risks.append(Risk(
                 ru: "в ссылке есть скрытая часть перед доменом",
                 en: "link contains a hidden credential part before the domain",
@@ -248,8 +259,12 @@ public enum AorusLinkProtection {
             risks.append(brandRisk)
         }
 
-        let fileExtension = path.split(separator: ".").last.map { String($0).lowercased() } ?? ""
-        if dangerousExtensions.contains(fileExtension) {
+        let riskyExtensions = path.split(separator: "/").compactMap { component -> String? in
+            let name = component.prefix { $0 != ";" }
+            guard let dot = name.lastIndex(of: ".") else { return nil }
+            return name[name.index(after: dot)...].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+        if let fileExtension = riskyExtensions.first(where: { dangerousExtensions.contains($0) }) {
             risks.append(Risk(
                 ru: "ссылка ведёт на потенциально опасный файл .%@",
                 en: "link points to a potentially dangerous .%@ file",
@@ -262,7 +277,7 @@ public enum AorusLinkProtection {
     }
 
     private static func canonicalKey(_ raw: String) -> String {
-        return raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func topController() -> UIViewController? {
@@ -324,32 +339,14 @@ public enum AorusLinkProtection {
         return hasLatin && hasCyrillic
     }
 
-    private static func hasCredentials(raw: String, host: String) -> Bool {
-        guard !host.isEmpty, let schemeRange = raw.range(of: "://") else {
-            return false
-        }
-        let afterScheme = raw[schemeRange.upperBound...]
-        guard let slash = afterScheme.firstIndex(of: "/") else {
-            return afterScheme.contains("@")
-        }
-        return afterScheme[..<slash].contains("@")
-    }
-
     private static func isIPAddress(_ host: String) -> Bool {
-        let parts = host.split(separator: ".")
-        guard parts.count == 4 else {
-            return false
-        }
-        return parts.allSatisfy { part in
-            guard let value = Int(part), value >= 0, value <= 255 else {
-                return false
-            }
-            return true
-        }
+        var ipv4 = in_addr()
+        var ipv6 = in6_addr()
+        return host.withCString { inet_aton($0, &ipv4) != 0 || inet_pton(AF_INET6, $0, &ipv6) == 1 }
     }
 
     private static func isShortener(_ host: String) -> Bool {
-        return shorteners.contains(host) || shorteners.contains(host.replacingOccurrences(of: "www.", with: ""))
+        return shorteners.contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
     private static func containsRedirectParameter(components: URLComponents?, raw: String) -> Bool {

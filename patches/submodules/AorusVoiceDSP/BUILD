@@ -6,6 +6,6 @@ objc_library(
     srcs = ["Sources/AorusVoiceDSP.cpp", "Sources/AorusVoiceDSPKernel.hpp"],
     hdrs = ["PublicHeaders/AorusVoiceDSP.h"],
     includes = ["PublicHeaders"],
-    copts = ["-std=c++17"],
+    copts = ["-std=c++17", "-fvisibility=hidden", "-fvisibility-inlines-hidden", "-fstack-protector-strong"],
     visibility = ["//visibility:public"],
 )

@@ -1,4 +1,5 @@
 import Foundation
+import AorusFeatureAccess
 import Postbox
 import SwiftSignalKit
 
@@ -103,7 +104,7 @@ public enum AorusEditHistory {
     /// Records the new version of an incoming message when the edit is real, and answers
     /// whether the text changed, for those who listen for edits.
     static func capture(transaction: Transaction, basePath: String, previous: Message?, updated: StoreMessage) -> Edit? {
-        guard let previous = previous else {
+        guard AorusProtectedAccess.isAllowed, let previous = previous else {
             return nil
         }
         let url = self.fileURL(basePath: basePath, messageId: previous.id)
@@ -115,7 +116,7 @@ public enum AorusEditHistory {
         // delivery is about to replace that text, so the versions are kept first.
         let legacy = self.splitLegacy(text: previous.text, entities: self.entities(previous.attributes))
         let previousEdit = self.editDate(previous.attributes)
-        if versions.isEmpty, let legacy = legacy {
+        if AorusProtectedAccess.boolPreference("aorusgram_feature_edited_messages", default: true), versions.isEmpty, let legacy = legacy {
             let editedAt = previousEdit?.date ?? previous.timestamp
             var restored = [AorusEditVersion(text: legacy.olderTexts[0], entities: [], date: previous.timestamp)]
             for text in legacy.olderTexts.dropFirst() {
@@ -142,7 +143,7 @@ public enum AorusEditHistory {
         UserDefaults.standard.removeObject(forKey: "aorusgram_orig_text_" + suffix)
         UserDefaults.standard.removeObject(forKey: "aorusgram_orig_type_" + suffix)
 
-        let enabled = (UserDefaults.standard.object(forKey: "aorusgram_feature_edited_messages") as? Bool) ?? true
+        let enabled = AorusProtectedAccess.boolPreference("aorusgram_feature_edited_messages", default: true)
         let isBot = (transaction.getPeer(previous.id.peerId) as? TelegramUser)?.botInfo != nil
         if enabled, previous.flags.contains(.Incoming), !isBot {
             if versions.isEmpty {

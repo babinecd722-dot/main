@@ -449,7 +449,7 @@ public final class AorusAIClient {
     }
 
     fileprivate func signedRequest(method: String, path: String, body: Data, contentType: String?, accept: String?) -> URLRequest? {
-        guard AorusLicenseAccess.isAllowed,
+        guard DeviceFingerprint.isIdentityAvailable, AorusLicenseAccess.isAllowed,
               AorusEnvGuard.enforceBeforeRequest() else { return nil }
         guard path.hasPrefix("/"),
               let url = URL(string: path, relativeTo: Self.baseURL)?.absoluteURL,
@@ -675,9 +675,16 @@ private final class AorusAIStreamOperation: NSObject, URLSessionDataDelegate, UR
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: queue)
-        self.session = session
         let task = session.dataTask(with: request)
+        lock.lock()
+        guard !completed else {
+            lock.unlock()
+            session.invalidateAndCancel()
+            return
+        }
+        self.session = session
         self.task = task
+        lock.unlock()
         task.resume()
     }
 
@@ -685,7 +692,11 @@ private final class AorusAIStreamOperation: NSObject, URLSessionDataDelegate, UR
         lock.lock()
         let task = self.task
         lock.unlock()
-        task?.cancel()
+        if let task {
+            task.cancel()
+        } else {
+            finish(.failure(.cancelled))
+        }
     }
 
     private var backgroundAssertion: UIBackgroundTaskIdentifier = .invalid
@@ -695,7 +706,10 @@ private final class AorusAIStreamOperation: NSObject, URLSessionDataDelegate, UR
             DispatchQueue.main.async { [weak self] in self?.beginBackgroundAssertion() }
             return
         }
-        guard backgroundAssertion == .invalid else { return }
+        lock.lock()
+        let mayBegin = !completed
+        lock.unlock()
+        guard mayBegin, backgroundAssertion == .invalid else { return }
         backgroundAssertion = UIApplication.shared.beginBackgroundTask(withName: "AorusAITurn") { [weak self] in
             // Out of time. Release the assertion ourselves rather than being killed for
             // holding it; the turn's own completion still runs if the socket outlives this.

@@ -25,7 +25,7 @@ import CryptoKit
 //
 // SECURITY: never log the body, the signature, or the key material.
 enum LicenseResponseVerifier {
-    enum Verdict { case ok, unsigned, invalid }
+    enum Verdict { case ok(LicenseResponseProof), unsigned, invalid }
 
     // Header names — keep verbatim in sync with the server.
     private static let hSign = "X-Aorus-Resp-Sign"   // hex Ed25519 signature (64 bytes → 128 hex)
@@ -40,24 +40,26 @@ enum LicenseResponseVerifier {
         let pubHex = SubscriptionConfig.responseSigningPublicKeyHex
         guard !pubHex.isEmpty else { return .unsigned }   // not provisioned yet
 
-        guard let sigHex = header(headers, hSign), !sigHex.isEmpty,
-              let tsStr  = header(headers, hTs),
-              let ts     = TimeInterval(tsStr) else {
-            return .unsigned                              // server did not sign
+        guard let signature = header(headers, hSign), let timestamp = header(headers, hTs) else {
+            return .unsigned
         }
+        let proof = LicenseResponseProof(body: bodyData, timestamp: timestamp, signature: signature, requestNonce: requestNonce)
+        guard isValid(proof), let serverTime = TimeInterval(timestamp) else { return .invalid }
+        LicenseClock.observe(serverTime: serverTime)
+        return .ok(proof)
+    }
 
-        // message = ts \n requestNonce \n sha256Hex(body)
-        let bodySha = LicenseCrypto.sha256Hex(bodyData)
-        let message = Data((tsStr + "\n" + requestNonce + "\n" + bodySha).utf8)
-        let keyData = LicenseCrypto.hexDecode(pubHex)
-        let sigData = LicenseCrypto.hexDecode(sigHex)
-
-        guard let pub = try? Curve25519.Signing.PublicKey(rawRepresentation: keyData) else {
-            return .invalid
-        }
-        guard pub.isValidSignature(sigData, for: message) else { return .invalid }
-        LicenseClock.observe(serverTime: ts)
-        return .ok
+    /// Verifies persisted data without changing the clock used for online requests.
+    static func isValid(_ proof: LicenseResponseProof) -> Bool {
+        guard proof.signature.utf8.count == 128, proof.requestNonce.utf8.count == 32,
+              proof.timestamp.count <= 16, let ts = Int64(proof.timestamp),
+              ts > 0, ts < 32_503_680_000, proof.body.count <= 2 * 1024 * 1024,
+              let key = try? Curve25519.Signing.PublicKey(
+                rawRepresentation: LicenseCrypto.hexDecode(SubscriptionConfig.responseSigningPublicKeyHex)
+              ) else { return false }
+        let hash = LicenseCrypto.sha256Hex(proof.body)
+        let message = Data((proof.timestamp + "\n" + proof.requestNonce + "\n" + hash).utf8)
+        return key.isValidSignature(LicenseCrypto.hexDecode(proof.signature), for: message)
     }
 
     // HTTP header names are case-insensitive; allHeaderFields preserves server casing.
@@ -90,7 +92,7 @@ enum LicenseClock {
     /// tolerated skew, which is when a refused request is worth sending once more.
     @discardableResult
     static func observe(serverTime: TimeInterval) -> Bool {
-        guard serverTime > 0 else { return false }
+        guard serverTime.isFinite, serverTime > 0, serverTime < 32_503_680_000 else { return false }
         let measured = serverTime - Date().timeIntervalSince1970
         lock.lock()
         defer { lock.unlock() }

@@ -1,4 +1,5 @@
 import Foundation
+import AorusFeatureAccess
 import TelegramCore
 
 // AorusGram: a base text style applied to every message you send.
@@ -22,6 +23,7 @@ public enum AorusAutoFormat {
 
     public static var style: String {
         get {
+            guard AorusProtectedAccess.isAllowed else { return off }
             let stored = UserDefaults.standard.string(forKey: styleKey) ?? off
             return styles.contains(stored) ? stored : off
         }

@@ -53,6 +53,12 @@ enum AorusL10nTable {
     ]
 
     private static let it: [String: String] = [
+        "Password": "Password",
+        "Confirm password": "Conferma password",
+        "At least 12 characters. Required to load the backup.": "Almeno 12 caratteri. Necessaria per caricare il backup.",
+        "Check the password.": "Controlla la password.",
+        "Legacy backups restore appearance only.": "I vecchi backup ripristinano solo l’aspetto.",
+        "Unlock": "Sblocca",
         "News Feed": "Feed di notizie",
         "Refresh Wall": "Aggiorna bacheca",
         "Mark All as Read": "Segna tutto come letto",
@@ -1323,6 +1329,12 @@ enum AorusL10nTable {
     ]
 
     private static let pl: [String: String] = [
+        "Password": "Hasło",
+        "Confirm password": "Potwierdź hasło",
+        "At least 12 characters. Required to load the backup.": "Co najmniej 12 znaków. Hasło jest wymagane do wczytania kopii.",
+        "Check the password.": "Sprawdź hasło.",
+        "Legacy backups restore appearance only.": "Starsze kopie przywracają tylko wygląd.",
+        "Unlock": "Odblokuj",
         "News Feed": "Kanał aktualności",
         "Refresh Wall": "Odśwież tablicę",
         "Mark All as Read": "Oznacz wszystko jako przeczytane",
@@ -2593,6 +2605,12 @@ enum AorusL10nTable {
     ]
 
     private static let nl: [String: String] = [
+        "Password": "Wachtwoord",
+        "Confirm password": "Bevestig wachtwoord",
+        "At least 12 characters. Required to load the backup.": "Minstens 12 tekens. Nodig om de back-up te laden.",
+        "Check the password.": "Controleer het wachtwoord.",
+        "Legacy backups restore appearance only.": "Oude back-ups herstellen alleen de weergave.",
+        "Unlock": "Ontgrendelen",
         "News Feed": "Nieuwsfeed",
         "Refresh Wall": "Muur vernieuwen",
         "Mark All as Read": "Alles als gelezen markeren",
@@ -3863,6 +3881,12 @@ enum AorusL10nTable {
     ]
 
     private static let ca: [String: String] = [
+        "Password": "Contrasenya",
+        "Confirm password": "Confirma la contrasenya",
+        "At least 12 characters. Required to load the backup.": "Com a mínim 12 caràcters. Cal per carregar la còpia.",
+        "Check the password.": "Comprova la contrasenya.",
+        "Legacy backups restore appearance only.": "Les còpies antigues només restauren l’aspecte.",
+        "Unlock": "Desbloqueja",
         "News Feed": "Fil de notícies",
         "Refresh Wall": "Actualitza el mur",
         "Mark All as Read": "Marca-ho tot com a llegit",
@@ -5133,6 +5157,12 @@ enum AorusL10nTable {
     ]
 
     private static let id: [String: String] = [
+        "Password": "Kata sandi",
+        "Confirm password": "Konfirmasi kata sandi",
+        "At least 12 characters. Required to load the backup.": "Minimal 12 karakter. Diperlukan untuk memuat cadangan.",
+        "Check the password.": "Periksa kata sandi.",
+        "Legacy backups restore appearance only.": "Cadangan lama hanya memulihkan tampilan.",
+        "Unlock": "Buka kunci",
         "News Feed": "Linimasa berita",
         "Refresh Wall": "Muat ulang dinding",
         "Mark All as Read": "Tandai semua sebagai sudah dibaca",
@@ -6403,6 +6433,12 @@ enum AorusL10nTable {
     ]
 
     private static let ms: [String: String] = [
+        "Password": "Kata laluan",
+        "Confirm password": "Sahkan kata laluan",
+        "At least 12 characters. Required to load the backup.": "Sekurang-kurangnya 12 aksara. Diperlukan untuk memuatkan sandaran.",
+        "Check the password.": "Semak kata laluan.",
+        "Legacy backups restore appearance only.": "Sandaran lama hanya memulihkan rupa.",
+        "Unlock": "Buka kunci",
         "News Feed": "Suapan berita",
         "Refresh Wall": "Muat semula dinding",
         "Mark All as Read": "Tandakan semua sebagai sudah dibaca",
@@ -7673,6 +7709,12 @@ enum AorusL10nTable {
     ]
 
     private static let be: [String: String] = [
+        "Password": "Пароль",
+        "Confirm password": "Пацвердзіце пароль",
+        "At least 12 characters. Required to load the backup.": "Не менш за 12 сімвалаў. Патрэбны для загрузкі копіі.",
+        "Check the password.": "Праверце пароль.",
+        "Legacy backups restore appearance only.": "Старыя копіі аднаўляюць толькі афармленне.",
+        "Unlock": "Разблакіраваць",
         "News Feed": "Стужка навін",
         "Refresh Wall": "Абнавіць сцяну",
         "Mark All as Read": "Пазначыць усё як прачытанае",
@@ -8943,6 +8985,12 @@ enum AorusL10nTable {
     ]
 
     private static let uz: [String: String] = [
+        "Password": "Parol",
+        "Confirm password": "Parolni tasdiqlang",
+        "At least 12 characters. Required to load the backup.": "Kamida 12 ta belgi. Zaxira nusxasini yuklash uchun kerak.",
+        "Check the password.": "Parolni tekshiring.",
+        "Legacy backups restore appearance only.": "Eski nusxalar faqat ko‘rinishni tiklaydi.",
+        "Unlock": "Qulfni ochish",
         "News Feed": "Yangiliklar tasmasi",
         "Refresh Wall": "Devorni yangilash",
         "Mark All as Read": "Hammasini o‘qilgan deb belgilash",
@@ -10213,6 +10261,12 @@ enum AorusL10nTable {
     ]
 
     private static let ko: [String: String] = [
+        "Password": "암호",
+        "Confirm password": "암호 확인",
+        "At least 12 characters. Required to load the backup.": "12자 이상. 백업을 불러올 때 필요합니다.",
+        "Check the password.": "암호를 확인하세요.",
+        "Legacy backups restore appearance only.": "이전 백업은 외관만 복원합니다.",
+        "Unlock": "잠금 해제",
         "News Feed": "뉴스 피드",
         "Refresh Wall": "담벼락 새로 고침",
         "Mark All as Read": "모두 읽음으로 표시",
@@ -11483,6 +11537,12 @@ enum AorusL10nTable {
     ]
 
     private static let ar: [String: String] = [
+        "Password": "كلمة المرور",
+        "Confirm password": "تأكيد كلمة المرور",
+        "At least 12 characters. Required to load the backup.": "12 حرفًا على الأقل. مطلوبة لتحميل النسخة الاحتياطية.",
+        "Check the password.": "تحقق من كلمة المرور.",
+        "Legacy backups restore appearance only.": "النسخ القديمة تستعيد المظهر فقط.",
+        "Unlock": "إلغاء القفل",
         "News Feed": "موجز الأخبار",
         "Refresh Wall": "تحديث الحائط",
         "Mark All as Read": "تحديد الكل كمقروء",
@@ -12753,6 +12813,12 @@ enum AorusL10nTable {
     ]
 
     private static let fa: [String: String] = [
+        "Password": "گذرواژه",
+        "Confirm password": "تأیید گذرواژه",
+        "At least 12 characters. Required to load the backup.": "حداقل ۱۲ نویسه. برای بارگیری نسخه پشتیبان لازم است.",
+        "Check the password.": "گذرواژه را بررسی کنید.",
+        "Legacy backups restore appearance only.": "نسخه‌های قدیمی فقط ظاهر را بازیابی می‌کنند.",
+        "Unlock": "باز کردن قفل",
         "News Feed": "خوراک اخبار",
         "Refresh Wall": "به‌روزرسانی دیوار",
         "Mark All as Read": "علامت‌گذاری همه به‌عنوان خوانده‌شده",
@@ -14023,6 +14089,12 @@ enum AorusL10nTable {
     ]
 
     private static let kk: [String: String] = [
+        "Password": "Құпиясөз",
+        "Confirm password": "Құпиясөзді растаңыз",
+        "At least 12 characters. Required to load the backup.": "Кемінде 12 таңба. Сақтық көшірмені жүктеу үшін қажет.",
+        "Check the password.": "Құпиясөзді тексеріңіз.",
+        "Legacy backups restore appearance only.": "Ескі көшірмелер тек безендіруді қалпына келтіреді.",
+        "Unlock": "Құлыпты ашу",
         "News Feed": "Жаңалықтар таспасы",
         "Refresh Wall": "Қабырғаны жаңарту",
         "Mark All as Read": "Барлығын оқылған деп белгілеу",
@@ -15293,6 +15365,12 @@ enum AorusL10nTable {
     ]
 
     private static let zhHans: [String: String] = [
+        "Password": "密码",
+        "Confirm password": "确认密码",
+        "At least 12 characters. Required to load the backup.": "至少 12 个字符。载入备份时需要此密码。",
+        "Check the password.": "请检查密码。",
+        "Legacy backups restore appearance only.": "旧备份只能恢复外观设置。",
+        "Unlock": "解锁",
         "News Feed": "新闻动态",
         "Refresh Wall": "刷新墙",
         "Mark All as Read": "全部标记为已读",
@@ -16564,6 +16642,12 @@ enum AorusL10nTable {
 
 
     private static let zhHant: [String: String] = [
+        "Password": "密碼",
+        "Confirm password": "確認密碼",
+        "At least 12 characters. Required to load the backup.": "至少 12 個字元。載入備份時需要此密碼。",
+        "Check the password.": "請檢查密碼。",
+        "Legacy backups restore appearance only.": "舊備份只能還原外觀設定。",
+        "Unlock": "解鎖",
         "News Feed": "新聞動態",
         "Refresh Wall": "重新整理牆",
         "Mark All as Read": "全部標記為已讀",
@@ -17834,6 +17918,12 @@ enum AorusL10nTable {
     ]
 
     private static let ja: [String: String] = [
+        "Password": "パスワード",
+        "Confirm password": "パスワードを確認",
+        "At least 12 characters. Required to load the backup.": "12文字以上。バックアップの読み込みに必要です。",
+        "Check the password.": "パスワードを確認してください。",
+        "Legacy backups restore appearance only.": "旧形式のバックアップは外観のみ復元します。",
+        "Unlock": "ロックを解除",
         "News Feed": "ニュースフィード",
         "Refresh Wall": "ウォールを更新",
         "Mark All as Read": "すべて既読にする",
@@ -19104,6 +19194,12 @@ enum AorusL10nTable {
     ]
 
     private static let fi: [String: String] = [
+        "Password": "Salasana",
+        "Confirm password": "Vahvista salasana",
+        "At least 12 characters. Required to load the backup.": "Vähintään 12 merkkiä. Tarvitaan varmuuskopion lataamiseen.",
+        "Check the password.": "Tarkista salasana.",
+        "Legacy backups restore appearance only.": "Vanhat varmuuskopiot palauttavat vain ulkoasun.",
+        "Unlock": "Avaa lukitus",
         "News Feed": "Uutissyöte",
         "Refresh Wall": "Päivitä seinä",
         "Mark All as Read": "Merkitse kaikki luetuiksi",
@@ -20374,6 +20470,12 @@ enum AorusL10nTable {
     ]
 
     private static let he: [String: String] = [
+        "Password": "סיסמה",
+        "Confirm password": "אימות סיסמה",
+        "At least 12 characters. Required to load the backup.": "לפחות 12 תווים. נדרשת לטעינת הגיבוי.",
+        "Check the password.": "יש לבדוק את הסיסמה.",
+        "Legacy backups restore appearance only.": "גיבויים ישנים משחזרים את המראה בלבד.",
+        "Unlock": "ביטול נעילה",
         "News Feed": "עדכוני חדשות",
         "Refresh Wall": "רענון הקיר",
         "Mark All as Read": "סימון הכול כנקרא",
@@ -21644,6 +21746,12 @@ enum AorusL10nTable {
     ]
 
     private static let hr: [String: String] = [
+        "Password": "Lozinka",
+        "Confirm password": "Potvrdite lozinku",
+        "At least 12 characters. Required to load the backup.": "Najmanje 12 znakova. Potrebna je za učitavanje sigurnosne kopije.",
+        "Check the password.": "Provjerite lozinku.",
+        "Legacy backups restore appearance only.": "Stare kopije vraćaju samo izgled.",
+        "Unlock": "Otključaj",
         "News Feed": "Novosti",
         "Refresh Wall": "Osvježi zid",
         "Mark All as Read": "Označi sve kao pročitano",
@@ -22914,6 +23022,12 @@ enum AorusL10nTable {
     ]
 
     private static let sr: [String: String] = [
+        "Password": "Лозинка",
+        "Confirm password": "Потврдите лозинку",
+        "At least 12 characters. Required to load the backup.": "Најмање 12 знакова. Потребна је за учитавање резервне копије.",
+        "Check the password.": "Проверите лозинку.",
+        "Legacy backups restore appearance only.": "Старе копије враћају само изглед.",
+        "Unlock": "Откључај",
         "News Feed": "Новости",
         "Refresh Wall": "Освежи зид",
         "Mark All as Read": "Означи све као прочитано",
@@ -24184,6 +24298,12 @@ enum AorusL10nTable {
     ]
 
     private static let cs: [String: String] = [
+        "Password": "Heslo",
+        "Confirm password": "Potvrďte heslo",
+        "At least 12 characters. Required to load the backup.": "Nejméně 12 znaků. Je nutné k načtení zálohy.",
+        "Check the password.": "Zkontrolujte heslo.",
+        "Legacy backups restore appearance only.": "Starší zálohy obnoví pouze vzhled.",
+        "Unlock": "Odemknout",
         "News Feed": "Přehled novinek",
         "Refresh Wall": "Obnovit zeď",
         "Mark All as Read": "Označit vše jako přečtené",
@@ -25454,6 +25574,12 @@ enum AorusL10nTable {
     ]
 
     private static let sk: [String: String] = [
+        "Password": "Heslo",
+        "Confirm password": "Potvrďte heslo",
+        "At least 12 characters. Required to load the backup.": "Aspoň 12 znakov. Je potrebné na načítanie zálohy.",
+        "Check the password.": "Skontrolujte heslo.",
+        "Legacy backups restore appearance only.": "Staršie zálohy obnovia iba vzhľad.",
+        "Unlock": "Odomknúť",
         "News Feed": "Prehľad noviniek",
         "Refresh Wall": "Obnoviť stenu",
         "Mark All as Read": "Označiť všetko ako prečítané",
@@ -26724,6 +26850,12 @@ enum AorusL10nTable {
     ]
 
     private static let ro: [String: String] = [
+        "Password": "Parolă",
+        "Confirm password": "Confirmă parola",
+        "At least 12 characters. Required to load the backup.": "Cel puțin 12 caractere. Necesară pentru încărcarea copiei de rezervă.",
+        "Check the password.": "Verifică parola.",
+        "Legacy backups restore appearance only.": "Copiile vechi restabilesc doar aspectul.",
+        "Unlock": "Deblochează",
         "News Feed": "Flux de știri",
         "Refresh Wall": "Reîmprospătează peretele",
         "Mark All as Read": "Marchează totul ca citit",
@@ -27994,6 +28126,12 @@ enum AorusL10nTable {
     ]
 
     private static let hu: [String: String] = [
+        "Password": "Jelszó",
+        "Confirm password": "Jelszó megerősítése",
+        "At least 12 characters. Required to load the backup.": "Legalább 12 karakter. A biztonsági mentés betöltéséhez kell.",
+        "Check the password.": "Ellenőrizd a jelszót.",
+        "Legacy backups restore appearance only.": "A régi mentések csak a megjelenést állítják vissza.",
+        "Unlock": "Feloldás",
         "News Feed": "Hírfolyam",
         "Refresh Wall": "Fal frissítése",
         "Mark All as Read": "Összes megjelölése olvasottként",
@@ -29264,6 +29402,12 @@ enum AorusL10nTable {
     ]
 
     private static let nb: [String: String] = [
+        "Password": "Passord",
+        "Confirm password": "Bekreft passord",
+        "At least 12 characters. Required to load the backup.": "Minst 12 tegn. Kreves for å laste inn sikkerhetskopien.",
+        "Check the password.": "Sjekk passordet.",
+        "Legacy backups restore appearance only.": "Eldre sikkerhetskopier gjenoppretter bare utseendet.",
+        "Unlock": "Lås opp",
         "News Feed": "Nyhetsstrøm",
         "Refresh Wall": "Oppdater veggen",
         "Mark All as Read": "Merk alt som lest",
@@ -30534,6 +30678,12 @@ enum AorusL10nTable {
     ]
 
     private static let sv: [String: String] = [
+        "Password": "Lösenord",
+        "Confirm password": "Bekräfta lösenord",
+        "At least 12 characters. Required to load the backup.": "Minst 12 tecken. Krävs för att läsa in säkerhetskopian.",
+        "Check the password.": "Kontrollera lösenordet.",
+        "Legacy backups restore appearance only.": "Äldre säkerhetskopior återställer bara utseendet.",
+        "Unlock": "Lås upp",
         "News Feed": "Nyhetsflöde",
         "Refresh Wall": "Uppdatera väggen",
         "Mark All as Read": "Markera alla som lästa",
@@ -31804,6 +31954,12 @@ enum AorusL10nTable {
     ]
 
     private static let vi: [String: String] = [
+        "Password": "Mật khẩu",
+        "Confirm password": "Xác nhận mật khẩu",
+        "At least 12 characters. Required to load the backup.": "Ít nhất 12 ký tự. Cần để tải bản sao lưu.",
+        "Check the password.": "Kiểm tra mật khẩu.",
+        "Legacy backups restore appearance only.": "Bản sao lưu cũ chỉ khôi phục giao diện.",
+        "Unlock": "Mở khóa",
         "News Feed": "Bảng tin",
         "Refresh Wall": "Làm mới tường",
         "Mark All as Read": "Đánh dấu tất cả là đã đọc",
@@ -33074,6 +33230,12 @@ enum AorusL10nTable {
     ]
 
     private static let uk: [String: String] = [
+        "Password": "Пароль",
+        "Confirm password": "Підтвердьте пароль",
+        "At least 12 characters. Required to load the backup.": "Щонайменше 12 символів. Потрібен для завантаження копії.",
+        "Check the password.": "Перевірте пароль.",
+        "Legacy backups restore appearance only.": "Старі копії відновлюють лише оформлення.",
+        "Unlock": "Розблокувати",
         "News Feed": "Стрічка новин",
         "Refresh Wall": "Оновити стіну",
         "Mark All as Read": "Позначити все як прочитане",
@@ -34353,6 +34515,12 @@ enum AorusL10nTable {
     ]
 
     private static let es: [String: String] = [
+        "Password": "Contraseña",
+        "Confirm password": "Confirma la contraseña",
+        "At least 12 characters. Required to load the backup.": "Al menos 12 caracteres. Se necesita para cargar la copia.",
+        "Check the password.": "Comprueba la contraseña.",
+        "Legacy backups restore appearance only.": "Las copias antiguas solo restauran la apariencia.",
+        "Unlock": "Desbloquear",
         "News Feed": "Noticias",
         "Refresh Wall": "Actualizar muro",
         "Mark All as Read": "Marcar todo como leído",
@@ -35632,6 +35800,12 @@ enum AorusL10nTable {
     ]
 
     private static let pt: [String: String] = [
+        "Password": "Palavra-passe",
+        "Confirm password": "Confirme a palavra-passe",
+        "At least 12 characters. Required to load the backup.": "Pelo menos 12 caracteres. Necessária para carregar a cópia.",
+        "Check the password.": "Verifique a palavra-passe.",
+        "Legacy backups restore appearance only.": "As cópias antigas restauram apenas a aparência.",
+        "Unlock": "Desbloquear",
         "News Feed": "Feed de notícias",
         "Refresh Wall": "Atualizar mural",
         "Mark All as Read": "Marcar tudo como lido",
@@ -36911,6 +37085,12 @@ enum AorusL10nTable {
     ]
 
     private static let de: [String: String] = [
+        "Password": "Passwort",
+        "Confirm password": "Passwort bestätigen",
+        "At least 12 characters. Required to load the backup.": "Mindestens 12 Zeichen. Zum Laden der Sicherung erforderlich.",
+        "Check the password.": "Passwort prüfen.",
+        "Legacy backups restore appearance only.": "Ältere Sicherungen stellen nur das Aussehen wieder her.",
+        "Unlock": "Entsperren",
         "News Feed": "Newsfeed",
         "Refresh Wall": "Pinnwand aktualisieren",
         "Mark All as Read": "Alles als gelesen markieren",
@@ -38190,6 +38370,12 @@ enum AorusL10nTable {
     ]
 
     private static let fr: [String: String] = [
+        "Password": "Mot de passe",
+        "Confirm password": "Confirmer le mot de passe",
+        "At least 12 characters. Required to load the backup.": "Au moins 12 caractères. Requis pour charger la sauvegarde.",
+        "Check the password.": "Vérifiez le mot de passe.",
+        "Legacy backups restore appearance only.": "Les anciennes sauvegardes ne restaurent que l’apparence.",
+        "Unlock": "Déverrouiller",
         "News Feed": "Fil d’actualité",
         "Refresh Wall": "Actualiser le mur",
         "Mark All as Read": "Tout marquer comme lu",
@@ -39469,6 +39655,12 @@ enum AorusL10nTable {
     ]
 
     private static let tr: [String: String] = [
+        "Password": "Parola",
+        "Confirm password": "Parolayı doğrula",
+        "At least 12 characters. Required to load the backup.": "En az 12 karakter. Yedeği yüklemek için gereklidir.",
+        "Check the password.": "Parolayı kontrol et.",
+        "Legacy backups restore appearance only.": "Eski yedekler yalnızca görünümü geri yükler.",
+        "Unlock": "Kilidi aç",
         "News Feed": "Haber Akışı",
         "Refresh Wall": "Duvarı yenile",
         "Mark All as Read": "Tümünü okundu olarak işaretle",

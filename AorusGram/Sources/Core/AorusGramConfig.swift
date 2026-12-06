@@ -8,7 +8,7 @@ import Foundation
 /// features or route a locked purchase flow into the main application.
 public enum AorusLicenseAccess {
     @inline(__always)
-    public static var canUnlock: Bool {
+    static var isDeviceEligible: Bool {
         guard AorusEnvGuard.enforceFeatureAccess(),
               LicenseKeyProvider.isProvisioned,
               AorusBuildKeyProvider.isProvisioned,
@@ -17,7 +17,12 @@ public enum AorusLicenseAccess {
               !AorusSessionCounter.shared.isTripped else {
             return false
         }
-        return LicenseStore.shared.effectiveOfflineStatus().allowsAppAccess
+        return true
+    }
+
+    @inline(__always)
+    public static var canUnlock: Bool {
+        return isDeviceEligible && LicenseStore.shared.effectiveOfflineStatus().allowsAppAccess
     }
 
     @inline(__always)

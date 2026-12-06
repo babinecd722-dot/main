@@ -358,6 +358,7 @@ public final class AorusPluginRuntimeManager {
             AorusPluginHookBroker.shared.removePlugin(id)
             // A socket that outlived its plugin is a connection nobody can see.
             AorusPluginNetworkBroker.shared.closeAll(pluginId: id)
+            AorusPluginObjCBridge.clear(pluginId: id)
             AorusPluginChatBridge.clearHeaderBadge(pluginId: id)
             AorusPluginEffectsRenderer.shared.stopAll(pluginId: id)
             currentHost()?.clearPluginState(id)
@@ -858,7 +859,7 @@ public final class AorusPluginRuntimeManager {
     /// source, its digest and the grants from disk each time was the cost of a toast; the
     /// answer is now read once per change to the store and kept until the store's generation
     /// moves, which it does before a change is announced.
-    fileprivate func isPermissionGranted(_ permission: AorusPluginPermission, pluginId: String) -> Bool {
+    func isPermissionGranted(_ permission: AorusPluginPermission, pluginId: String) -> Bool {
         guard AorusPluginEntitlement.isAllowed else { return false }
         let store = AorusPluginStore.shared
         // Read before the files, so what is kept can only ever be older than its label.
@@ -1568,15 +1569,10 @@ private final class AorusPluginTelegramHost: AorusPluginHostServices {
             completion(.failure(AorusPluginRequestError("URL is not available to plugins")))
             return
         }
-        // No DNS pre-check here, on purpose. It exists to stop a plugin reaching something
-        // on the local network *and reading the answer*, which is what `http.fetch` does.
-        // Opening a page hands it to the person; nothing comes back to the plugin. What the
-        // check did do was block on `getaddrinfo` before a link someone had just tapped — on
-        // a device whose traffic goes through this app's own tunnel, which is exactly when it
-        // fails. A guard that protects nothing and stops the button from working is not a
-        // guard. The scheme and the blocklist above still refuse tg://, file://, loopback,
-        // private ranges and the control plane, and the page itself goes on refusing them
-        // for every navigation after the first.
+        if AorusPluginWebPageController.isTelegramLink(parsed) {
+            pluginOpenTelegramLink(pluginId, url: url, completion: completion)
+            return
+        }
         DispatchQueue.main.async { [self] in
             guard self.pluginExecutionAllowed,
                   let navigation = self.topNavigationController() else {
@@ -1584,29 +1580,10 @@ private final class AorusPluginTelegramHost: AorusPluginHostServices {
                 return
             }
             let presentationData = self.context.sharedContext.currentPresentationData.with { $0 }
-            let openInTelegram: (URL) -> Void = { [weak self, weak navigation] link in
-                guard let self, let navigation else { return }
-                let presentationData = self.context.sharedContext.currentPresentationData.with { $0 }
-                self.context.sharedContext.openExternalUrl(
-                    context: self.context,
-                    urlContext: .generic,
-                    url: link.absoluteString,
-                    forceExternal: false,
-                    presentationData: presentationData,
-                    navigationController: navigation,
-                    dismissInput: {}
-                )
-            }
-            // A Telegram link is a chat, a channel or a bot, not a page, and goes where
-            // Telegram sends it. Everything else opens as a page of the app: Telegram's own
-            // resolver would hand it to Safari whenever the person's link setting says so,
-            // and a plugin's page is part of the plugin, not a link out of the app.
-            if AorusPluginWebPageController.isTelegramLink(parsed) {
-                openInTelegram(parsed)
-            } else {
-                let page = AorusPluginWebPageController(presentationData: presentationData, url: parsed, openTelegramLink: openInTelegram)
-                navigation.pushViewController(page)
-            }
+            let page = AorusPluginWebPageController(presentationData: presentationData, url: parsed, openTelegramLink: { [weak self] link in
+                self?.pluginOpenTelegramLink(pluginId, url: link.absoluteString, completion: { _ in })
+            })
+            navigation.pushViewController(page)
             completion(.success(()))
         }
     }
@@ -1631,6 +1608,7 @@ private final class AorusPluginTelegramHost: AorusPluginHostServices {
         }
         DispatchQueue.main.async {
             guard self.pluginExecutionAllowed,
+                  self.manager?.isPermissionGranted(.openChats, pluginId: pluginId) == true,
                   let navigation = self.topNavigationController() else {
                 completion(.failure(AorusPluginRequestError("Navigation is unavailable")))
                 return
@@ -2166,10 +2144,17 @@ private final class AorusPluginTelegramHost: AorusPluginHostServices {
                 disableUrlPreview: false,
                 scheduleInfoAttribute: nil
             )
-            let _ = signal.start(next: { result in
-                if case .done = result { completion(.success(())) }
-            }, error: { _ in
+            let finished = signal
+            |> filter { result in
+                if case .done = result { return true }
+                return false
+            }
+            |> take(1)
+            var succeeded = false
+            let _ = finished.start(next: { _ in succeeded = true }, error: { _ in
                 completion(.failure(AorusPluginRequestError("Telegram rejected the message edit")))
+            }, completed: {
+                completion(succeeded ? .success(()) : .failure(AorusPluginRequestError("Telegram did not confirm the edit")))
             })
         }
     }
@@ -2304,10 +2289,11 @@ private final class AorusPluginTelegramHost: AorusPluginHostServices {
                         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                         try FileManager.default.copyItem(at: URL(fileURLWithPath: source), to: temporary)
                     } catch {
+                        try? FileManager.default.removeItem(at: folder)
                         completion(.failure(AorusPluginRequestError((error as NSError).localizedDescription)))
                         return
                     }
-                    self.presentShare(items: [temporary]) { result in
+                    self.presentShare(items: [temporary], cleanup: { try? FileManager.default.removeItem(at: folder) }) { result in
                         completion(result.map { _ in ["requested": NSNumber(value: true)] })
                     }
                 }
@@ -2572,7 +2558,8 @@ private final class AorusPluginTelegramHost: AorusPluginHostServices {
             do {
                 if action == "files.exportPlugin" {
                     let targetId = payload["pluginId"] as? String ?? pluginId
-                    guard let name = payload["name"] as? String, let data = AorusPluginStore.shared.export(id: targetId) else { throw AorusPluginRequestError("No such plugin or destination") }
+                    guard targetId == pluginId else { throw AorusPluginRequestError("Plugins may export only their own bundle") }
+                    guard let name = payload["name"] as? String, let data = AorusPluginStore.shared.export(id: pluginId) else { throw AorusPluginRequestError("No such plugin or destination") }
                     try files.writeData(name, data: data)
                     completion(.success(try files.info(name) ?? [:])); return
                 }
@@ -2710,7 +2697,7 @@ private final class AorusPluginTelegramHost: AorusPluginHostServices {
                 )
                 completion(.success(["sites": AorusPluginPrelude.hookSites]))
             default:
-                completion(AorusPluginObjCBridge.perform(action: action, payload: payload))
+                completion(AorusPluginObjCBridge.perform(pluginId: pluginId, action: action, payload: payload))
             }
         }
     }
@@ -3301,7 +3288,7 @@ private final class AorusPluginTelegramHost: AorusPluginHostServices {
 
     func pluginAlert(_ pluginId: String, title: String, text: String?, completion: @escaping () -> Void) {
         guard manager?.isPermissionGranted(.dialogs, pluginId: pluginId) == true else { completion(); return }
-        DispatchQueue.main.async { self.presentAlert(title: title, text: text, actions: [("OK", .default, completion)]) }
+        DispatchQueue.main.async { self.presentAlert(title: title, text: text, actions: [("OK", .default, completion)], unavailable: completion) }
     }
 
     func pluginConfirm(_ pluginId: String, title: String, text: String?, ok: String?, cancel: String?, completion: @escaping (Bool) -> Void) {
@@ -3310,18 +3297,19 @@ private final class AorusPluginTelegramHost: AorusPluginHostServices {
             self.presentAlert(title: title, text: text, actions: [
                 (cancel ?? "Cancel", .cancel, { completion(false) }),
                 (ok ?? "OK", .default, { completion(true) })
-            ])
+            ], unavailable: { completion(false) })
         }
     }
 
     func pluginPrompt(_ pluginId: String, title: String, text: String?, placeholder: String?, defaultValue: String?, ok: String?, cancel: String?, completion: @escaping (String?) -> Void) {
         guard manager?.isPermissionGranted(.dialogs, pluginId: pluginId) == true else { completion(nil); return }
         DispatchQueue.main.async {
-            guard let presenter = self.topController() else { completion(nil); return }
+            guard let presenter = self.topController(), !(presenter is UIAlertController),
+                  presenter.presentedViewController == nil, presenter.viewIfLoaded?.window != nil else { completion(nil); return }
             let alert = UIAlertController(title: title, message: text, preferredStyle: .alert)
             alert.addTextField { field in field.placeholder = placeholder; field.text = defaultValue }
             alert.addAction(UIAlertAction(title: cancel ?? "Cancel", style: .cancel) { _ in completion(nil) })
-            alert.addAction(UIAlertAction(title: ok ?? "OK", style: .default) { _ in completion(alert.textFields?.first?.text) })
+            alert.addAction(UIAlertAction(title: ok ?? "OK", style: .default) { [weak alert] _ in completion(alert?.textFields?.first?.text) })
             presenter.present(alert, animated: true)
         }
     }
@@ -3513,8 +3501,9 @@ private final class AorusPluginTelegramHost: AorusPluginHostServices {
         return controller
     }
 
-    private func presentAlert(title: String?, text: String?, actions: [(String, UIAlertAction.Style, () -> Void)]) {
-        guard let presenter = topController() else { actions.last?.2(); return }
+    private func presentAlert(title: String?, text: String?, actions: [(String, UIAlertAction.Style, () -> Void)], unavailable: () -> Void) {
+        guard let presenter = topController(), !(presenter is UIAlertController),
+              presenter.presentedViewController == nil, presenter.viewIfLoaded?.window != nil else { unavailable(); return }
         let alert = UIAlertController(title: title, message: text, preferredStyle: .alert)
         for action in actions { alert.addAction(UIAlertAction(title: action.0, style: action.1) { _ in action.2() }) }
         presenter.present(alert, animated: true)

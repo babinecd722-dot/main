@@ -218,13 +218,10 @@ public struct AorusPluginMarketCard: Equatable {
         self.stats = stats
     }
 
-    /// Whether downloaded code is the code the Market approved for this card: the same size and
-    /// the same SHA-256, where the card states them. The host is not certificate-pinned, and
-    /// code is the one thing that must arrive exactly as it was reviewed.
+    /// Installation requires the digest of the reviewed source.
     public func matches(source: String) -> Bool {
-        if bytes > 0, source.utf8.count != bytes { return false }
-        if !sha256.isEmpty, AorusPluginStore.sourceDigest(source) != sha256 { return false }
-        return true
+        guard sha256.utf8.count == 64, bytes == 0 || source.utf8.count == bytes else { return false }
+        return AorusPluginStore.sourceDigest(source) == sha256
     }
 
     /// A card from its JSON object. A row that breaks the contract — an id or version that

@@ -1,8 +1,9 @@
+import CryptoKit
 import Foundation
 import UIKit
 
 private final class AorusUpdateDownloader: NSObject, URLSessionDownloadDelegate, URLSessionTaskDelegate {
-    enum Failure: Error { case invalidManifest, unavailable, invalidFile, cancelled }
+    enum Failure: Error, Equatable { case invalidManifest, unverifiedRelease, unavailable, invalidFile, cancelled }
 
     var onRelease: ((AorusUpdateRelease) -> Void)?
     var onProgress: ((Double, Int64) -> Void)?
@@ -17,6 +18,11 @@ private final class AorusUpdateDownloader: NSObject, URLSessionDownloadDelegate,
     private var lastSampleBytes: Int64 = 0
     private var smoothedBytesPerSecond: Double = 0
     private var cancelled = false
+    private var isCancelled: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return cancelled
+    }
     private var finished = false
     private let stateLock = NSLock()
 
@@ -44,22 +50,41 @@ private final class AorusUpdateDownloader: NSObject, URLSessionDownloadDelegate,
         request.setValue(SubscriptionConfig.userAgent, forHTTPHeaderField: "User-Agent")
         session.dataTask(with: request) { [weak self] data, response, error in
             guard let self else { return }
-            guard !self.cancelled else { return }
+            guard !self.isCancelled else { return }
             guard error == nil,
                   let http = response as? HTTPURLResponse,
                   http.statusCode == 200,
                   let data,
                   !data.isEmpty,
-                  data.count <= self.maximumManifestSize,
+                  data.count <= self.maximumManifestSize else {
+                self.finish(.failure(.invalidManifest)); return
+            }
+            guard Self.verifyManifest(data, signature: http.value(forHTTPHeaderField: "X-Aorus-Update-Signature")),
                   let release = AorusUpdateManifestParser.newestRelease(
                     in: data, allowedHost: self.allowedHost, maximumSize: self.maximumIPASize
-                  ) else {
-                self.finish(.failure(.invalidManifest)); return
+                  ), release.sha256 != nil,
+                  let installed = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String).flatMap(Int.init),
+                  release.build > installed else {
+                self.finish(.failure(.unverifiedRelease)); return
             }
             self.release = release
             DispatchQueue.main.async { self.onRelease?(release) }
             self.beginDownload(release)
         }.resume()
+    }
+
+    private static func verifyManifest(_ data: Data, signature: String?) -> Bool {
+        guard let signature, signature.utf8.count == 128,
+              let key = try? Curve25519.Signing.PublicKey(
+                rawRepresentation: LicenseCrypto.hexDecode(SubscriptionConfig.responseSigningPublicKeyHex)
+              ) else { return false }
+        let message = Data(("AorusGram update manifest v1\n" + LicenseCrypto.sha256Hex(data)).utf8)
+        return key.isValidSignature(LicenseCrypto.hexDecode(signature), for: message)
+    }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        AorusPinnedSessionDelegate.shared.urlSession(session, didReceive: challenge, completionHandler: completionHandler)
     }
 
     func cancel() {
@@ -120,7 +145,11 @@ private final class AorusUpdateDownloader: NSObject, URLSessionDownloadDelegate,
     func urlSession(_ session: URLSession,
                     downloadTask: URLSessionDownloadTask,
                     didFinishDownloadingTo location: URL) {
-        guard !cancelled, let release else { return }
+        guard !isCancelled, let release, let expectedHash = release.sha256,
+              let http = downloadTask.response as? HTTPURLResponse, http.statusCode == 200 else {
+            if !isCancelled { finish(.failure(.invalidFile)) }
+            return
+        }
         do {
             let values = try location.resourceValues(forKeys: [.fileSizeKey])
             guard let fileSize = values.fileSize,
@@ -130,9 +159,17 @@ private final class AorusUpdateDownloader: NSObject, URLSessionDownloadDelegate,
                 finish(.failure(.invalidFile)); return
             }
             let handle = try FileHandle(forReadingFrom: location)
-            let signature = handle.readData(ofLength: 4)
-            try? handle.close()
-            guard signature.starts(with: [0x50, 0x4B]) else {
+            defer { try? handle.close() }
+            guard let signature = try handle.read(upToCount: 4), signature == Data([0x50, 0x4b, 0x03, 0x04]) else {
+                finish(.failure(.invalidFile)); return
+            }
+            var hash = SHA256()
+            hash.update(data: signature)
+            while let chunk = try handle.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+                guard !isCancelled else { return }
+                hash.update(data: chunk)
+            }
+            guard LicenseCrypto.hexEncode(Data(hash.finalize())) == expectedHash else {
                 finish(.failure(.invalidFile)); return
             }
 
@@ -169,7 +206,7 @@ private final class AorusUpdateDownloader: NSObject, URLSessionDownloadDelegate,
                     task: URLSessionTask,
                     didCompleteWithError error: Error?) {
         guard let error else { return }
-        if cancelled || (error as? URLError)?.code == .cancelled { return }
+        if isCancelled || (error as? URLError)?.code == .cancelled { return }
         finish(.failure(.unavailable))
     }
 
@@ -256,6 +293,7 @@ private final class RGBProgressView: UIView {
 
 final class AorusUpdateDownloadController: SubscriptionBaseController {
     private let downloader = AorusUpdateDownloader()
+    var onReleaseChannel: (() -> Void)?
     private let progress = RGBProgressView()
     private let statusLabel = SubscriptionStyle.body(SubL10n.checkingUpdate)
     private let speedLabel = SubscriptionStyle.body("", size: 14)
@@ -324,16 +362,19 @@ final class AorusUpdateDownloadController: SubscriptionBaseController {
                 self.completionIcon.alpha = 1
             }
             UINotificationFeedbackGenerator().notificationOccurred(.success)
-        case .failure:
+        case .failure(let failure):
             statusLabel.text = SubL10n.updateFailed
             speedLabel.text = nil
-            let retry = SubscriptionStyle.primaryButton(SubL10n.retry)
-            retry.addTarget(self, action: #selector(retryTapped), for: .touchUpInside)
+            let needsChannel = failure == .unverifiedRelease
+            let action = SubscriptionStyle.primaryButton(needsChannel ? SubL10n.openChannel : SubL10n.retry)
+            action.addTarget(self, action: needsChannel ? #selector(channelTapped) : #selector(retryTapped), for: .touchUpInside)
             buttonStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-            addBottomButton(retry)
+            addBottomButton(action)
             UINotificationFeedbackGenerator().notificationOccurred(.error)
         }
     }
+
+    @objc private func channelTapped() { onReleaseChannel?() }
 
     @objc private func retryTapped() {
         buttonStack.arrangedSubviews.forEach { $0.removeFromSuperview() }

@@ -36,7 +36,7 @@ final class GhostModeManager {
         isEnabled = aorusLicenseLocked() ? false : UserDefaults.standard.bool(forKey: "aorusgram_ghost_mode")
     }
 
-    func toggle() { setEnabled(!isEnabled) }
+    func toggle() { setEnabled(!UserDefaults.standard.bool(forKey: "aorusgram_ghost_mode")) }
 
     func setEnabled(_ value: Bool) { isEnabled = aorusLicenseLocked() ? false : value }
 
@@ -53,12 +53,12 @@ final class GhostModeManager {
     func shouldSendReadReceipt(peerId: Int64) -> Bool {
         guard !aorusLicenseLocked() else { return true }
         guard isEnabled else { return true }
-        return !UserDefaults.standard.bool(forKey: "aorusgram_ghost_block_read")
+        return !(UserDefaults.standard.object(forKey: "aorusgram_ghost_block_read") as? Bool ?? true)
     }
     func shouldSendTypingIndicator() -> Bool {
         guard !aorusLicenseLocked() else { return true }
         guard isEnabled else { return true }
-        return !UserDefaults.standard.bool(forKey: "aorusgram_ghost_hide_typing")
+        return !(UserDefaults.standard.object(forKey: "aorusgram_ghost_hide_typing") as? Bool ?? true)
     }
 }
 

@@ -2800,13 +2800,13 @@ private enum AorusPluginDocumentation {
 
             Сеть
             await aorus.http.fetch(url, { method: 'GET', headers: {}, timeout: 30 })
-            await aorus.network.configure({ access: 'all', hosts: ['localhost', '*.example.com'], ports: [8080, 443], redirects: 'sameOrigin' })
+            await aorus.network.configure({ access: 'public', hosts: ['*.example.com'], ports: [443], redirects: 'sameOrigin' })
             await aorus.network.profile(), aorus.network.reset(), aorus.network.check(url, { webSocket: false })
-            Профиль public по умолчанию требует публичный адрес; all включает localhost и локальную сеть. Пустые hosts и ports не ограничивают адреса. Точное имя включает только этот хост, *.example.com — его поддомены без самого example.com. До 64 имён и 64 портов от 1 до 65535. Домены AorusGram доступны как обычные адреса, без подписей и ключей клиента.
+            Профиль public разрешает публичные адреса. Пустые hosts и ports не ограничивают адреса. Точное имя включает только этот хост, *.example.com — его поддомены без самого example.com. До 64 имён и 64 портов от 1 до 65535. Внутренние сервисы AorusGram недоступны.
             redirects: allowed проверяет профиль при каждом переходе, sameOrigin сохраняет схему, хост и порт, manual возвращает ответ 3xx. До пяти переходов. При смене origin пользовательские заголовки удаляются, кроме Accept, Accept-Language, Content-Type и User-Agent. TLS проверяется штатно. Профиль действует на новые запросы текущего запуска; начатый запрос сохраняет свой профиль.
             Сессия не использует общие cookies, сохранённые пароли и кеш. Авторизацию и cookies плагин передаёт явно. Ответ содержит status, ok, url, headers, text(), json() и base64(). Для двоичного тела используйте bodyBase64 вместо body. Метод HTTP можно указать самостоятельно. Тело до 2 МБ, ответ до 5 МБ; лимит проверяется во время загрузки. timeout — в секундах, от 0.1 до 120; значение больше 120 читается как миллисекунды API 1.0.
             await aorus.http.download(url, 'archive.zip'), aorus.http.upload(url, 'report.txt', { method: 'PUT' })
-            Файлы до 32 МБ, в папке плагина, с тем же сетевым профилем. await aorus.ws.open('ws://localhost:8080', handler) открывает сокет; socket.send(value) и socket.close() отправляют и закрывают. Заголовки handshake передаются третьим аргументом open: { headers: { Authorization: 'Bearer own-key' } }. До двух сокетов, кадр до 1 МБ; слишком большой кадр закрывает соединение. WebSocket не следует перенаправлениям. Остановка плагина отменяет HTTP, закрывает сокеты и сбрасывает профиль.
+            Файлы до 32 МБ, в папке плагина, с тем же сетевым профилем. await aorus.ws.open('wss://api.example.com', handler) открывает сокет; socket.send(value) и socket.close() отправляют и закрывают. Заголовки handshake передаются третьим аргументом open: { headers: { Authorization: 'Bearer own-key' } }. До двух сокетов, кадр до 1 МБ; слишком большой кадр закрывает соединение. WebSocket не следует перенаправлениям. Остановка плагина отменяет HTTP, закрывает сокеты и сбрасывает профиль.
 
             Telegram MTProto
             const info = await aorus.mtproto.info()
@@ -2988,9 +2988,8 @@ private enum AorusPluginDocumentation {
                 { name: 'Example', summary: 'Пример', version: '1.0.0', author: 'Автор' });
             await aorus.files.share('Example.aorusplugin');
             await aorus.files.send('me', 'Example.aorusplugin');
-            const installed = await aorus.files.installPlugin('Example.aorusplugin');
+            await aorus.files.installPlugin('Example.aorusplugin');
             await aorus.files.exportPlugin('Current.aorusplugin');
-            await aorus.files.exportPlugin('Copy.aorusplugin', installed.pluginId);
 
             createPlugin создаёт совместимый .aorusplugin с исходником и метаданными, без установки.
             Исходник — до 512 КБ. Поля метаданных: name, summary, version, author, icon,
@@ -3291,13 +3290,13 @@ private enum AorusPluginDocumentation {
 
     Network
     await aorus.http.fetch(url, { method: 'GET', headers: {}, timeout: 30 })
-    await aorus.network.configure({ access: 'all', hosts: ['localhost', '*.example.com'], ports: [8080, 443], redirects: 'sameOrigin' })
+    await aorus.network.configure({ access: 'public', hosts: ['*.example.com'], ports: [443], redirects: 'sameOrigin' })
     await aorus.network.profile(), aorus.network.reset(), aorus.network.check(url, { webSocket: false })
-    The default public profile requires public addresses; all includes localhost and local networks. Empty hosts and ports do not narrow access. Exact names match one host; *.example.com matches subdomains but not example.com. Up to 64 host names and 64 ports from 1 to 65535. AorusGram domains are ordinary destinations; client keys and signatures are not attached.
+    The public profile allows public addresses. Empty hosts and ports do not narrow access. Exact names match one host; *.example.com matches subdomains but not example.com. Up to 64 host names and 64 ports from 1 to 65535. AorusGram control-plane hosts are unavailable.
     redirects: allowed checks the profile on every redirect, sameOrigin preserves scheme, host and port, manual returns the 3xx response. Up to five redirects. Changing origin removes custom headers except Accept, Accept-Language, Content-Type and User-Agent. TLS uses normal verification. A profile applies to new requests in this run; an active request keeps its profile.
     The session does not share cookies, saved credentials or cache. A plugin supplies its own authorization and cookies. Responses expose status, ok, url, headers, text(), json() and base64(). Use bodyBase64 instead of body for binary requests. HTTP methods can be supplied directly. Request bodies are limited to 2 MB and responses to 5 MB, checked while receiving. timeout is in seconds, from 0.1 to 120; a value above 120 is read as API 1.0 milliseconds.
     await aorus.http.download(url, 'archive.zip'), aorus.http.upload(url, 'report.txt', { method: 'PUT' })
-    Files up to 32 MB stay in the plugin directory and use its network profile. await aorus.ws.open('ws://localhost:8080', handler) opens a socket; socket.send(value) and socket.close() send and close. Pass handshake headers as the third open argument: { headers: { Authorization: 'Bearer own-key' } }. Two sockets per plugin, messages up to 1 MB; oversized messages close the connection. WebSocket does not follow redirects. Stopping the plugin cancels HTTP, closes sockets and resets the profile.
+    Files up to 32 MB stay in the plugin directory and use its network profile. await aorus.ws.open('wss://api.example.com', handler) opens a socket; socket.send(value) and socket.close() send and close. Pass handshake headers as the third open argument: { headers: { Authorization: 'Bearer own-key' } }. Two sockets per plugin, messages up to 1 MB; oversized messages close the connection. WebSocket does not follow redirects. Stopping the plugin cancels HTTP, closes sockets and resets the profile.
 
     Telegram MTProto
     const info = await aorus.mtproto.info()
@@ -3385,9 +3384,8 @@ private enum AorusPluginDocumentation {
     await aorus.files.createPlugin('Example.aorusplugin', "aorus.on('start', function () { console.log('Hello'); });", { name: 'Example', summary: 'Example plugin', version: '1.0.0', author: 'Author' })
     await aorus.files.share('Example.aorusplugin')
     await aorus.files.send('me', 'Example.aorusplugin')
-    const installed = await aorus.files.installPlugin('Example.aorusplugin')
+    await aorus.files.installPlugin('Example.aorusplugin')
     await aorus.files.exportPlugin('Current.aorusplugin')
-    await aorus.files.exportPlugin('Copy.aorusplugin', installed.pluginId)
     createPlugin writes a compatible .aorusplugin file containing source and metadata without installing it. Source is limited to 512 KB. Metadata fields are name, summary, version, author, icon and accent, checked as they are in the editor. The file can be sent, shared or archived.
     installPlugin and exportPlugin need appCustomization. Import accepts a .aorusplugin bundle or JavaScript up to 2 MB and creates a new disabled installation. The response is { pluginId, name, enabled: false }. Enable it in the plugin screen. exportPlugin saves the current plugin or the plugin identified by pluginId. Export includes code and presentation metadata; permissions, local settings and installation storage are excluded.
 

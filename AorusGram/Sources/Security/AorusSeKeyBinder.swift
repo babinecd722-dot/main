@@ -58,6 +58,23 @@ enum AorusSeKeyBinder {
         }
     }
 
+    /// On devices, an unavailable Enclave prevents persistence until it can be used again.
+    static func protectLicense(_ bytes: Data) -> Data? {
+        #if targetEnvironment(simulator)
+        return protect(bytes)
+        #else
+        guard let sealed = seal(bytes) else { return nil }
+        return Data([tagEncrypted]) + sealed
+        #endif
+    }
+
+    static func openLicense(_ bytes: Data) -> Data? {
+        #if !targetEnvironment(simulator)
+        guard bytes.first == tagEncrypted else { return nil }
+        #endif
+        return open(bytes)
+    }
+
     /// The encrypting half of `bind`, separated so `protect` can tell "there is no key" from
     /// "here is your ciphertext" instead of both arriving as a `Data`.
     private static func seal(_ plaintext: Data) -> Data? {

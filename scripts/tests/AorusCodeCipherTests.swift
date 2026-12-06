@@ -4,7 +4,7 @@ import CryptoKit
 // Compiles AorusCodeCipher.swift on its own and exercises the whole of AorusCode:
 // the KDF against a published known-answer vector, the encrypt→decrypt round-trip,
 // invisibility, authentication (tamper rejection), the passphrase tier, and the
-// legacy-message fallback. Run by the release preflight, so a regression in the
+// legacy-message rejection. Run by the release preflight, so a regression in the
 // cipher fails the build in seconds rather than shipping unreadable messages.
 
 private func require(_ condition: @autoclosure () -> Bool, _ message: String) {
@@ -128,7 +128,7 @@ private func readsLegacyMessages() {
     }
     view.append(contentsOf: "\u{2062}\u{2061}".unicodeScalars)
     let legacy = "cover" + String(view)
-    require(AorusCodeCipher.reveal(from: legacy) == secret, "a legacy plaintext message still reads")
+    require(AorusCodeCipher.reveal(from: legacy) == nil, "legacy plaintext is not an authenticated message")
 }
 
 private func ignoresTextWithNoPayload() {
