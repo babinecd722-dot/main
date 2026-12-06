@@ -38,7 +38,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from ipa_check import read_application, verify_arm64_executable
+from ipa_check import application_binaries, read_application, verify_arm64_executable
 
 PRELUDE = Path("AorusGram/Sources/Features/Plugins/AorusPluginPrelude.swift")
 PRELUDE_IN_TELEGRAM = Path("submodules/AorusGram/Sources/Features/Plugins/AorusPluginPrelude.swift")
@@ -539,9 +539,12 @@ def run_ipa(ipa: Path, aorus: Path, *, strip_executable: bool = False) -> int:
         rebuilt = scratch / "rebuilt.ipa"
         with zipfile.ZipFile(ipa) as source, zipfile.ZipFile(rebuilt, "w") as target:
             target.comment = source.comment
-            executable = read_application(source)[2] if strip_executable else None
+            binaries = set()
+            if strip_executable:
+                app_root, _, executable = read_application(source)
+                binaries.update(application_binaries(source, app_root, executable))
             for info in source.infolist():
-                if info.filename == executable:
+                if info.filename in binaries:
                     local_executable = scratch / "app-executable"
                     with source.open(info) as entry, local_executable.open("wb") as file:
                         shutil.copyfileobj(entry, file)

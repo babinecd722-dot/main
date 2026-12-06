@@ -24,6 +24,19 @@ def read_application(archive):
     return app_root, info, executable_entry
 
 
+def application_binaries(archive, app_root, executable):
+    entries = [executable]
+    names = archive.namelist()
+    for framework in ("TelegramCoreFramework", "TelegramUIFramework"):
+        entry = f"{app_root}/Frameworks/{framework}.framework/{framework}"
+        count = names.count(entry)
+        if count > 1:
+            raise RuntimeError(f"IPA has duplicate copies of {framework}")
+        if count:
+            entries.append(entry)
+    return entries
+
+
 def verify_arm64_executable(file, size):
     header = file.read(32)
     if len(header) != 32 or struct.unpack_from("<II", header) != (0xfeedfacf, 0x100000c):
@@ -48,25 +61,41 @@ def verify_arm64_executable(file, size):
             start, count, string_start, string_size = struct.unpack_from("<IIII", commands, offset + 8)
             if start + count * 16 > size or string_start + string_size > size:
                 raise RuntimeError("Mach-O symbol and string table extends beyond the executable")
-            symbols = (start, count)
+            symbols = (start, count, string_start, string_size)
         offset += length
     if offset != command_bytes:
         raise RuntimeError("Invalid Mach-O load command table length")
     if symbols is None:
         return 0
-    start, count = symbols
+    start, count, string_start, string_size = symbols
     if count == 0:
         return 0
     file.seek(start)
     remaining = count
+    marker_string_index = None
     while remaining:
         batch = min(remaining, 4096)
         entries = file.read(batch * 16)
         if len(entries) != batch * 16:
             raise RuntimeError("Incomplete Mach-O symbol table")
-        if any(symbol_type & 0xE0 for symbol_type in entries[4::16]):  # N_STAB
-            raise RuntimeError("IPA application contains Mach-O debug symbols")
+        for index, symbol_type in enumerate(entries[4::16]):
+            if not symbol_type & 0xE0:  # N_STAB
+                continue
+            strx, _, section, description, value = struct.unpack_from("<IBBHQ", entries, index * 16)
+            # Apple strip may insert this symbol at index zero to avoid an indirect symbol
+            # table reference to index zero. It carries no source or debug information.
+            if remaining == count and index == 0 and (symbol_type, section, description, value) == (0x3C, 0, 0, 0x05614542):
+                marker_string_index = strx
+            else:
+                raise RuntimeError(f"IPA contains a Mach-O debug symbol of type {symbol_type:#04x}")
         remaining -= batch
+    if marker_string_index is not None:
+        marker = b"radr://5614542\x00"
+        if marker_string_index + len(marker) > string_size:
+            raise RuntimeError("Malformed Apple strip marker in Mach-O string table")
+        file.seek(string_start + marker_string_index)
+        if file.read(len(marker)) != marker:
+            raise RuntimeError("IPA contains a Mach-O debug symbol of type 0x3c")
     return count
 
 
@@ -114,11 +143,13 @@ def main():
         ):
             if app_root + "/" + resource not in archive.namelist():
                 raise RuntimeError("IPA must embed the MAXimal interface's " + resource + " in the main bundle")
-        with archive.open(executable) as file:
-            symbol_count = verify_arm64_executable(file, archive.getinfo(executable).file_size)
+        symbol_counts = {}
+        for entry in application_binaries(archive, app_root, executable):
+            with archive.open(entry) as file:
+                symbol_counts[entry.rsplit("/", 1)[-1]] = verify_arm64_executable(file, archive.getinfo(entry).file_size)
     with args.ipa.open("rb") as file:
         digest = hashlib.file_digest(file, "sha256").hexdigest()
-    print("Release IPA verified: " + json.dumps({"build": args.build, "version": info["CFBundleShortVersionString"], "bundle": info["CFBundleIdentifier"], "architecture": "arm64", "crc": "passed", "symbols": symbol_count, "bytes": args.ipa.stat().st_size, "sha256": digest}))
+    print("Release IPA verified: " + json.dumps({"build": args.build, "version": info["CFBundleShortVersionString"], "bundle": info["CFBundleIdentifier"], "architecture": "arm64", "crc": "passed", "symbols": symbol_counts, "bytes": args.ipa.stat().st_size, "sha256": digest}))
 
 
 if __name__ == "__main__":
