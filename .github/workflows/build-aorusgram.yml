@@ -14,27 +14,7 @@ permissions:
   contents: read
 
 jobs:
-  ipa-fixture:
-    if: github.event.head_commit.message == 'Validate release packaging on a published IPA'
-    runs-on: xcode-27
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Validate release packaging on a previously published build
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh run download 47628529010 --repo "$GITHUB_REPOSITORY" --name AorusGram-unsigned-910 --dir "$RUNNER_TEMP/fixture"
-          IPA="$RUNNER_TEMP/fixture/AorusGram-unsigned.ipa"
-          python3 scripts/strip_shipped_comments.py ipa "$IPA" . --strip-executable
-          python3 scripts/ipa_check.py "$IPA" --build 910
-
   build:
-    if: github.event.head_commit.message != 'Validate release packaging on a published IPA'
     # Telegram 13.1 is built with Xcode 27.1 (its versions.json) and uses the iOS 27.1 SDK; the
     # xcode-27 image carries it, macos-15 and macos-26 stop at Xcode 26.
     runs-on: xcode-27
@@ -1712,7 +1692,8 @@ jobs:
         run: |
           PROBE="$RUNNER_TEMP/aorus-strip-probe"
           xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -g -x c -o "$PROBE" - <<'C'
-          int main(void) { return 0; }
+          extern int puts(const char *);
+          int main(void) { return puts("aorus-strip-probe") < 0; }
           C
           xcrun strip -S -x "$PROBE"
           PYTHONPATH=aorusgram/scripts python3 - "$PROBE" <<'PY'
