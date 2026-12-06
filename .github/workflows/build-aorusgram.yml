@@ -1688,6 +1688,24 @@ jobs:
       - name: Strip comments from the shipped prelude
         run: python3 aorusgram/scripts/strip_shipped_comments.py prelude telegram-ios aorusgram
 
+      - name: Check release executable stripping
+        run: |
+          PROBE="$RUNNER_TEMP/aorus-strip-probe"
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -g -x c -o "$PROBE" - <<'C'
+          int main(void) { return 0; }
+          C
+          xcrun strip -S -x "$PROBE"
+          PYTHONPATH=aorusgram/scripts python3 - "$PROBE" <<'PY'
+          from pathlib import Path
+          from sys import argv
+
+          from ipa_check import verify_arm64_executable
+
+          executable = Path(argv[1])
+          with executable.open("rb") as file:
+              verify_arm64_executable(file, executable.stat().st_size)
+          PY
+
       - name: Build release_arm64 (device, no extensions; unsigned via disable_legacy_signing)
         working-directory: telegram-ios
         run: |
@@ -1800,8 +1818,8 @@ jobs:
       # inside the finished IPA, licence notices kept; a file that cannot be read with full
       # confidence ships as it came. Then the whole IPA is searched for sentences that are
       # comments in the AorusGram sources and in the prelude, and any one found fails the build.
-      - name: Strip comments from the IPA
-        run: python3 aorusgram/scripts/strip_shipped_comments.py ipa "$RUNNER_TEMP/AorusGram-unsigned.ipa" aorusgram
+      - name: Strip debug symbols and comments from the IPA
+        run: python3 aorusgram/scripts/strip_shipped_comments.py ipa "$RUNNER_TEMP/AorusGram-unsigned.ipa" aorusgram --strip-executable
 
       - name: Verify release IPA
         run: python3 aorusgram/scripts/ipa_check.py "$RUNNER_TEMP/AorusGram-unsigned.ipa" --build "$GITHUB_RUN_NUMBER"

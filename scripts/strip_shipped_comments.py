@@ -19,13 +19,14 @@ original, so what is compiled is the same program.
 
 `ipa` strips the resource files inside the finished IPA, and then checks the whole IPA: no
 comment written in the AorusGram sources or in the prelude may appear anywhere in it.
+Pass `--strip-executable` for an unsigned release to also strip its Mach-O debug and local symbols.
 
 A comment that carries a licence or a copyright stays: third-party code may be shipped only
 with its notice. A file that cannot be read with full confidence is left exactly as it was.
 
 Usage:
   strip_shipped_comments.py prelude <telegram-root> <aorusgram-root>
-  strip_shipped_comments.py ipa <ipa> <aorusgram-root>
+  strip_shipped_comments.py ipa <ipa> <aorusgram-root> [--strip-executable]
 """
 from __future__ import annotations
 
@@ -36,6 +37,8 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
+
+from ipa_check import read_application, verify_arm64_executable
 
 PRELUDE = Path("AorusGram/Sources/Features/Plugins/AorusPluginPrelude.swift")
 PRELUDE_IN_TELEGRAM = Path("submodules/AorusGram/Sources/Features/Plugins/AorusPluginPrelude.swift")
@@ -527,15 +530,32 @@ def _comment_samples(aorus: Path) -> tuple[list[bytes], list[bytes]]:
 _OPAQUE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".car", ".tgs", ".mp4", ".mov", ".m4a", ".caf", ".mp3", ".wav", ".ttf", ".otf", ".metallib", ".nib", ".storyboardc", ".mlmodelc", ".bin"}
 
 
-def run_ipa(ipa: Path, aorus: Path) -> int:
+def run_ipa(ipa: Path, aorus: Path, *, strip_executable: bool = False) -> int:
     saved = 0
     changed: list[str] = []
     left_as_is: list[str] = []
-    with tempfile.TemporaryDirectory(prefix="aorus-strip-ipa-") as directory:
+    with tempfile.TemporaryDirectory(prefix="aorus-strip-ipa-", dir=ipa.parent) as directory:
         scratch = Path(directory)
         rebuilt = scratch / "rebuilt.ipa"
         with zipfile.ZipFile(ipa) as source, zipfile.ZipFile(rebuilt, "w") as target:
+            target.comment = source.comment
+            executable = read_application(source)[2] if strip_executable else None
             for info in source.infolist():
+                if info.filename == executable:
+                    local_executable = scratch / "app-executable"
+                    with source.open(info) as entry, local_executable.open("wb") as file:
+                        shutil.copyfileobj(entry, file)
+                    subprocess.run(["xcrun", "strip", "-S", "-x", str(local_executable)], check=True)
+                    with local_executable.open("rb") as file:
+                        stripped_size = local_executable.stat().st_size
+                        verify_arm64_executable(file, stripped_size)
+                        file.seek(0)
+                        saved += info.file_size - stripped_size
+                        info.file_size = stripped_size
+                        with target.open(info, "w") as entry:
+                            shutil.copyfileobj(file, entry)
+                    changed.append(info.filename)
+                    continue
                 data = source.read(info)
                 if not info.is_dir() and info.filename.startswith("Payload/"):
                     stripped = _strip_entry(info.filename, data, scratch)
@@ -553,7 +573,7 @@ def run_ipa(ipa: Path, aorus: Path) -> int:
             for failure in failures:
                 print("strip: " + failure, file=sys.stderr)
             return 1
-        shutil.move(str(rebuilt), str(ipa))
+        rebuilt.replace(ipa)
     for name in changed:
         print("strip: stripped " + name)
     for name in left_as_is:
@@ -600,12 +620,13 @@ def verify_ipa(ipa: Path, aorus: Path) -> list[str]:
 
 
 def main() -> int:
-    if len(sys.argv) != 4 or sys.argv[1] not in ("prelude", "ipa"):
-        print(__doc__, file=sys.stderr)
-        return 2
-    if sys.argv[1] == "prelude":
-        return run_prelude(Path(sys.argv[2]), Path(sys.argv[3]))
-    return run_ipa(Path(sys.argv[2]), Path(sys.argv[3]))
+    args = sys.argv[1:]
+    if len(args) == 3 and args[0] == "prelude":
+        return run_prelude(Path(args[1]), Path(args[2]))
+    if len(args) >= 3 and args[0] == "ipa" and args[3:] in ([], ["--strip-executable"]):
+        return run_ipa(Path(args[1]), Path(args[2]), strip_executable=bool(args[3:]))
+    print(__doc__, file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":

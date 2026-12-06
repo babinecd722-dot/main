@@ -9,6 +9,21 @@ import struct
 import zipfile
 
 
+def read_application(archive):
+    plists = [name for name in archive.namelist() if name.startswith("Payload/") and name.count("/") == 2 and name.endswith("/Info.plist")]
+    if len(plists) != 1:
+        raise RuntimeError("IPA must contain one application")
+    info = plistlib.loads(archive.read(plists[0]))
+    app_root = plists[0].rsplit("/", 1)[0]
+    executable = info["CFBundleExecutable"]
+    if not isinstance(executable, str) or Path(executable).name != executable or executable in ("", ".", ".."):
+        raise RuntimeError("IPA has an invalid application executable name")
+    executable_entry = app_root + "/" + executable
+    if archive.namelist().count(executable_entry) != 1:
+        raise RuntimeError("IPA must contain one main executable")
+    return app_root, info, executable_entry
+
+
 def verify_arm64_executable(file, size):
     header = file.read(32)
     if len(header) != 32 or struct.unpack_from("<II", header) != (0xfeedfacf, 0x100000c):
@@ -72,13 +87,9 @@ def main():
                 raise RuntimeError(f"IPA contains a source or debug artifact: {entry}")
         if archive.testzip() is not None:
             raise RuntimeError("IPA CRC verification failed")
-        plists = [name for name in archive.namelist() if name.startswith("Payload/") and name.count("/") == 2 and name.endswith("/Info.plist")]
-        if len(plists) != 1:
-            raise RuntimeError("IPA must contain one application")
-        info = plistlib.loads(archive.read(plists[0]))
+        app_root, info, executable = read_application(archive)
         if info["CFBundleIdentifier"] != "com.aorusgram" or str(info["CFBundleVersion"]) != args.build:
             raise RuntimeError("IPA identity or build number does not match this build")
-        app_root = plists[0].rsplit("/", 1)[0]
         font = app_root + "/Benzin-Bold.ttf"
         expected_font = Path(__file__).resolve().parent.parent / "AorusGram/Resources/Fonts/Benzin-Bold.ttf"
         if font not in archive.namelist() or archive.read(font) != expected_font.read_bytes():
@@ -103,7 +114,6 @@ def main():
         ):
             if app_root + "/" + resource not in archive.namelist():
                 raise RuntimeError("IPA must embed the MAXimal interface's " + resource + " in the main bundle")
-        executable = app_root + "/" + info["CFBundleExecutable"]
         with archive.open(executable) as file:
             symbol_count = verify_arm64_executable(file, archive.getinfo(executable).file_size)
     with args.ipa.open("rb") as file:
