@@ -132,7 +132,7 @@ enum AorusEnvGuard {
     @inline(__always)
     static func enforceBeforeRequest() -> Bool {
         guard !isSimulator else { return true }
-        return recordIfCompromised(probeImages() || probeRuntime() || probePaths() || probeSandbox())
+        return recordIfCompromised(probeImages() || probeRuntime() || probePaths() || probeSandbox() || probeTrace())
     }
 
     // Feature consumers also recheck after launch: an inspector may be injected
@@ -147,7 +147,7 @@ enum AorusEnvGuard {
             return allowed
         }
         nextFeatureProbe = now + 1.0
-        featurePermit = featurePermit && !imagesFlaggedLocked() && !probeRuntime()
+        featurePermit = featurePermit && !imagesFlaggedLocked() && !probeRuntime() && !probeTrace()
         let allowed = featurePermit
         featureLock.unlock()
         return recordIfCompromised(!allowed)
@@ -181,13 +181,7 @@ enum AorusEnvGuard {
         featureLock.unlock()
         guard denied else { return true }
         guard shouldRecord else { return false }
-        // Notifications may synchronously re-enter entitlement checks. Keep all
-        // defaults writes, counter updates and notifications outside the lock.
-        let defaults = UserDefaults.standard
-        let wasRecorded = defaults.bool(forKey: "e7b3f014-2a8d-4c61-9f05-3b6a1e8d4c02")
-        defaults.set(true, forKey: "c0a8b1e2-6f4d-4a9c-b3e7-1d520f8a6b34")
-        defaults.set(true, forKey: "e7b3f014-2a8d-4c61-9f05-3b6a1e8d4c02")
-        guard !wasRecorded else { return false }
+        // Notification observers may synchronously re-enter the guard.
         AorusSessionCounter.shared.increment()
         NotificationCenter.default.post(
             name: NSNotification.Name("aorusgram.environmentCompromised"), object: nil

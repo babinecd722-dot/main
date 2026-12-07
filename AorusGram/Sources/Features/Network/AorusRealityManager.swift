@@ -1,3 +1,4 @@
+import AorusFeatureAccess
 import Foundation
 import LibXray
 import Network
@@ -145,7 +146,6 @@ private struct AorusRealityBootstrapEvent: Codable {
     let stage: String
     let errorCode: String?
     let endpointPriority: Int?
-    let localPort: Int?
     let updatedAt: Double
     /// Control-plane id of the endpoint the stage concerns, and one short free-form field
     /// for counts and reasons. Both optional so a trace written by an older build decodes.
@@ -162,7 +162,6 @@ public final class AorusRealityManager {
     public static let shared = AorusRealityManager()
 
     private static let suiteName = "ng.session.store"
-    private static let endpointKey = "71d447f8-9128-4d18-b63c-ec11ef43ba26"
     private static let requirementKey = "b4f013e2-54e9-4e4d-b2e1-30edc1e5b7ca"
     private static let diagnosticKey = "aorusgram_reality_bootstrap_status"
     private static let diagnosticTraceKey = "aorusgram_reality_bootstrap_trace"
@@ -274,7 +273,9 @@ public final class AorusRealityManager {
     private let coreStartPollInterval: TimeInterval = 0.02
     private let restartRetryDelays: [TimeInterval] = [0.25, 0.5, 1, 2, 4, 8, 15]
 
-    private init() {}
+    private init() {
+        UserDefaults(suiteName: Self.suiteName)?.removeObject(forKey: "71d447f8-9128-4d18-b63c-ec11ef43ba26")
+    }
 
     public func startIfAuthorized() {
         guard authorizationAllowsTunnel else {
@@ -340,8 +341,7 @@ public final class AorusRealityManager {
                 }
                 self.recordPreflightFailure(
                     preflight,
-                    endpoint: self.activeEndpoint,
-                    localPort: port
+                    endpoint: self.activeEndpoint
                 )
             }
             if self.mayRun {
@@ -441,8 +441,7 @@ public final class AorusRealityManager {
                 if !canKeepRunning {
                     self.recordPreflightFailure(
                         preflight,
-                        endpoint: self.activeEndpoint,
-                        localPort: activePort
+                        endpoint: self.activeEndpoint
                     )
                 }
             }
@@ -694,35 +693,26 @@ public final class AorusRealityManager {
                 recordDiagnostic(
                     stage: "local_port_unavailable",
                     errorCode: "local_port_occupied",
-                    endpointPriority: endpoint.priority,
-                    localPort: localPort
+                    endpointPriority: endpoint.priority
                 )
                 continue
             }
             recordDiagnostic(
                 stage: "core_start_requested",
-                endpointPriority: endpoint.priority,
-                localPort: localPort
+                endpointPriority: endpoint.priority
             )
             recordDiagnostic(
                 stage: "dial_target_resolved",
                 endpointPriority: endpoint.priority,
-                localPort: localPort,
-                endpointId: endpoint.stableId,
-                // The dial target and the route are not secrets — the device owner
-                // already holds them in the profile — and without them a blocked bridge
-                // cannot be told apart from a client dialling the wrong thing. The
-                // credential, the keys and the SNI stay out.
-                detail: "target=\(endpoint.address):\(endpoint.port) route=\(endpoint.routeType ?? "direct")"
-                    + (endpoint.via.map { " via=\($0)" } ?? "")
+                endpointId: endpoint.id,
+                detail: "route=\(endpoint.routeType == "relay" ? "relay" : "direct")"
             )
             let response = invoke(method: "runXrayFromJson", payload: ["configJSON": config])
             guard response?.success == true else {
                 recordDiagnostic(
                     stage: "core_start_failed",
                     errorCode: "xray_start_rejected",
-                    endpointPriority: endpoint.priority,
-                    localPort: localPort
+                    endpointPriority: endpoint.priority
                 )
                 _ = invoke(method: "stopXray")
                 waitForCoreStop()
@@ -747,7 +737,6 @@ public final class AorusRealityManager {
                 recordPreflightFailure(
                     preflight,
                     endpoint: endpoint,
-                    localPort: localPort,
                     penalizeEndpoint: !deferPenalty
                 )
                 _ = invoke(method: "stopXray")
@@ -763,15 +752,13 @@ public final class AorusRealityManager {
             recordDiagnostic(
                 stage: "endpoint_published",
                 localSocksReady: true,
-                endpointPriority: endpoint.priority,
-                localPort: localPort
+                endpointPriority: endpoint.priority
             )
             recordDiagnostic(
                 stage: "tunnel_ready",
                 localSocksReady: true,
                 endpointPriority: endpoint.priority,
-                localPort: localPort,
-                endpointId: endpoint.stableId
+                endpointId: endpoint.id
             )
             publishEndpoint(port: localPort)
             AorusProxyManager.shared.realityEndpointDidActivate(endpoint)
@@ -838,8 +825,7 @@ public final class AorusRealityManager {
                     observedRunningCore = true
                     recordDiagnostic(
                         stage: "core_running",
-                        endpointPriority: endpointPriority,
-                        localPort: port
+                        endpointPriority: endpointPriority
                     )
                 }
                 let remaining = deadline.timeIntervalSinceNow
@@ -848,8 +834,7 @@ public final class AorusRealityManager {
                     recordDiagnostic(
                         stage: "local_socks_ready",
                         localSocksReady: true,
-                        endpointPriority: endpointPriority,
-                        localPort: port
+                        endpointPriority: endpointPriority
                     )
                     return true
                 }
@@ -863,15 +848,13 @@ public final class AorusRealityManager {
             recordDiagnostic(
                 stage: "local_socks_failed",
                 errorCode: "local_socks_handshake_timeout",
-                endpointPriority: endpointPriority,
-                localPort: port
+                endpointPriority: endpointPriority
             )
         } else {
             recordDiagnostic(
                 stage: "core_start_failed",
                 errorCode: "core_running_timeout",
-                endpointPriority: endpointPriority,
-                localPort: port
+                endpointPriority: endpointPriority
             )
         }
         return false
@@ -909,8 +892,7 @@ public final class AorusRealityManager {
         recordDiagnostic(
             stage: "reality_preflight_started",
             localSocksReady: true,
-            endpointPriority: endpointPriority,
-            localPort: port
+            endpointPriority: endpointPriority
         )
         guard coreWorkIsWanted else { return .localConnectFailed }
         let results = AorusParallelProbeResults()
@@ -939,8 +921,7 @@ public final class AorusRealityManager {
                 recordDiagnostic(
                     stage: "reality_preflight_ready",
                     localSocksReady: true,
-                    endpointPriority: endpointPriority,
-                    localPort: port
+                    endpointPriority: endpointPriority
                 )
                 return .ready
             }
@@ -957,15 +938,13 @@ public final class AorusRealityManager {
     private func recordPreflightFailure(
         _ result: AorusSocksProbeResult,
         endpoint: AorusRealityEndpoint?,
-        localPort: Int,
         penalizeEndpoint: Bool = true
     ) {
         recordDiagnostic(
             stage: "reality_preflight_failed",
             errorCode: result.diagnosticCode,
             localSocksReady: result.localSocksReady,
-            endpointPriority: endpoint?.priority,
-            localPort: localPort
+            endpointPriority: endpoint?.priority
         )
         if penalizeEndpoint, result.isRemotePathFailure, let endpoint {
             if let index = rankedEndpoints.firstIndex(of: endpoint) {
@@ -983,7 +962,8 @@ public final class AorusRealityManager {
         requireTunnelConnect: Bool
     ) -> AorusSocksProbeResult {
         guard timeout > 0,
-              let networkPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
+              let portValue = UInt16(exactly: port), portValue > 0,
+              let networkPort = NWEndpoint.Port(rawValue: portValue) else {
             return .localConnectFailed
         }
 
@@ -993,14 +973,14 @@ public final class AorusRealityManager {
             switch connectionState {
             case .ready:
                 state.markNegotiating()
-                connection.send(content: Data([0x05, 0x01, 0x00]), completion: .contentProcessed { error in
-                    guard error == nil else {
+                Self.socksExchange(connection, request: Data([0x05, 0x01, 0x02]), replyLength: 2) { greeting in
+                    guard greeting == Data([0x05, 0x02]) else {
                         state.finish(.negotiationFailed)
                         connection.cancel()
                         return
                     }
-                    connection.receive(minimumIncompleteLength: 2, maximumLength: 2) { data, _, _, error in
-                        guard error == nil, data == Data([0x05, 0x00]) else {
+                    Self.socksExchange(connection, request: AorusLocalSOCKS.authenticationRequest, replyLength: 2) { authentication in
+                        guard authentication == Data([0x01, 0x00]) else {
                             state.finish(.negotiationFailed)
                             connection.cancel()
                             return
@@ -1016,26 +996,18 @@ public final class AorusRealityManager {
                             return
                         }
                         state.markTunnelConnecting()
-                        connection.send(content: request, completion: .contentProcessed { error in
-                            guard error == nil else {
+                        Self.socksExchange(connection, request: request, replyLength: 4) { response in
+                            guard let response, response.count == 4, response.first == 0x05 else {
                                 state.finish(.tunnelConnectFailed(0xff))
                                 connection.cancel()
                                 return
                             }
-                            connection.receive(minimumIncompleteLength: 4, maximumLength: 4) { data, _, _, error in
-                                guard error == nil, let data, data.count == 4,
-                                      data[data.startIndex] == 0x05 else {
-                                    state.finish(.tunnelConnectFailed(0xff))
-                                    connection.cancel()
-                                    return
-                                }
-                                let reply = data[data.index(after: data.startIndex)]
-                                state.finish(reply == 0x00 ? .ready : .tunnelConnectFailed(reply))
-                                connection.cancel()
-                            }
-                        })
+                            let reply = response[response.index(after: response.startIndex)]
+                            state.finish(reply == 0x00 ? .ready : .tunnelConnectFailed(reply))
+                            connection.cancel()
+                        }
                     }
-                })
+                }
             case .failed:
                 state.finish(.localConnectFailed)
                 connection.cancel()
@@ -1050,11 +1022,32 @@ public final class AorusRealityManager {
             }
         }
         connection.start(queue: readinessQueue)
+        defer {
+            connection.stateUpdateHandler = nil
+            connection.cancel()
+        }
         if state.semaphore.wait(timeout: .now() + timeout) == .timedOut {
             state.finishTimedOut()
             connection.cancel()
         }
         return state.resolvedResult
+    }
+
+    private static func socksExchange(
+        _ connection: NWConnection,
+        request: Data,
+        replyLength: Int,
+        completion: @escaping @Sendable (Data?) -> Void
+    ) {
+        connection.send(content: request, completion: .contentProcessed { error in
+            guard error == nil else {
+                completion(nil)
+                return
+            }
+            connection.receive(minimumIncompleteLength: replyLength, maximumLength: replyLength) { data, _, _, error in
+                completion(error == nil ? data : nil)
+            }
+        })
     }
 
     private static func socksConnectRequest(host: String, port: UInt16) -> Data? {
@@ -1124,7 +1117,12 @@ public final class AorusRealityManager {
                 "listen": "127.0.0.1",
                 "port": localPort,
                 "protocol": "socks",
-                "settings": ["auth": "noauth", "udp": true, "ip": "127.0.0.1"]
+                "settings": [
+                    "auth": "password",
+                    "accounts": [["user": AorusLocalSOCKS.credentials.username, "pass": AorusLocalSOCKS.credentials.password]],
+                    "udp": true,
+                    "ip": "127.0.0.1"
+                ]
             ]],
             "outbounds": [[
                 "tag": "aorus-reality",
@@ -1193,18 +1191,13 @@ public final class AorusRealityManager {
     }
 
     private func publishEndpoint(port: Int) {
-        guard mayRun, (1 ... 65_535).contains(port),
-              let store = UserDefaults(suiteName: Self.suiteName) else {
+        guard mayRun, let port = UInt16(exactly: port), port > 0 else {
             clearEndpoint(postUpdate: true)
             return
         }
-        store.set([
-            "pid": Int(ProcessInfo.processInfo.processIdentifier),
-            "port": port,
-            "updatedAt": Date().timeIntervalSince1970
-        ], forKey: Self.endpointKey)
+        AorusLocalSOCKS.publish(port: port)
         postProxyUpdate()
-        // Strictly after the port is on disk. This is what takes the requirement, and an
+        // Strictly after the live port has been published. This is what takes the requirement, and an
         // observer woken by it has to be able to find the inbound it is being pointed at.
         AorusHybridRoute.shared.tunnelDidActivate()
     }
@@ -1237,26 +1230,15 @@ public final class AorusRealityManager {
         let requirement = store.dictionary(forKey: requirementKey)
         let required = (requirement?["pid"] as? NSNumber)?.int32Value == pid
             ? (requirement?["required"] as? NSNumber)?.boolValue ?? true : true
-        let endpoint = store.dictionary(forKey: endpointKey)
-        guard (endpoint?["pid"] as? NSNumber)?.int32Value == pid,
-              let value = (endpoint?["port"] as? NSNumber)?.intValue,
-              let port = UInt16(exactly: value), port > 0 else { return (required, nil) }
-        return (required, port)
+        return (required, AorusLocalSOCKS.port)
     }
 
     private func endpointForCurrentProcess() -> Int? {
-        guard let endpoint = UserDefaults(suiteName: Self.suiteName)?.dictionary(forKey: Self.endpointKey),
-              let pid = endpoint["pid"] as? NSNumber,
-              pid.int32Value == ProcessInfo.processInfo.processIdentifier,
-              let port = endpoint["port"] as? NSNumber,
-              (1 ... 65_535).contains(port.intValue) else {
-            return nil
-        }
-        return port.intValue
+        return AorusLocalSOCKS.port.map(Int.init)
     }
 
     private func clearEndpoint(postUpdate: Bool) {
-        UserDefaults(suiteName: Self.suiteName)?.removeObject(forKey: Self.endpointKey)
+        AorusLocalSOCKS.publish(port: nil)
         if postUpdate { postProxyUpdate() }
     }
 
@@ -1271,7 +1253,6 @@ public final class AorusRealityManager {
         errorCode: String? = nil,
         localSocksReady: Bool = false,
         endpointPriority: Int? = nil,
-        localPort: Int? = nil,
         endpointId: String? = nil,
         detail: String? = nil
     ) {
@@ -1292,7 +1273,6 @@ public final class AorusRealityManager {
             stage: stage,
             errorCode: errorCode,
             endpointPriority: endpointPriority,
-            localPort: localPort,
             updatedAt: now,
             endpointId: endpointId,
             detail: detail
@@ -1717,7 +1697,8 @@ extension AorusRealityManager {
                 server: server,
                 localPort: port,
                 udpEnabled: candidate.udpEnabled,
-                muxEnabled: candidate.muxEnabled
+                muxEnabled: candidate.muxEnabled,
+                localCredentials: AorusLocalSOCKS.credentials
             ) else {
                 recordDiagnostic(stage: "user_config_invalid", errorCode: "config_build_failed")
                 return false
@@ -1726,15 +1707,14 @@ extension AorusRealityManager {
             guard response?.success == true else {
                 recordDiagnostic(
                     stage: "user_core_start_failed",
-                    errorCode: response?.error ?? "core_rejected_config",
-                    localPort: port
+                    errorCode: "core_rejected_config"
                 )
                 _ = invoke(method: "stopXray")
                 waitForCoreStop()
                 continue
             }
             guard waitForCoreAndLocalSocks(port: port, endpointPriority: 0) else {
-                recordDiagnostic(stage: "user_local_socks_timeout", errorCode: "local_socks_unavailable", localPort: port)
+                recordDiagnostic(stage: "user_local_socks_timeout", errorCode: "local_socks_unavailable")
                 _ = invoke(method: "stopXray")
                 waitForCoreStop()
                 continue
@@ -1751,8 +1731,7 @@ extension AorusRealityManager {
                 recordDiagnostic(
                     stage: "user_preflight_failed",
                     errorCode: preflight.diagnosticCode,
-                    localSocksReady: preflight.localSocksReady,
-                    localPort: port
+                    localSocksReady: preflight.localSocksReady
                 )
                 _ = invoke(method: "stopXray")
                 waitForCoreStop()
@@ -1769,7 +1748,7 @@ extension AorusRealityManager {
             // entitled to say "подключено".
             setUserLaneConnecting(false)
             cancelUserLaneRetryLocked(resetAttempt: true)
-            recordDiagnostic(stage: "user_core_ready", localSocksReady: true, localPort: port)
+            recordDiagnostic(stage: "user_core_ready", localSocksReady: true)
             userLanePublishEndpointLocked(port: port)
             return true
         }
@@ -1816,8 +1795,7 @@ extension AorusRealityManager {
     }
 
     private func userLanePublishEndpointLocked(port: Int) {
-        guard AorusUserVPNStore.shared.isActive, (1 ... 65_535).contains(port),
-              let store = UserDefaults(suiteName: Self.suiteName) else {
+        guard AorusUserVPNStore.shared.isActive, let port = UInt16(exactly: port), port > 0 else {
             if AorusUserVPNStore.shared.isActive {
                 userLaneBlockTelegramLocked()
             } else {
@@ -1825,13 +1803,8 @@ extension AorusRealityManager {
             }
             return
         }
-        store.set([
-            "pid": Int(ProcessInfo.processInfo.processIdentifier),
-            "port": port,
-            "updatedAt": Date().timeIntervalSince1970
-        ], forKey: Self.endpointKey)
-        // Strictly after the port is on disk, and last, because publishing the requirement is
-        // what wakes the observers that go looking for it.
+        AorusLocalSOCKS.publish(port: port)
+        // Publishing the requirement wakes observers after the live port is available.
         let userLaneRequired = true
         publishRequirement(required: userLaneRequired)
     }

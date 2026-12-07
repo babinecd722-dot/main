@@ -534,7 +534,7 @@ public final class AorusProxyManager {
     private func buildSignedRequest() -> URLRequest? {
         guard licenseAllowsReality,
               !AorusSessionMetrics.metricFlag,
-              !UserDefaults.standard.bool(forKey: "c0a8b1e2-6f4d-4a9c-b3e7-1d520f8a6b34") else {
+              !AorusSessionCounter.shared.isTripped else {
             return nil
         }
         guard let url = URL(string: Obf.reveal(Obf.url)) else { return nil }

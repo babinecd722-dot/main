@@ -13,7 +13,6 @@ private final class AorusUpdateDownloader: NSObject, URLSessionDownloadDelegate,
     private let maximumManifestSize = 2 * 1024 * 1024
     private let maximumIPASize: Int64 = 768 * 1024 * 1024
     private var release: AorusUpdateRelease?
-    private var downloadTask: URLSessionDownloadTask?
     private var lastSampleTime = Date()
     private var lastSampleBytes: Int64 = 0
     private var smoothedBytesPerSecond: Double = 0
@@ -26,22 +25,26 @@ private final class AorusUpdateDownloader: NSObject, URLSessionDownloadDelegate,
     private var finished = false
     private let stateLock = NSLock()
 
-    private lazy var session: URLSession = {
+    private var session: URLSession?
+
+    private func makeSession() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 30
         configuration.timeoutIntervalForResource = 60 * 30
         configuration.httpShouldSetCookies = false
         configuration.urlCache = nil
         return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
-    }()
+    }
 
     func start() {
         stateLock.lock()
-        cancelled = false
-        finished = false
+        guard session == nil, !cancelled, !finished else {
+            stateLock.unlock()
+            return
+        }
+        let session = makeSession()
+        self.session = session
         stateLock.unlock()
-        release = nil
-        downloadTask = nil
         guard let url = URL(string: SubscriptionConfig.updateManifestURL), isAllowed(url) else {
             finish(.failure(.invalidManifest)); return
         }
@@ -68,8 +71,11 @@ private final class AorusUpdateDownloader: NSObject, URLSessionDownloadDelegate,
                 self.finish(.failure(.unverifiedRelease)); return
             }
             self.release = release
-            DispatchQueue.main.async { self.onRelease?(release) }
-            self.beginDownload(release)
+            DispatchQueue.main.async {
+                guard !self.isCancelled else { return }
+                self.onRelease?(release)
+            }
+            self.beginDownload(release, in: session)
         }.resume()
     }
 
@@ -90,17 +96,18 @@ private final class AorusUpdateDownloader: NSObject, URLSessionDownloadDelegate,
     func cancel() {
         stateLock.lock()
         cancelled = true
+        let session = self.session
+        self.session = nil
         stateLock.unlock()
-        downloadTask?.cancel()
-        session.invalidateAndCancel()
+        session?.invalidateAndCancel()
     }
 
-    private func beginDownload(_ release: AorusUpdateRelease) {
+    private func beginDownload(_ release: AorusUpdateRelease, in session: URLSession) {
+        guard !isCancelled else { return }
         var request = URLRequest(url: release.url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue(SubscriptionConfig.userAgent, forHTTPHeaderField: "User-Agent")
         let task = session.downloadTask(with: request)
-        downloadTask = task
         lastSampleTime = Date()
         lastSampleBytes = 0
         smoothedBytesPerSecond = 0
@@ -137,8 +144,10 @@ private final class AorusUpdateDownloader: NSObject, URLSessionDownloadDelegate,
             lastSampleBytes = totalBytesWritten
         }
         let progress = expected > 0 ? min(1, Double(totalBytesWritten) / Double(expected)) : 0
+        let bytesPerSecond = max(0, Int64(smoothedBytesPerSecond))
         DispatchQueue.main.async {
-            self.onProgress?(progress, max(0, Int64(self.smoothedBytesPerSecond)))
+            guard !self.isCancelled else { return }
+            self.onProgress?(progress, bytesPerSecond)
         }
     }
 
@@ -220,13 +229,19 @@ private final class AorusUpdateDownloader: NSObject, URLSessionDownloadDelegate,
 
     private func finish(_ result: Result<URL, Failure>) {
         stateLock.lock()
-        guard !finished else {
+        guard !finished, !cancelled else {
             stateLock.unlock()
             return
         }
         finished = true
+        let session = self.session
+        self.session = nil
         stateLock.unlock()
-        DispatchQueue.main.async { self.onComplete?(result) }
+        session?.finishTasksAndInvalidate()
+        DispatchQueue.main.async {
+            guard !self.isCancelled else { return }
+            self.onComplete?(result)
+        }
     }
 }
 
@@ -292,7 +307,7 @@ private final class RGBProgressView: UIView {
 }
 
 final class AorusUpdateDownloadController: SubscriptionBaseController {
-    private let downloader = AorusUpdateDownloader()
+    private var downloader: AorusUpdateDownloader?
     var onReleaseChannel: (() -> Void)?
     private let progress = RGBProgressView()
     private let statusLabel = SubscriptionStyle.body(SubL10n.checkingUpdate)
@@ -327,6 +342,13 @@ final class AorusUpdateDownloadController: SubscriptionBaseController {
         openButton.addTarget(self, action: #selector(openTapped), for: .touchUpInside)
         addBottomButton(openButton)
 
+        startDownload()
+    }
+
+    private func startDownload() {
+        downloader?.cancel()
+        let downloader = AorusUpdateDownloader()
+        self.downloader = downloader
         downloader.onRelease = { [weak self] release in
             guard let self else { return }
             self.statusLabel.text = SubL10n.downloadingVersion(release.version)
@@ -342,7 +364,7 @@ final class AorusUpdateDownloadController: SubscriptionBaseController {
         downloader.start()
     }
 
-    deinit { downloader.cancel() }
+    deinit { downloader?.cancel() }
 
     private func handle(_ result: Result<URL, AorusUpdateDownloader.Failure>) {
         switch result {
@@ -383,11 +405,11 @@ final class AorusUpdateDownloadController: SubscriptionBaseController {
         completionIcon.isHidden = true
         progress.setProgress(0, animated: false)
         statusLabel.text = SubL10n.checkingUpdate
-        downloader.start()
+        startDownload()
     }
 
     @objc private func closeTapped() {
-        downloader.cancel()
+        downloader?.cancel()
         navigationController?.popViewController(animated: true)
     }
 

@@ -2219,69 +2219,30 @@ def _inject_ghost_guard(candidates: list, anchors: list, label: str,
 
 
 def patch_block_ads(tg: Path) -> None:
-    """Block Telegram sponsored (ad) messages — works like Telegram Premium.
-
-    Patched file:
-      submodules/TelegramCore/Sources/TelegramEngine/Messages/AdMessages.swift
-
-    How sponsored messages work:
-      AdMessageContext.activate() calls messages.getSponsoredMessages via the
-      network and stores results. The UI layer reads the cached results and inserts
-      the ad bubble into the channel chat view.
-
-    Patch strategy:
-      Inside the `mapToSignal` closure that calls `getSponsoredMessages`, the
-      existing guard `guard let inputPeer else { return .single((nil,nil,nil,[])) }`
-      already short-circuits when the peer can't be resolved. We extend it to ALSO
-      short-circuit when `aorusgram_block_ads` UserDefaults flag is true:
-
-        guard let inputPeer, !UserDefaults.standard.bool(forKey: \"aorusgram_block_ads\") else {
-            return .single((nil, nil, nil, []))
-        }
-
-      This returns an empty ad list WITHOUT contacting the server — identical to what
-      Telegram Premium does internally. The flag is set to true in AorusGramBootstrap.setup()
-      so ads are blocked from first launch with no UI toggle needed.
-
-    The anchor is unique within the file (verified against current upstream).
-    """
+    """Skip the sponsored message request while the client's entitlement is active."""
     path = tg / "submodules/TelegramCore/Sources/TelegramEngine/Messages/AdMessages.swift"
-    if not path.is_file():
-        print("BlockAds: AdMessages.swift not found — skipped")
+    text = path.read_text(encoding="utf-8")
+    marker = "// AorusGram: licensed sponsored message filter"
+    if marker in text:
         return
-
-    t = path.read_text(encoding="utf-8")
-    if "aorusgram_block_ads" in t:
-        print("BlockAds: already patched")
-        return
-
-    # Patch activate() to mark itself activated and return immediately.
-    # We set isActivated=true so repeat calls are no-ops (same as normal flow).
-    # No unreachable code: the guard is inside the branch that does NOT execute.
-    # Anchor is unique: "        self.isActivated = true" followed by blank line exists
-    # only once in activate() in this file.
-    old = (
-        "    func activate() {\n"
-        "        if self.isActivated {\n"
-        "            return\n"
-        "        }\n"
-        "        self.isActivated = true"
+    text = text.replace(
+        "\n        // AorusGram: block sponsored ads — no server request, always empty\n"
+        "        guard !self.isActivated else { return }",
+        "",
+        1,
     )
-    new = (
+    anchor = "    func activate() {\n        if self.isActivated {"
+    if text.count(anchor) != 1:
+        raise RuntimeError("BlockAds: sponsored message activation anchor missing")
+    text = text.replace(anchor, (
         "    func activate() {\n"
-        "        if self.isActivated {\n"
-        "            return\n"
-        "        }\n"
-        "        self.isActivated = true\n"
-        "        // AorusGram: block sponsored ads — no server request, always empty\n"
-        "        guard !self.isActivated else { return }"
-    )
-    if old in t:
-        t = t.replace(old, new, 1)
-        path.write_text(t, encoding="utf-8")
-        print("BlockAds: AdMessages.swift — activate() short-circuits, ads permanently disabled")
-    else:
-        print("BlockAds: activate() anchor not found (upstream drift) — skipped gracefully")
+        f"        {marker}\n"
+        "        guard !AorusProtectedAccess.isAllowed else { return }\n"
+        "        if self.isActivated {"
+    ), 1)
+    if "import AorusFeatureAccess\n" not in text:
+        text = "import AorusFeatureAccess\n" + text
+    path.write_text(text, encoding="utf-8")
 
 
 # Whether Ghost Mode holds this peer's typing, read receipts, story views or listening back. The
@@ -3149,6 +3110,7 @@ def patch_chat_message_tap_gestures(tg: Path) -> None:
         state_decl = (
             "    " + sentinel + "\n"
             "    private var _agLastDoubleTapTime: Double = 0\n"
+            "    private var _agGestureBinding: (account: ObjectIdentifier, message: MessageId)?\n"
             "    private var _agPendingCopy: DispatchWorkItem?\n"
             "    private var _agPendingDoubleTap: DispatchWorkItem?\n"
             + method_anchor
@@ -3175,7 +3137,10 @@ def patch_chat_message_tap_gestures(tg: Path) -> None:
         )
         tap_action_replacement = (
             "                let _agTripleDeleteRec = UserDefaults.standard.bool(forKey: \"aorusgram_feature_triple_delete\")\n"
-            "                if _agTripleDeleteRec && CFAbsoluteTimeGetCurrent() - strongSelf._agLastDoubleTapTime < 0.85 {\n"
+            "                if _agTripleDeleteRec, let item = strongSelf.item,\n"
+            "                   strongSelf._agGestureBinding?.message == item.message.id,\n"
+            "                   strongSelf._agGestureBinding?.account == ObjectIdentifier(item.context.account),\n"
+            "                   CACurrentMediaTime() - strongSelf._agLastDoubleTapTime < 0.85 {\n"
             "                    return .waitForSingleTap\n"
             "                }\n"
             "                let _agDeletedItemRec = strongSelf.item?.message.text.hasSuffix(\"\\u{2063}\\u{2064}\") ?? false\n"
@@ -3208,18 +3173,23 @@ def patch_chat_message_tap_gestures(tg: Path) -> None:
             raise RuntimeError("TapGestures: .ended anchor not found in ChatMessageBubbleItemNode.swift")
         injection = (
             ended_anchor
-            + "                let _agUD = UserDefaults.standard\n"
-            + "                let _agDoubleCopy = _agUD.bool(forKey: \"aorusgram_feature_double_copy\")\n"
-            + "                let _agTripleDelete = _agUD.bool(forKey: \"aorusgram_feature_triple_delete\")\n"
+            + "                let _agDoubleCopy = UserDefaults.standard.bool(forKey: \"aorusgram_feature_double_copy\")\n"
+            + "                let _agTripleDelete = UserDefaults.standard.bool(forKey: \"aorusgram_feature_triple_delete\")\n"
             + "                if _agDoubleCopy || _agTripleDelete {\n"
             + "                    if case .doubleTap = gesture {\n"
-            + "                        self._agLastDoubleTapTime = CFAbsoluteTimeGetCurrent()\n"
+            + "                        self._agLastDoubleTapTime = CACurrentMediaTime()\n"
+            + "                        self._agGestureBinding = (ObjectIdentifier(item.context.account), item.message.id)\n"
             + "                        self._agPendingCopy?.cancel(); self._agPendingCopy = nil\n"
             + "                        self._agPendingDoubleTap?.cancel(); self._agPendingDoubleTap = nil\n"
             + "                        if _agDoubleCopy {\n"
             + "                            let _agRawText = item.message.text\n"
             + "                            let _agText = _agRawText.hasSuffix(\"\\u{2063}\\u{2064}\") ? String(_agRawText.dropLast(2)) : _agRawText\n"
-            + "                            let _agCopy = { if !_agText.isEmpty { item.controllerInteraction.copyText(_agText) } }\n"
+            + "                            let _agCopy = { [weak self] in\n"
+            + "                                guard let current = self?.item, current.message.id == item.message.id,\n"
+            + "                                      current.context.account === item.context.account, !_agText.isEmpty,\n"
+            + "                                      UserDefaults.standard.bool(forKey: \"aorusgram_feature_double_copy\") else { return }\n"
+            + "                                current.controllerInteraction.copyText(_agText)\n"
+            + "                            }\n"
             + "                            if _agTripleDelete {\n"
             + "                                let _agWI = DispatchWorkItem(block: _agCopy)\n"
             + "                                self._agPendingCopy = _agWI\n"
@@ -3233,7 +3203,9 @@ def patch_chat_message_tap_gestures(tg: Path) -> None:
             + "                            self.mainContainerNode.cancelGesture()\n"
             + "                            if !item.message.text.hasSuffix(\"\\u{2063}\\u{2064}\") {\n"
             + "                                let _agDT = DispatchWorkItem { [weak self] in\n"
-            + "                                    guard let strongSelf = self, let currentItem = strongSelf.item else { return }\n"
+            + "                                    guard let strongSelf = self, let currentItem = strongSelf.item,\n"
+            + "                                          currentItem.message.id == item.message.id,\n"
+            + "                                          currentItem.context.account === item.context.account else { return }\n"
             + "                                    if let action = strongSelf.gestureRecognized(gesture: .doubleTap, location: location, recognizer: nil) {\n"
             + "                                        switch action {\n"
             + "                                        case let .action(f): f.action()\n"
@@ -3254,7 +3226,10 @@ def patch_chat_message_tap_gestures(tg: Path) -> None:
             + "                            }\n"
             + "                            return\n"
             + "                        }\n"
-            + "                    } else if case .tap = gesture, _agTripleDelete, CFAbsoluteTimeGetCurrent() - self._agLastDoubleTapTime < 0.85 {\n"
+            + "                    } else if case .tap = gesture, _agTripleDelete,\n"
+            + "                              self._agGestureBinding?.message == item.message.id,\n"
+            + "                              self._agGestureBinding?.account == ObjectIdentifier(item.context.account),\n"
+            + "                              CACurrentMediaTime() - self._agLastDoubleTapTime < 0.85 {\n"
             + "                        self._agLastDoubleTapTime = 0\n"
             + "                        self._agPendingCopy?.cancel(); self._agPendingCopy = nil\n"
             + "                        self._agPendingDoubleTap?.cancel(); self._agPendingDoubleTap = nil\n"
@@ -3300,6 +3275,7 @@ def patch_chat_message_tap_gestures(tg: Path) -> None:
                 "    private var _agFileTapCount: Int = 0\n"
                 "    private var _agFileLastTapTime: Double = 0\n"
                 "    private var _agFilePendingTap: DispatchWorkItem?\n"
+                "    private var _agFileBinding: (account: ObjectIdentifier, message: MessageId)?\n"
                 "    @objc private func fileTap(_ recognizer: UITapGestureRecognizer) {\n"
                 "        if case .ended = recognizer.state {\n"
                 "            let location = recognizer.location(in: self.view)\n"
@@ -3307,12 +3283,15 @@ def patch_chat_message_tap_gestures(tg: Path) -> None:
                 "               let context = self.context,\n"
                 "               let message = self.message,\n"
                 "               message.text.hasSuffix(\"\\u{2063}\\u{2064}\") {\n"
-                "                let now = CFAbsoluteTimeGetCurrent()\n"
-                "                if now - self._agFileLastTapTime < 0.65 {\n"
+                "                let now = CACurrentMediaTime()\n"
+                "                let account = ObjectIdentifier(context.account)\n"
+                "                if self._agFileBinding?.message == message.id, self._agFileBinding?.account == account,\n"
+                "                   now - self._agFileLastTapTime < 0.65 {\n"
                 "                    self._agFileTapCount += 1\n"
                 "                } else {\n"
                 "                    self._agFileTapCount = 1\n"
                 "                }\n"
+                "                self._agFileBinding = (account, message.id)\n"
                 "                self._agFileLastTapTime = now\n"
                 "                self._agFilePendingTap?.cancel()\n"
                 "                self._agFilePendingTap = nil\n"
@@ -3323,19 +3302,18 @@ def patch_chat_message_tap_gestures(tg: Path) -> None:
                 "                    let _ = context.engine.messages.deleteMessagesInteractively(messageIds: [message.id], type: .forLocalPeer).startStandalone()\n"
                 "                    return\n"
                 "                }\n"
-                "                if self._agFileTapCount == 1 {\n"
-                "                    let work = DispatchWorkItem { [weak self] in\n"
-                "                        guard let strongSelf = self else { return }\n"
-                "                        strongSelf._agFileTapCount = 0\n"
-                "                        if let streamingCacheStatusFrame = strongSelf.streamingCacheStatusFrame, streamingCacheStatusFrame.contains(location) {\n"
-                "                            strongSelf.cacheProgressPressed()\n"
-                "                        } else {\n"
-                "                            strongSelf.progressPressed()\n"
-                "                        }\n"
+                "                let work = DispatchWorkItem { [weak self] in\n"
+                "                    guard let strongSelf = self, strongSelf.message?.id == message.id,\n"
+                "                          let context = strongSelf.context, ObjectIdentifier(context.account) == account else { return }\n"
+                "                    strongSelf._agFileTapCount = 0\n"
+                "                    if let streamingCacheStatusFrame = strongSelf.streamingCacheStatusFrame, streamingCacheStatusFrame.contains(location) {\n"
+                "                        strongSelf.cacheProgressPressed()\n"
+                "                    } else {\n"
+                "                        strongSelf.progressPressed()\n"
                 "                    }\n"
-                "                    self._agFilePendingTap = work\n"
-                "                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: work)\n"
                 "                }\n"
+                "                self._agFilePendingTap = work\n"
+                "                DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: work)\n"
                 "                return\n"
                 "            }\n"
                 "            if let streamingCacheStatusFrame = self.streamingCacheStatusFrame, streamingCacheStatusFrame.contains(location) {\n"
@@ -3357,7 +3335,10 @@ def patch_chat_message_tap_gestures(tg: Path) -> None:
         (
             "submodules/TelegramUI/Components/Chat/ChatMessageStickerItemNode/Sources/ChatMessageStickerItemNode.swift",
             "                if let item = strongSelf.item, item.presentationData.largeEmoji && messageIsEligibleForLargeEmoji(EngineMessage(item.message)) {\n",
-            "                if UserDefaults.standard.bool(forKey: \"aorusgram_feature_triple_delete\") && CFAbsoluteTimeGetCurrent() - strongSelf._agLastDoubleTapTime < 0.85 {\n"
+            "                if UserDefaults.standard.bool(forKey: \"aorusgram_feature_triple_delete\"), let item = strongSelf.item,\n"
+            "                   strongSelf._agGestureBinding?.message == item.message.id,\n"
+            "                   strongSelf._agGestureBinding?.account == ObjectIdentifier(item.context.account),\n"
+            "                   CACurrentMediaTime() - strongSelf._agLastDoubleTapTime < 0.85 {\n"
             "                    return .waitForSingleTap\n"
             "                }\n"
             "                if let item = strongSelf.item, item.presentationData.largeEmoji && messageIsEligibleForLargeEmoji(EngineMessage(item.message)) {\n",
@@ -3369,7 +3350,10 @@ def patch_chat_message_tap_gestures(tg: Path) -> None:
         (
             "submodules/TelegramUI/Components/Chat/ChatMessageAnimatedStickerItemNode/Sources/ChatMessageAnimatedStickerItemNode.swift",
             "                if strongSelf.telegramFile == nil {\n",
-            "                if UserDefaults.standard.bool(forKey: \"aorusgram_feature_triple_delete\") && CFAbsoluteTimeGetCurrent() - strongSelf._agLastDoubleTapTime < 0.85 {\n"
+            "                if UserDefaults.standard.bool(forKey: \"aorusgram_feature_triple_delete\"), let item = strongSelf.item,\n"
+            "                   strongSelf._agGestureBinding?.message == item.message.id,\n"
+            "                   strongSelf._agGestureBinding?.account == ObjectIdentifier(item.context.account),\n"
+            "                   CACurrentMediaTime() - strongSelf._agLastDoubleTapTime < 0.85 {\n"
             "                    return .waitForSingleTap\n"
             "                }\n"
             "                if strongSelf.telegramFile == nil {\n",
@@ -3393,6 +3377,7 @@ def patch_chat_message_tap_gestures(tg: Path) -> None:
             s_method,
             "    " + ssent + "\n"
             "    private var _agLastDoubleTapTime: Double = 0\n"
+            "    private var _agGestureBinding: (account: ObjectIdentifier, message: MessageId)?\n"
             "    private var _agPendingDoubleTap: DispatchWorkItem?\n"
             + s_method,
             1,
@@ -3402,12 +3387,15 @@ def patch_chat_message_tap_gestures(tg: Path) -> None:
             ended_a
             + f"{body_indent}if UserDefaults.standard.bool(forKey: \"aorusgram_feature_triple_delete\"), let _agItem = self.item {{\n"
             + f"{body_indent}    if case .doubleTap = gesture {{\n"
-            + f"{body_indent}        self._agLastDoubleTapTime = CFAbsoluteTimeGetCurrent()\n"
+            + f"{body_indent}        self._agLastDoubleTapTime = CACurrentMediaTime()\n"
+            + f"{body_indent}        self._agGestureBinding = (ObjectIdentifier(_agItem.context.account), _agItem.message.id)\n"
             + f"{body_indent}        self._agPendingDoubleTap?.cancel(); self._agPendingDoubleTap = nil\n"
             + f"{body_indent}        self.containerNode.cancelGesture()\n"
             + f"{body_indent}        if !_agItem.message.text.hasSuffix(\"\\u{{2063}}\\u{{2064}}\") {{\n"
             + f"{body_indent}            let _agDT = DispatchWorkItem {{ [weak self] in\n"
-            + f"{body_indent}                guard let strongSelf = self, let curItem = strongSelf.item else {{ return }}\n"
+            + f"{body_indent}                guard let strongSelf = self, let curItem = strongSelf.item,\n"
+            + f"{body_indent}                      curItem.message.id == _agItem.message.id,\n"
+            + f"{body_indent}                      curItem.context.account === _agItem.context.account else {{ return }}\n"
             + f"{body_indent}                if canAddMessageReactions(message: EngineMessage(curItem.message)) {{\n"
             + f"{body_indent}                    curItem.controllerInteraction.updateMessageReaction(curItem.message, .default, false, nil)\n"
             + f"{body_indent}                }}\n"
@@ -3416,7 +3404,10 @@ def patch_chat_message_tap_gestures(tg: Path) -> None:
             + f"{body_indent}            DispatchQueue.main.asyncAfter(deadline: .now() + 0.38, execute: _agDT)\n"
             + f"{body_indent}        }}\n"
             + f"{body_indent}        return\n"
-            + f"{body_indent}    }} else if case .tap = gesture, CFAbsoluteTimeGetCurrent() - self._agLastDoubleTapTime < 0.85 {{\n"
+            + f"{body_indent}    }} else if case .tap = gesture,\n"
+            + f"{body_indent}              self._agGestureBinding?.message == _agItem.message.id,\n"
+            + f"{body_indent}              self._agGestureBinding?.account == ObjectIdentifier(_agItem.context.account),\n"
+            + f"{body_indent}              CACurrentMediaTime() - self._agLastDoubleTapTime < 0.85 {{\n"
             + f"{body_indent}        self._agLastDoubleTapTime = 0\n"
             + f"{body_indent}        self._agPendingDoubleTap?.cancel(); self._agPendingDoubleTap = nil\n"
             + f"{body_indent}        let _agAlreadyDeleted = _agItem.message.text.hasSuffix(\"\\u{{2063}}\\u{{2064}}\")\n"
@@ -3444,7 +3435,10 @@ def patch_chat_message_tap_gestures(tg: Path) -> None:
             rv_rec_new = (
                 "        recognizer.tapActionAtPoint = { [weak self] _ in\n"
                 "            if let strongSelf = self, UserDefaults.standard.bool(forKey: \"aorusgram_feature_triple_delete\"), strongSelf.item?.message.text.hasSuffix(\"\\u{2063}\\u{2064}\") == true {\n"
-                "                if CFAbsoluteTimeGetCurrent() - strongSelf._agLastDoubleTapTime < 0.85 {\n"
+                "                if let item = strongSelf.item,\n"
+                "                   strongSelf._agGestureBinding?.message == item.message.id,\n"
+                "                   strongSelf._agGestureBinding?.account == ObjectIdentifier(item.context.account),\n"
+                "                   CACurrentMediaTime() - strongSelf._agLastDoubleTapTime < 0.85 {\n"
                 "                    return .waitForSingleTap\n"
                 "                }\n"
                 "                return .waitForDoubleTap\n"
@@ -3464,6 +3458,7 @@ def patch_chat_message_tap_gestures(tg: Path) -> None:
                 rv_method,
                 "    " + rv_sent + "\n"
                 "    private var _agLastDoubleTapTime: Double = 0\n"
+            "    private var _agGestureBinding: (account: ObjectIdentifier, message: MessageId)?\n"
                 + rv_method,
                 1,
             )
@@ -3471,9 +3466,13 @@ def patch_chat_message_tap_gestures(tg: Path) -> None:
                 rv_ended
                 + "                    if UserDefaults.standard.bool(forKey: \"aorusgram_feature_triple_delete\"), let _agItem = self.item, _agItem.message.text.hasSuffix(\"\\u{2063}\\u{2064}\") {\n"
                 + "                        if case .doubleTap = gesture {\n"
-                + "                            self._agLastDoubleTapTime = CFAbsoluteTimeGetCurrent()\n"
+                + "                            self._agLastDoubleTapTime = CACurrentMediaTime()\n"
+                + "                            self._agGestureBinding = (ObjectIdentifier(_agItem.context.account), _agItem.message.id)\n"
                 + "                            return\n"
-                + "                        } else if case .tap = gesture, CFAbsoluteTimeGetCurrent() - self._agLastDoubleTapTime < 0.85 {\n"
+                + "                        } else if case .tap = gesture,\n"
+                + "                                  self._agGestureBinding?.message == _agItem.message.id,\n"
+                + "                                  self._agGestureBinding?.account == ObjectIdentifier(_agItem.context.account),\n"
+                + "                                  CACurrentMediaTime() - self._agLastDoubleTapTime < 0.85 {\n"
                 + "                            self._agLastDoubleTapTime = 0\n"
                 + "                            UIImpactFeedbackGenerator(style: .light).impactOccurred()\n"
                 + "                            let _ = _agItem.context.engine.messages.deleteMessagesInteractively(messageIds: [_agItem.message.id], type: .forLocalPeer).startStandalone()\n"
@@ -3636,7 +3635,6 @@ def patch_incoming_message_hook(tg: Path) -> None:
         "                let aorusThreatProtection = (UserDefaults.standard.object(forKey: \"aorusgram_antispam_threat_protection\") as? Bool) ?? true\n"
         "                let aorusSpamProtectionOn = (UserDefaults.standard.object(forKey: \"aorusgram_antispam_spam_protection\") as? Bool) ?? true\n"
         "                let aorusAutoBlockOn = (UserDefaults.standard.object(forKey: \"aorusgram_antispam_auto_block\") as? Bool) ?? false\n"
-        "                let aorusTextCleanupOn = (UserDefaults.standard.object(forKey: \"aorusgram_antispam_text_cleanup\") as? Bool) ?? true\n"
         "                let aorusThreatPatterns = UserDefaults.standard.stringArray(forKey: \"aorusgram_antispam_threat_patterns\") ?? []\n"
         "                let aorusStoredThreatTokensLatin = UserDefaults.standard.stringArray(forKey: \"aorusgram_antispam_threat_tokens_latin\") ?? []\n"
         "                let aorusThreatTokensLatin = aorusStoredThreatTokensLatin.isEmpty ? [\"dox\", \"doxx\", \"doxxing\", \"deanon\", \"deanonim\", \"swat\", \"swatting\", \"osint\", \"probiv\", \"proboj\", \"slivdannyh\", \"tvojadres\", \"znajugdezivesh\", \"iknowwhereyoulive\", \"ihaveyouraddress\", \"iwillfindyou\", \"iwillkillyou\", \"killyou\", \"iwillstabyou\", \"stabyou\", \"iwillcutyou\", \"cutyou\", \"iwillshootyou\", \"shootyou\", \"beatyouup\", \"findandkillyou\", \"cometoyourhouse\", \"burnyourhouse\", \"youaredead\", \"youredead\", \"leakyourdata\", \"youripaddress\", \"trackyourip\"] : aorusStoredThreatTokensLatin\n"
@@ -3644,15 +3642,7 @@ def patch_incoming_message_hook(tg: Path) -> None:
         "                let aorusThreatTokensCyr = aorusStoredThreatTokensCyr.isEmpty ? [\"докс\", \"сват\", \"осинт\", \"деанон\", \"пробив\"] : aorusStoredThreatTokensCyr\n"
         "                let aorusStoredThreatPrefixesCyr = UserDefaults.standard.stringArray(forKey: \"aorusgram_antispam_threat_prefixes_cyrillic\") ?? []\n"
         "                let aorusThreatPrefixesCyr = aorusStoredThreatPrefixesCyr.isEmpty ? [\"доксинг\", \"доксер\", \"докси\", \"доксн\", \"доксан\", \"доксю\", \"задокс\", \"задокш\", \"деанон\", \"деаноним\", \"сдеанон\", \"осинт\", \"пробив\", \"пробью\", \"пробь\", \"пробит\", \"сватинг\", \"сватн\", \"сватк\", \"засват\", \"ятебяубью\", \"убьютебя\", \"найдуиубью\", \"приедуиубью\", \"ятебязарежу\", \"зарежутебя\", \"ятебявырежу\", \"вырежутебя\", \"порежутебя\", \"перережутебя\", \"застрелю\", \"расстреляю\", \"удушутебя\", \"сожгутебя\", \"закопаютебя\", \"изобьютебя\", \"побьютебя\", \"сломаютебе\", \"тебеконец\", \"тытруп\", \"тебяпохоронят\", \"будешьлежать\", \"вынесутебя\"] : aorusStoredThreatPrefixesCyr\n"
-        "                let aorusDeobMap: [Character: Character] = [\"0\": \"o\", \"1\": \"i\", \"3\": \"e\", \"4\": \"a\", \"5\": \"s\", \"6\": \"b\", \"7\": \"t\", \"8\": \"b\", \"9\": \"g\", \"@\": \"a\", \"$\": \"s\", \"а\": \"a\", \"в\": \"b\", \"е\": \"e\", \"к\": \"k\", \"м\": \"m\", \"н\": \"h\", \"о\": \"o\", \"р\": \"p\", \"с\": \"c\", \"т\": \"t\", \"у\": \"y\", \"х\": \"x\", \"і\": \"i\", \"ѕ\": \"s\", \"ԁ\": \"d\", \"ј\": \"j\", \"ԛ\": \"q\"]\n"
-        "                func aorusDeobfuscate(_ text: String) -> String {\n"
-        "                    var result = \"\"\n"
-        "                    for ch in text.lowercased() {\n"
-        "                        if let mapped = aorusDeobMap[ch] { result.append(mapped) }\n"
-        "                        else if (ch >= \"a\" && ch <= \"z\") || (ch >= \"0\" && ch <= \"9\") { result.append(ch) }\n"
-        "                    }\n"
-        "                    return result\n"
-        "                }\n"
+        "                let aorusThreatMatching = AorusThreatMatching(phrases: aorusThreatPatterns, latinTokens: aorusThreatTokensLatin)\n"
         "                func aorusCyrThreatFold(_ ch: Character) -> String? {\n"
         "                    switch ch {\n"
         "                    case \"0\", \"o\", \"о\": return \"о\"\n"
@@ -3713,28 +3703,18 @@ def patch_incoming_message_hook(tg: Path) -> None:
         "                    let markers = [\"http://\", \"https://\", \"t.me/\", \"telegram.me/\", \"bit.ly/\", \"tinyurl.com/\", \"wa.me/\", \"clck.ru/\", \"cutt.ly/\"]\n"
         "                    return markers.reduce(0) { result, marker in result + text.components(separatedBy: marker).count - 1 }\n"
         "                }\n"
-        "                func aorusPostSpamNotice(_ noticePeerId: Int64, _ noticeMsgId: Int32, _ noticeReason: String) {\n"
-        "                    DispatchQueue.main.async {\n"
-        "                        NotificationCenter.default.post(name: NSNotification.Name(\"aorusgram_spam_detected\"), object: nil, userInfo: [\"peerId\": noticePeerId, \"msgId\": NSNumber(value: noticeMsgId), \"reason\": noticeReason])\n"
-        "                    }\n"
-        "                }\n"
         "                // Threats are NEVER hidden — the user must see them; they only raise an alert.\n"
         "                func aorusThreatReason(_ rawText: String) -> String? {\n"
         "                    guard aorusThreatProtection else { return nil }\n"
         "                    let text = aorusNormalizeSpamText(rawText)\n"
         "                    if text.isEmpty { return nil }\n"
-        "                    let compacted = aorusCompactSpamText(text)\n"
-        "                    for p in aorusThreatPatterns where aorusSpamContains(p, normalized: text, compacted: compacted) { return p }\n"
-        "                    if let cyrReason = aorusCyrThreatReason(text) { return cyrReason }\n"
-        "                    let deob = aorusDeobfuscate(rawText)\n"
-        "                    if !deob.isEmpty { for tok in aorusThreatTokensLatin where !tok.isEmpty && deob.contains(tok) { return tok } }\n"
-        "                    return nil\n"
+        "                    return aorusThreatMatching.phrase(in: text) ?? aorusCyrThreatReason(text) ?? aorusThreatMatching.foldedLatinToken(in: text)\n"
         "                }\n"
         "                // Spam / blocked → hide. Returns a reason when hidden, else nil. The stop words\n"
         "                // are not here: they hide a message where it is drawn, in every chat, and keep\n"
         "                // it stored (AorusStopWords) — dropped here, a word taken off the list brought\n"
         "                // nothing back and the server went on counting the message as unread.\n"
-        "                func aorusSpamHideReason(_ identity: Int64, _ rawText: String) -> String? {\n"
+        "                func aorusSpamHideReason(_ rawText: String) -> String? {\n"
         "                    // Blocked / allowed / service peers are decided by the caller.\n"
         "                    guard aorusSpamProtectionOn else { return nil }\n"
         "                    let text = aorusNormalizeSpamText(rawText)\n"
@@ -3759,220 +3739,64 @@ def patch_incoming_message_hook(tg: Path) -> None:
         "                    if text.count < 24 && links == 0 { return nil }\n"
         "                    return score >= 3 ? \"spam\" : nil\n"
         "                }\n"
-        "                // Smart clean-up of incoming text: shout-case (ALL CAPS) is folded back to\n"
-        "                // normal case and the first letter is capitalised. Skipped for anything with a\n"
-        "                // link / mention / hashtag / command / code, whose casing is meaningful.\n"
-        "                func aorusSmartNormalize(_ rawText: String) -> String {\n"
-        "                    if rawText.count < 2 { return rawText }\n"
-        "                    if rawText.contains(\"http\") || rawText.contains(\"@\") || rawText.contains(\"#\") || rawText.contains(\"/\") || rawText.contains(\"`\") { return rawText }\n"
-        "                    var result = rawText\n"
-        "                    let letters = result.filter { $0.isLetter }\n"
-        "                    if letters.count >= 5 {\n"
-        "                        let uppers = letters.reduce(0) { $0 + ($1.isUppercase ? 1 : 0) }\n"
-        "                        if Double(uppers) / Double(letters.count) > 0.6 { result = result.lowercased() }\n"
-        "                    }\n"
-        "                    if let idx = result.firstIndex(where: { $0.isLetter }), result[idx].isLowercase {\n"
-        "                        result.replaceSubrange(idx...idx, with: String(result[idx]).uppercased())\n"
-        "                    }\n"
-        "                    return result\n"
-        "                }\n"
-        "                func aorusRebuildStoreMessage(_ storeMsg: StoreMessage, text: String) -> StoreMessage {\n"
-        "                    return StoreMessage(id: storeMsg.id, customStableId: storeMsg.customStableId, globallyUniqueId: storeMsg.globallyUniqueId, groupingKey: storeMsg.groupingKey, threadId: storeMsg.threadId, timestamp: storeMsg.timestamp, flags: storeMsg.flags, tags: storeMsg.tags, globalTags: storeMsg.globalTags, localTags: storeMsg.localTags, forwardInfo: storeMsg.forwardInfo, authorId: storeMsg.authorId, text: text, attributes: storeMsg.attributes, media: storeMsg.media)\n"
-        "                }\n"
-        "                let aorusVisibleMessages: [StoreMessage] = aorusAntiSpamEnabled ? messages.compactMap { storeMsg -> StoreMessage? in\n"
-        "                    guard storeMsg.flags.contains(.Incoming) else { return storeMsg }\n"
-        "                    guard case let .Id(mid) = storeMsg.id else { return storeMsg }\n"
-        "                    // Spam hiding: only one-on-one private chats with NON-contacts. Groups and\n"
-        "                    // channels legitimately carry finance/crypto/link chatter, and people you\n"
-        "                    // already know must never lose messages \u2014 unsolicited spam is a DM-from-a-\n"
-        "                    // stranger problem, so scope the hiding there.\n"
-        "                    let aorusIsBotPeer = (transaction.getPeer(mid.peerId) as? TelegramUser)?.botInfo != nil\n"
-        "                    if mid.peerId.namespace == Namespaces.Peer.CloudUser, !transaction.isPeerContact(peerId: mid.peerId), !aorusIsBotPeer {\n"
+        "                var aorusThreats: [MessageId: String] = [:]\n"
+        "                var aorusSpamReasons: [MessageId: String] = [:]\n"
+        "                var aorusFirstUnclassified: [PeerId: Int32] = [:]\n"
+        "                if aorusAntiSpamEnabled {\n"
+        "                    for storeMsg in messages {\n"
+        "                        guard storeMsg.flags.contains(.Incoming), case let .Id(mid) = storeMsg.id,\n"
+        "                              mid.namespace == Namespaces.Message.Cloud,\n"
+        "                              mid.peerId.namespace == Namespaces.Peer.CloudUser,\n"
+        "                              !transaction.isPeerContact(peerId: mid.peerId),\n"
+        "                              (transaction.getPeer(mid.peerId) as? TelegramUser)?.botInfo == nil else { continue }\n"
         "                        let peerIdentity = mid.peerId.toInt64()\n"
-        "                        let authorIdentity = storeMsg.authorId?.toInt64()\n"
-        "                        let identity = authorIdentity ?? peerIdentity\n"
-        "                        let aorusIsAllowedPeer = aorusAllowedPeerIds.contains(peerIdentity) || (authorIdentity != nil && aorusAllowedPeerIds.contains(authorIdentity!))\n"
-        "                        let aorusIsBlockedPeer = aorusBlockedPeerIds.contains(peerIdentity) || (authorIdentity != nil && aorusBlockedPeerIds.contains(authorIdentity!))\n"
-        "                        let aorusBlockedNoticePeerId = aorusBlockedPeerIds.contains(peerIdentity) ? peerIdentity : identity\n"
-        "                        // A peer the user manually un-blocked is immune: no auto-block, no spam/\n"
-        "                        // blocked hiding, and NO spam/blocked notice. Threats still alert though —\n"
-        "                        // immunity is not a shield against doxx/swat/flood, only against the spam\n"
-        "                        // + blocked path.\n"
-        "                        let aorusIsImmunePeer = aorusImmunePeerIds.contains(peerIdentity) || (authorIdentity != nil && aorusImmunePeerIds.contains(authorIdentity!))\n"
-        "                        if identity != 777000 && !aorusIsAllowedPeer {\n"
-        "                            if let threatReason = aorusThreatReason(storeMsg.text) {\n"
-        "                                aorusPostSpamNotice(identity, mid.id, \"threat:\" + threatReason)\n"
-        "                            } else if aorusIsImmunePeer {\n"
-        "                                // immune: fall through, message stays visible, no notice\n"
-        "                            } else if aorusAutoBlockOn && aorusIsBlockedPeer {\n"
-        "                                aorusPostSpamNotice(aorusBlockedNoticePeerId, mid.id, \"blockedUser\")\n"
-        "                                return nil\n"
-        "                            } else if let hideReason = aorusSpamHideReason(identity, storeMsg.text) {\n"
-        "                                aorusPostSpamNotice(identity, mid.id, hideReason)\n"
-        "                                return nil\n"
+        "                        let identity = storeMsg.authorId?.toInt64() ?? peerIdentity\n"
+        "                        let aorusIsAllowedPeer = aorusAllowedPeerIds.contains(peerIdentity) || aorusAllowedPeerIds.contains(identity)\n"
+        "                        let aorusIsBlockedPeer = aorusBlockedPeerIds.contains(peerIdentity) || aorusBlockedPeerIds.contains(identity)\n"
+        "                        let aorusIsImmunePeer = aorusImmunePeerIds.contains(peerIdentity) || aorusImmunePeerIds.contains(identity)\n"
+        "                        if identity != 777000, !aorusIsAllowedPeer {\n"
+        "                            if let threat = aorusThreatReason(storeMsg.text) {\n"
+        "                                aorusThreats[mid] = threat\n"
+        "                            } else if !aorusIsImmunePeer {\n"
+        "                                if aorusAutoBlockOn && aorusIsBlockedPeer {\n"
+        "                                    aorusSpamReasons[mid] = \"blockedUser\"\n"
+        "                                } else {\n"
+        "                                    aorusSpamReasons[mid] = aorusSpamHideReason(storeMsg.text)\n"
+        "                                }\n"
+        "                            }\n"
+        "                        }\n"
+        "                        if aorusSpamReasons[mid] == nil {\n"
+        "                            aorusFirstUnclassified[mid.peerId] = min(aorusFirstUnclassified[mid.peerId] ?? mid.id, mid.id)\n"
+        "                        }\n"
+        "                    }\n"
+        "                }\n"
+        "                var aorusHiddenMessages = Set<MessageId>()\n"
+        "                var aorusReadThrough: [PeerId: MessageIndex] = [:]\n"
+        "                if location == .InOrder, !aorusSpamReasons.isEmpty {\n"
+        "                    for storeMsg in messages {\n"
+        "                        guard case let .Id(mid) = storeMsg.id, aorusSpamReasons[mid] != nil,\n"
+        "                              let state = transaction.getPeerReadStates(mid.peerId)?.first(where: { $0.0 == mid.namespace })?.1,\n"
+        "                              case let .idBased(maxIncomingReadId, _, _, count, markedUnread) = state else { continue }\n"
+        "                        if mid.id <= maxIncomingReadId {\n"
+        "                            aorusHiddenMessages.insert(mid)\n"
+        "                            continue\n"
+        "                        }\n"
+        "                        // Read receipts advance a chat-wide watermark. Keep suspect messages in\n"
+        "                        // history when advancing it could read an earlier legitimate message.\n"
+        "                        if count == 0, !markedUnread,\n"
+        "                           (aorusFirstUnclassified[mid.peerId] ?? Int32.max) > mid.id {\n"
+        "                            aorusHiddenMessages.insert(mid)\n"
+        "                            if (aorusReadThrough[mid.peerId]?.id.id ?? 0) < mid.id {\n"
+        "                                aorusReadThrough[mid.peerId] = MessageIndex(id: mid, timestamp: storeMsg.timestamp)\n"
         "                            }\n"
         "                        }\n"
         "                    }\n"
-        "                    // Text clean-up applies to every incoming message (not just DMs).\n"
-        "                    if aorusTextCleanupOn {\n"
-        "                        let aorusNorm = aorusSmartNormalize(storeMsg.text)\n"
-        "                        // Only a change of case that keeps every character where it was: the\n"
-        "                        // message's entities (bold, links, spoilers, custom emoji) are ranges\n"
-        "                        // into the text, and \"İ\" or \"ß\" change length when their case does.\n"
-        "                        if aorusNorm != storeMsg.text && aorusNorm.utf16.count == storeMsg.text.utf16.count { return aorusRebuildStoreMessage(storeMsg, text: aorusNorm) }\n"
-        "                    }\n"
-        "                    return storeMsg\n"
-        "                } : messages\n"
+        "                }\n"
+        "                let aorusVisibleMessages = aorusHiddenMessages.isEmpty ? messages : messages.filter { message in\n"
+        "                    guard message.flags.contains(.Incoming), case let .Id(id) = message.id else { return true }\n"
+        "                    return !aorusHiddenMessages.contains(id)\n"
+        "                }\n"
     )
-
-    if "aorusgram.didReceiveMessage" in t:
-        upgraded = t
-        # An event with no account origin cannot be attributed: the deleted-message store
-        # would file it under whatever account was on screen and the auto-reply would answer
-        # from that account. `mediaBox` here is the postbox the state manager is replaying
-        # into, so its basePath names the account the message actually arrived on.
-        # Anchored on a line that survives its own insertion, so it has to be guarded or it
-        # would re-declare aorusPeerKind on the next pass.
-        if "userInfo[\"peerKind\"]" not in upgraded:
-            upgraded = upgraded.replace(
-                "                    userInfo[\"spamEligible\"] = NSNumber(value: aorusSpamEligible)\n",
-                "                    var aorusPeerKind: Int32 = 0\n"
-                "                    if mid.peerId.namespace == Namespaces.Peer.CloudGroup {\n"
-                "                        aorusPeerKind = 1\n"
-                "                    } else if mid.peerId.namespace == Namespaces.Peer.CloudChannel {\n"
-                "                        aorusPeerKind = 1\n"
-                "                        if let aorusChannel = transaction.getPeer(mid.peerId) as? TelegramChannel, case .broadcast = aorusChannel.info {\n"
-                "                            aorusPeerKind = 2\n"
-                "                        }\n"
-                "                    }\n"
-                "                    userInfo[\"peerKind\"] = NSNumber(value: aorusPeerKind)\n"
-                "                    userInfo[\"spamEligible\"] = NSNumber(value: aorusSpamEligible)\n",
-            )
-        upgraded = upgraded.replace(
-            "                        \"peerId\": NSNumber(value: mid.peerId.toInt64()),\n"
-            "                        \"text\":   storeMsg.text,\n",
-            "                        \"peerId\": NSNumber(value: mid.peerId.toInt64()),\n"
-            "                        \"msgNs\":  NSNumber(value: mid.namespace),\n"
-            "                        \"accountPath\": mediaBox.basePath,\n"
-            "                        \"text\":   storeMsg.text,\n",
-        )
-        upgraded = upgraded.replace(
-            "                let aorusSpamProtectionOn = (UserDefaults.standard.object(forKey: \"aorusgram_antispam_spam_protection\") as? Bool) ?? true\n"
-            "                let aorusStopWordsOn = (UserDefaults.standard.object(forKey: \"aorusgram_antispam_stopwords_protection\") as? Bool) ?? true\n"
-            "                let aorusTextCleanupOn = (UserDefaults.standard.object(forKey: \"aorusgram_antispam_text_cleanup\") as? Bool) ?? true\n"
-            "                let aorusThreatPatterns = UserDefaults.standard.stringArray(forKey: \"aorusgram_antispam_threat_patterns\") ?? []\n",
-            "                let aorusSpamProtectionOn = (UserDefaults.standard.object(forKey: \"aorusgram_antispam_spam_protection\") as? Bool) ?? true\n"
-            "                let aorusAutoBlockOn = (UserDefaults.standard.object(forKey: \"aorusgram_antispam_auto_block\") as? Bool) ?? false\n"
-            "                let aorusStopWordsOn = (UserDefaults.standard.object(forKey: \"aorusgram_antispam_stopwords_protection\") as? Bool) ?? true\n"
-            "                let aorusTextCleanupOn = (UserDefaults.standard.object(forKey: \"aorusgram_antispam_text_cleanup\") as? Bool) ?? true\n"
-            "                let aorusThreatPatterns = UserDefaults.standard.stringArray(forKey: \"aorusgram_antispam_threat_patterns\") ?? []\n",
-        )
-        upgraded = upgraded.replace(
-            "                    if mid.peerId.namespace == Namespaces.Peer.CloudUser, !transaction.isPeerContact(peerId: mid.peerId) {\n",
-            "                    let aorusIsBotPeer = (transaction.getPeer(mid.peerId) as? TelegramUser)?.botInfo != nil\n"
-            "                    if mid.peerId.namespace == Namespaces.Peer.CloudUser, !transaction.isPeerContact(peerId: mid.peerId), !aorusIsBotPeer {\n",
-        )
-        upgraded = upgraded.replace(
-            "                    let aorusSpamEligible = (mid.peerId.namespace == Namespaces.Peer.CloudUser) && !transaction.isPeerContact(peerId: mid.peerId)\n",
-            "                    let aorusSpamEligible = (mid.peerId.namespace == Namespaces.Peer.CloudUser) && !transaction.isPeerContact(peerId: mid.peerId) && ((transaction.getPeer(mid.peerId) as? TelegramUser)?.botInfo == nil)\n",
-        )
-        upgraded = upgraded.replace(
-            "                    if aorusBlockedPeerIds.contains(identity) { return true }\n",
-            "                    if aorusAutoBlockOn && aorusBlockedPeerIds.contains(identity) { return true }\n",
-        )
-        upgraded = upgraded.replace(
-            "                let aorusThreatTokensLatin = UserDefaults.standard.stringArray(forKey: \"aorusgram_antispam_threat_tokens_latin\") ?? []\n",
-            "                let aorusStoredThreatTokensLatin = UserDefaults.standard.stringArray(forKey: \"aorusgram_antispam_threat_tokens_latin\") ?? []\n"
-            "                let aorusThreatTokensLatin = aorusStoredThreatTokensLatin.isEmpty ? [\"dox\", \"doxx\", \"doxxing\", \"deanon\", \"deanonim\", \"swat\", \"swatting\", \"osint\", \"probiv\", \"proboj\", \"slivdannyh\", \"tvojadres\", \"znajugdezivesh\", \"iknowwhereyoulive\", \"ihaveyouraddress\", \"iwillfindyou\", \"iwillkillyou\", \"youaredead\", \"leakyourdata\", \"youripaddress\", \"trackyourip\"] : aorusStoredThreatTokensLatin\n",
-        )
-        upgraded = upgraded.replace(
-            "                let aorusDeobMap: [Character: Character] = [\"0\": \"o\", \"1\": \"i\", \"3\": \"e\", \"4\": \"a\", \"5\": \"s\", \"6\": \"b\", \"7\": \"t\", \"8\": \"b\", \"9\": \"g\", \"@\": \"a\", \"$\": \"s\", \"а\": \"a\", \"в\": \"b\", \"е\": \"e\", \"к\": \"k\", \"м\": \"m\", \"н\": \"h\", \"о\": \"o\", \"р\": \"p\", \"с\": \"c\", \"т\": \"t\", \"у\": \"y\", \"х\": \"x\", \"і\": \"i\"]\n",
-            "                let aorusDeobMap: [Character: Character] = [\"0\": \"o\", \"1\": \"i\", \"3\": \"e\", \"4\": \"a\", \"5\": \"s\", \"6\": \"b\", \"7\": \"t\", \"8\": \"b\", \"9\": \"g\", \"@\": \"a\", \"$\": \"s\", \"а\": \"a\", \"в\": \"b\", \"е\": \"e\", \"к\": \"k\", \"м\": \"m\", \"н\": \"h\", \"о\": \"o\", \"р\": \"p\", \"с\": \"c\", \"т\": \"t\", \"у\": \"y\", \"х\": \"x\", \"і\": \"i\", \"ѕ\": \"s\", \"ԁ\": \"d\", \"ј\": \"j\", \"ԛ\": \"q\"]\n",
-        )
-        upgraded = upgraded.replace(
-            "                            if aorusBlockedPeerIds.contains(identity) {\n"
-            "                                aorusPostSpamNotice(identity, mid.id, \"blockedUser\")\n",
-            "                            if aorusAutoBlockOn && aorusBlockedPeerIds.contains(identity) {\n"
-            "                                aorusPostSpamNotice(identity, mid.id, \"blockedUser\")\n",
-        )
-        upgraded = upgraded.replace(
-            "                        let identity = storeMsg.authorId?.toInt64() ?? mid.peerId.toInt64()\n"
-            "                        // The allow list may hold either the author id or the chat peer id\n"
-            "                        // (both name the same person in a DM) — accept either, so an added\n"
-            "                        // exception always wins.\n"
-            "                        if identity != 777000 && !aorusAllowedPeerIds.contains(identity) && !aorusAllowedPeerIds.contains(mid.peerId.toInt64()) {\n",
-            "                        let peerIdentity = mid.peerId.toInt64()\n"
-            "                        let authorIdentity = storeMsg.authorId?.toInt64()\n"
-            "                        let identity = authorIdentity ?? peerIdentity\n"
-            "                        let aorusIsAllowedPeer = aorusAllowedPeerIds.contains(peerIdentity) || (authorIdentity != nil && aorusAllowedPeerIds.contains(authorIdentity!))\n"
-            "                        let aorusIsBlockedPeer = aorusBlockedPeerIds.contains(peerIdentity) || (authorIdentity != nil && aorusBlockedPeerIds.contains(authorIdentity!))\n"
-            "                        let aorusBlockedNoticePeerId = aorusBlockedPeerIds.contains(peerIdentity) ? peerIdentity : identity\n"
-            "                        if identity != 777000 && !aorusIsAllowedPeer {\n",
-        )
-        upgraded = upgraded.replace(
-            "                        let identity = storeMsg.authorId?.toInt64() ?? mid.peerId.toInt64()\n"
-            "                        if identity != 777000 && !aorusAllowedPeerIds.contains(identity) {\n",
-            "                        let peerIdentity = mid.peerId.toInt64()\n"
-            "                        let authorIdentity = storeMsg.authorId?.toInt64()\n"
-            "                        let identity = authorIdentity ?? peerIdentity\n"
-            "                        let aorusIsAllowedPeer = aorusAllowedPeerIds.contains(peerIdentity) || (authorIdentity != nil && aorusAllowedPeerIds.contains(authorIdentity!))\n"
-            "                        let aorusIsBlockedPeer = aorusBlockedPeerIds.contains(peerIdentity) || (authorIdentity != nil && aorusBlockedPeerIds.contains(authorIdentity!))\n"
-            "                        let aorusBlockedNoticePeerId = aorusBlockedPeerIds.contains(peerIdentity) ? peerIdentity : identity\n"
-            "                        if identity != 777000 && !aorusIsAllowedPeer {\n",
-        )
-        upgraded = upgraded.replace(
-            "                            // Priority: a peer in the block list is ALWAYS hidden with the\n"
-            "                            // \"blocked\" alert — that wins over threat/spam. So the \"blocked\"\n"
-            "                            // alert appears if and only if the peer is really in the list.\n"
-            "                            if aorusIsBlockedPeer {\n"
-            "                                aorusPostSpamNotice(aorusBlockedNoticePeerId, mid.id, \"blockedUser\")\n"
-            "                                return nil\n"
-            "                            } else if let threatReason = aorusThreatReason(storeMsg.text) {\n"
-            "                                aorusPostSpamNotice(identity, mid.id, \"threat:\" + threatReason)\n",
-            "                            if let threatReason = aorusThreatReason(storeMsg.text) {\n"
-            "                                aorusPostSpamNotice(identity, mid.id, \"threat:\" + threatReason)\n"
-            "                            } else if aorusAutoBlockOn && aorusIsBlockedPeer {\n"
-            "                                aorusPostSpamNotice(aorusBlockedNoticePeerId, mid.id, \"blockedUser\")\n"
-            "                                return nil\n",
-        )
-        upgraded = upgraded.replace(
-            "                            if aorusIsBlockedPeer {\n"
-            "                                aorusPostSpamNotice(aorusBlockedNoticePeerId, mid.id, \"blockedUser\")\n"
-            "                                return nil\n"
-            "                            } else if let threatReason = aorusThreatReason(storeMsg.text) {\n"
-            "                                aorusPostSpamNotice(identity, mid.id, \"threat:\" + threatReason)\n",
-            "                            if let threatReason = aorusThreatReason(storeMsg.text) {\n"
-            "                                aorusPostSpamNotice(identity, mid.id, \"threat:\" + threatReason)\n"
-            "                            } else if aorusAutoBlockOn && aorusIsBlockedPeer {\n"
-            "                                aorusPostSpamNotice(aorusBlockedNoticePeerId, mid.id, \"blockedUser\")\n"
-            "                                return nil\n",
-        )
-        upgraded = upgraded.replace(
-            "                        if aorusThreatPatterns.contains(where: { aorusSpamContains($0, normalized: text, compacted: compacted) }) { return true }\n"
-            "                        let deob = aorusDeobfuscate(rawText)\n"
-            "                        if !deob.isEmpty && aorusThreatTokensLatin.contains(where: { !$0.isEmpty && deob.contains($0) }) { return true }\n",
-            "                        if aorusThreatPatterns.contains(where: { aorusSpamContains($0, normalized: text, compacted: compacted) }) { return false }\n"
-            "                        let deob = aorusDeobfuscate(rawText)\n"
-            "                        if !deob.isEmpty && aorusThreatTokensLatin.contains(where: { !$0.isEmpty && deob.contains($0) }) { return false }\n",
-        )
-        if upgraded != t:
-            path.write_text(upgraded, encoding="utf-8")
-            print("IncomingMessageHook: restored threat messages visibility in cached prefilter")
-            return
-        if "let aorusVisibleMessages =" not in t and visible_anchor in t:
-            t = t.replace(sentinel + "\n", sentinel + "\n" + prefilter_code, 1)
-            t = t.replace(visible_anchor, "let _ = transaction.addMessages(aorusVisibleMessages, location: location)", 1)
-            path.write_text(t, encoding="utf-8")
-            print("IncomingMessageHook: upgraded with native anti-spam prefilter")
-        else:
-            print("IncomingMessageHook: already injected")
-        return
-
-    # Anchor is intentionally precise — this line exists in current upstream and
-    # gives us `messages: [StoreMessage]` in scope.
-    anchor = visible_anchor
-    if t.count(anchor) != 1:
-        raise RuntimeError(f"IncomingMessageHook: addMessages anchor found {t.count(anchor)} times in {path.name}")
 
     # StoreMessage.id is StoreMessageId — `.Id(MessageId)` or `.Partial(...)`.
     # We only post for fully-resolved IDs (the .Id case) on the StoreMessage's
@@ -4013,6 +3837,10 @@ def patch_incoming_message_hook(tg: Path) -> None:
         "                    }\n"
         "                    userInfo[\"peerKind\"] = NSNumber(value: aorusPeerKind)\n"
         "                    userInfo[\"spamEligible\"] = NSNumber(value: aorusSpamEligible)\n"
+        "                    userInfo[\"spamThreat\"] = aorusThreats[mid]\n"
+        "                    userInfo[\"spamReason\"] = aorusSpamReasons[mid]\n"
+        "                    userInfo[\"spamHidden\"] = aorusHiddenMessages.contains(mid)\n"
+        "                    userInfo[\"spamPreviouslyStored\"] = transaction.messageExists(id: mid)\n"
         "                    NotificationCenter.default.post(\n"
         "                        name: NSNotification.Name(\"aorusgram.didReceiveMessage\"),\n"
         "                        object: nil, userInfo: userInfo)\n"
@@ -4020,9 +3848,57 @@ def patch_incoming_message_hook(tg: Path) -> None:
         "                "
     )
 
-    t = t.replace(anchor, hook_code + "let _ = transaction.addMessages(aorusVisibleMessages, location: location)", 1)
+    insertion = hook_code + "let _ = transaction.addMessages(aorusVisibleMessages, location: location)\n"
+    insertion += (
+        "        for index in aorusReadThrough.values {\n"
+        "            let _ = transaction.applyInteractiveReadMaxIndex(index)\n"
+        "        }\n"
+        "        // AorusGram: end incoming message hook"
+    )
+    if sentinel in t:
+        previous = re.compile(
+            re.escape(sentinel) + r".*?let _ = transaction\.addMessages\((?:aorusVisibleMessages|messages), location: location\)"
+            + r"(?:.*?// AorusGram: end incoming message hook)?", re.DOTALL
+        )
+        t, count = previous.subn(lambda _: insertion, t, count=1)
+    else:
+        count = t.count(visible_anchor)
+        t = t.replace(visible_anchor, insertion, 1)
+    if count != 1:
+        raise RuntimeError(f"IncomingMessageHook: expected one addMessages anchor in {path.name}, got {count}")
     path.write_text(t, encoding="utf-8")
-    print("IncomingMessageHook: injected at addMessages(messages, location: location)")
+    print("IncomingMessageHook: installed message classification and safe read synchronization")
+
+
+def patch_antispam_display_cleanup(tg: Path) -> None:
+    path = tg / "submodules/TelegramUI/Components/Chat/ChatMessageTextBubbleContentNode/Sources/ChatMessageTextBubbleContentNode.swift"
+    text = path.read_text(encoding="utf-8")
+    marker = "// AorusGram: presentation-only incoming text cleanup"
+    if marker in text:
+        return
+    anchor = "rawText = item.message.text\n"
+    if text.count(anchor) != 1:
+        raise RuntimeError("AntiSpam: message text presentation anchor missing")
+    indentation = " " * 24
+    text = text.replace(anchor, anchor + indentation + marker + "\n" + (
+        "                        if incoming, item.message.media.isEmpty, item.message.textEntitiesAttribute == nil,\n"
+        "                           (UserDefaults.standard.object(forKey: \"aorusgram_feature_anti_spam\") as? Bool) ?? true,\n"
+        "                           (UserDefaults.standard.object(forKey: \"aorusgram_antispam_text_cleanup\") as? Bool) ?? true {\n"
+        "                            rawText = AorusIncomingTextPresentation.cleaned(rawText)\n"
+        "                        }\n"
+    ), 1)
+    selection = "        let nsString = string.string as NSString\n        let substring = nsString.substring(with: range)\n"
+    replacement = (
+        "        let displayText = string.string\n"
+        "        let originalText = item.message.text\n"
+        "        let selectionText = AorusIncomingTextPresentation.cleaned(originalText) == displayText ? originalText : displayText\n"
+        "        let nsString = selectionText as NSString\n"
+        "        let substring = nsString.substring(with: range)\n"
+    )
+    if text.count(selection) != 1:
+        raise RuntimeError("AntiSpam: message selection anchor missing")
+    text = text.replace(selection, replacement, 1)
+    path.write_text(text, encoding="utf-8")
 
 
 def patch_auto_reply_send_hook(tg: Path) -> None:
@@ -4337,13 +4213,17 @@ def patch_app_delegate_anti_spam_toast(tg: Path) -> None:
         "\n        " + sentinel + "\n"
         "        NotificationCenter.default.addObserver(forName: NSNotification.Name(\"aorusgram_spam_detected\"),\n"
         "            object: nil, queue: .main) { [weak self] note in\n"
-        "            guard let app = self?.contextValue else { return }\n"
+        "            guard let app = self?.contextValue,\n"
+        "                  let accountPath = note.userInfo?[\"accountPath\"] as? String,\n"
+        "                  app.context.account.postbox.mediaBox.basePath == accountPath else { return }\n"
+        "            let accountId = app.context.account.id.int64\n"
         "            let now = Date().timeIntervalSince1970\n"
         "            let presentationData = app.context.sharedContext.currentPresentationData.with { $0 }\n"
         "            let reason = (note.userInfo?[\"reason\"] as? String) ?? \"\"\n"
         "            let aorusPeerId = (note.userInfo?[\"peerId\"] as? NSNumber)?.int64Value ?? 0\n"
         "            let aorusMsgId = (note.userInfo?[\"msgId\"] as? NSNumber)?.int32Value ?? 0\n"
         "            let isThreat = reason.hasPrefix(\"threat\")\n"
+        "            let aorusWasHidden = (note.userInfo?[\"wasHidden\"] as? Bool) ?? false\n"
         "            let aorusAutoReport = (UserDefaults.standard.object(forKey: \"aorusgram_antispam_auto_report\") as? Bool) ?? false\n"
         "            let isBlocked = reason == \"blockedUser\"\n"
         "            let isFlood = reason == \"flood\" || reason == \"repeatedMessage\"\n"
@@ -4365,7 +4245,7 @@ def patch_app_delegate_anti_spam_toast(tg: Path) -> None:
         "            let cooldownBucket = isThreat ? \"threat\" : (isBlocked ? \"blocked\" : (isFlood ? \"flood\" : (isKeyword ? \"keyword\" : \"spam\")))\n"
         "            // One table of the last notices, sender by sender, pruned as it is written: a\n"
         "            // key per sender was written for every spammer ever seen and never removed.\n"
-        "            let cooldownKey = \"\\(cooldownBucket)_\\(aorusPeerId)\"\n"
+        "            let cooldownKey = \"\\(accountId)_\\(cooldownBucket)_\\(aorusPeerId)\"\n"
         "            let cooldown: TimeInterval = isThreat ? 4.0 : (isBlocked ? 15.0 : (isFlood ? 8.0 : 6.0))\n"
         "            var aorusToastClock = (UserDefaults.standard.dictionary(forKey: \"aorusgram_antispam_toast_clock\") as? [String: Double]) ?? [:]\n"
         "            guard now - (aorusToastClock[cooldownKey] ?? 0.0) > cooldown else { return }\n"
@@ -4387,17 +4267,17 @@ def patch_app_delegate_anti_spam_toast(tg: Path) -> None:
         "                iconColor = UIColor.white\n"
         "            } else if isBlocked {\n"
         "                title = aorusGramL(\"Заблокировано\", \"Blocked\")\n"
-        "                text = aorusGramL(\"Спам от заблокированного отправителя скрыт\", \"Spam from a blocked sender was hidden\")\n"
+        "                text = aorusWasHidden ? aorusGramL(\"Спам от заблокированного отправителя скрыт\", \"Spam from a blocked sender was hidden\") : aorusGramL(\"Обнаружен спам\", \"Spam detected\")\n"
         "                iconName = \"nosign\"\n"
         "                iconColor = UIColor.white\n"
         "            } else if isFlood {\n"
-        "                title = aorusGramL(\"Флуд скрыт\", \"Flood hidden\")\n"
-        "                text = aorusGramL(\"Повторяющийся спам скрыт\", \"Repeated spam was hidden\")\n"
+        "                title = aorusGramL(\"Антиспам\", \"Anti-spam\")\n"
+        "                text = aorusGramL(\"Обнаружен спам\", \"Spam detected\")\n"
         "                iconName = \"square.stack.3d.up.slash.fill\"\n"
         "                iconColor = UIColor.white\n"
         "            } else {\n"
         "                title = aorusGramL(\"Антиспам\", \"Anti-spam\")\n"
-        "                text = aorusGramL(\"Спам скрыт\", \"Spam was hidden\")\n"
+        "                text = aorusWasHidden ? aorusGramL(\"Спам скрыт\", \"Spam was hidden\") : aorusGramL(\"Обнаружен спам\", \"Spam detected\")\n"
         "                iconName = \"hand.raised.slash.fill\"\n"
         "                iconColor = UIColor.white\n"
         "            }\n"
@@ -4432,7 +4312,8 @@ def patch_app_delegate_anti_spam_toast(tg: Path) -> None:
         "                        } else {\n"
         "                            if case .undo = action { aorusShouldSend = true } else { aorusShouldSend = false }\n"
         "                        }\n"
-        "                        if aorusShouldSend, isThreat, aorusPeerId != 0, let app = self?.contextValue {\n"
+        "                        if aorusShouldSend, isThreat, aorusPeerId != 0, let app = self?.contextValue,\n"
+        "                           app.context.account.id.int64 == accountId {\n"
         "                            // Pick the report reason + a clear English description of the abuse so\n"
         "                            // Telegram moderation understands the case. Multiple variants avoid\n"
         "                            // identical automated-looking report text.\n"
@@ -5812,18 +5693,48 @@ _AORUS_PROXY_SNIPPET = (
     "                    ? ((aorusRequirement?[\"required\"] as? NSNumber)?.boolValue ?? true)\n"
     "                    : true\n"
     "                guard aorusRequired else { return nil }\n"
-    "                if let aorusEndpoint = aorusStore.dictionary(forKey: \"71d447f8-9128-4d18-b63c-ec11ef43ba26\"),\n"
-    "                   let aorusPid = aorusEndpoint[\"pid\"] as? NSNumber,\n"
-    "                   aorusPid.int32Value == aorusCurrentPid,\n"
-    "                   let aorusPortValue = aorusEndpoint[\"port\"] as? NSNumber {\n"
-    "                    let aorusPort = aorusPortValue.intValue\n"
-    "                    if aorusPort > 0 && aorusPort <= 65535 {\n"
-    "                        return MTSocksProxySettings(ip: \"127.0.0.1\", port: UInt16(aorusPort), username: nil, password: nil, secret: nil)\n"
-    "                    }\n"
+    "                if let aorusPort = AorusLocalSOCKS.port {\n"
+    "                    let credentials = AorusLocalSOCKS.credentials\n"
+    "                    return MTSocksProxySettings(ip: \"127.0.0.1\", port: aorusPort, username: credentials.username, password: credentials.password, secret: nil)\n"
     "                }\n"
     "                return MTSocksProxySettings(ip: \"127.0.0.1\", port: 38190, username: nil, password: nil, secret: nil)\n"
     "            })()"
 )
+
+
+def patch_proxy_log_privacy(tg: Path) -> None:
+    path = tg / "submodules/MtProtoKit/Sources/MTTcpConnection.m"
+    text = path.read_text(encoding="utf-8")
+    marker = "// AorusGram: do not log proxy credentials or the active loopback port"
+    if marker in text:
+        return
+    pattern = re.compile(
+        r"(?ms)^( +)if \(strongSelf->_socksIp != nil\) \{\n"
+        r".*?^\1\} else if \(strongSelf->_mtpIp != nil && strongSelf->_isWebProxy\) \{"
+    )
+    text, count = pattern.subn(
+        lambda match: match[1] + 'if (strongSelf->_socksIp != nil) {\n'
+        + match[1] + '    ' + marker + '\n'
+        + match[1] + '    MTLog(@"[MTTcpConnection#%" PRIxPTR " connecting via SOCKS5]", (intptr_t)strongSelf);\n'
+        + match[1] + '} else if (strongSelf->_mtpIp != nil && strongSelf->_isWebProxy) {',
+        text,
+    )
+    if count != 1:
+        raise RuntimeError("Proxy logs: missing or ambiguous SOCKS logging block")
+    text = text.replace('via mtp://%@:%d:%@]', 'via mtp://%@:%d]', 1)
+    text = text.replace('strongSelf->_mtpIp, (int)strongSelf->_mtpPort, strongSelf->_mtpSecret);',
+                        'strongSelf->_mtpIp, (int)strongSelf->_mtpPort);', 1)
+    path.write_text(text, encoding="utf-8")
+
+
+def upgrade_local_proxy_endpoint(text: str) -> str:
+    old = re.compile(r'(?ms)^( +)if let aorusEndpoint = aorusStore\.dictionary\(forKey: "71d447f8-9128-4d18-b63c-ec11ef43ba26"\).*?^\1\}\n')
+    return old.sub(lambda match: "".join(match[1] + line + "\n" for line in (
+        'if let aorusPort = AorusLocalSOCKS.port {',
+        '    let credentials = AorusLocalSOCKS.credentials',
+        '    return MTSocksProxySettings(ip: "127.0.0.1", port: aorusPort, username: credentials.username, password: credentials.password, secret: nil)',
+        '}',
+    )), text)
 
 
 def patch_system_proxy_network_override(tg: Path) -> None:
@@ -5840,6 +5751,9 @@ def patch_system_proxy_network_override(tg: Path) -> None:
         return
     t = path.read_text(encoding="utf-8")
     if "ng.session.store" in t:
+        upgraded = upgrade_local_proxy_endpoint(t)
+        if upgraded != t:
+            path.write_text(upgraded, encoding="utf-8")
         print("Network.swift: system proxy override already present")
         return
     anchor = (
@@ -5877,6 +5791,9 @@ def patch_system_proxy_runtime_monitor(tg: Path) -> None:
         return
     t = path.read_text(encoding="utf-8")
     if "aorusgram_proxy_config_updated" in t:
+        upgraded = upgrade_local_proxy_endpoint(t)
+        if upgraded != t:
+            path.write_text(upgraded, encoding="utf-8")
         print("Account.swift: system proxy runtime monitor already present")
         return
     native_anchor = "        |> distinctUntilChanged).start(next: { activeServer in\n            network.updateProxySettings(activeServer)\n        }))\n"
@@ -33288,6 +33205,7 @@ def main() -> None:
     patch_wall_allow_reactions(tg)
     patch_quick_replies_ampersand(tg)
     patch_incoming_message_hook(tg)
+    patch_antispam_display_cleanup(tg)
     patch_auto_reply_send_hook(tg)
     patch_app_delegate_anti_spam_toast(tg)
     patch_app_delegate_publish_account_id(tg)
@@ -33312,6 +33230,7 @@ def main() -> None:
     patch_client_spoof_app_version(tg)
     patch_app_delegate_import_aorusgram(tg)
     patch_client_spoof_build_info(tg)
+    patch_proxy_log_privacy(tg)
     patch_system_proxy_network_override(tg)
     patch_system_proxy_runtime_monitor(tg)
     patch_unauthorized_system_proxy_runtime_monitor(tg)

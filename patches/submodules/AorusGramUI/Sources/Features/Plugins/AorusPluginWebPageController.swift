@@ -1,3 +1,4 @@
+import AorusFeatureAccess
 import Foundation
 import Network
 import UIKit
@@ -326,6 +327,10 @@ final class AorusPluginWebPageController: ViewController {
         if #available(iOS 17.0, *) {
             if route.required, let port = NWEndpoint.Port(rawValue: route.port ?? 38_190) {
                 let proxy = ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: port))
+                if route.port != nil {
+                    let credentials = AorusLocalSOCKS.credentials
+                    proxy.applyCredential(username: credentials.username, password: credentials.password)
+                }
                 webView.configuration.websiteDataStore.proxyConfigurations = [proxy]
                 return route.port != nil
             }

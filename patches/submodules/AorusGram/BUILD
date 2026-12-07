@@ -52,6 +52,11 @@ apple_resource_bundle(
     ],
 )
 
+config_setting(
+    name = "release_build",
+    values = {"compilation_mode": "opt"},
+)
+
 swift_library(
     name = "AorusGram",
     module_name = "AorusGram",
@@ -59,7 +64,10 @@ swift_library(
         "Sources/**/*.swift",
     ]),
     # Telegram’s deployment target is below iOS 14; SwiftUI here uses .toolbar / ToolbarItem (14+).
-    copts = ["-Xfrontend", "-disable-availability-checking"],
+    copts = ["-Xfrontend", "-disable-availability-checking"] + select({
+        ":release_build": ["-Xfrontend", "-disable-reflection-names"],
+        "//conditions:default": [],
+    }),
     data = [
         ":AorusVideoMaskAssets",
     ],

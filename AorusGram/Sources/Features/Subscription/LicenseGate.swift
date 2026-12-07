@@ -39,7 +39,8 @@ final class LicenseGate {
     /// soon as that one is done, so the newer question is never simply dropped.
     private var refreshQueued = false
     /// The trial request is on its way; a `/check` waits for it rather than racing it.
-    private var bootstrapInFlight = false
+    private var bootstrapGeneration: UInt64?
+    private var bootstrapInFlight: Bool { bootstrapGeneration != nil }
     /// A defaults change since the lock last swept the feature flags.
     private var defaultsChangedSinceSweep = true
     private var defaultsObserver: NSObjectProtocol?
@@ -112,7 +113,7 @@ final class LicenseGate {
         launchEntitlementsPrepared = true
         guard LicenseKeyProvider.isProvisioned,
               AorusBuildKeyProvider.isProvisioned,
-              AorusEnvGuard.enforceAtGate() else {
+              AorusEnvGuard.enforceAtGate(), AorusLicenseAccess.isDeviceEligible else {
             UserDefaults.standard.set(true, forKey: "a7f3d9e1-4b82-4c60-9a15-6f8e2d7c1b04")
             aorusInvalidateInterfaceEntitlementCache()
             return
@@ -152,7 +153,7 @@ final class LicenseGate {
             DispatchQueue.main.async { [weak self] in self?.showConnection() }
             return
         }
-        guard AorusEnvGuard.enforceAtGate() else {
+        guard AorusEnvGuard.enforceAtGate(), AorusLicenseAccess.isDeviceEligible else {
             setFeatureAccess(active: false)
             DispatchQueue.main.async { [weak self] in self?.showConnection() }
             return
@@ -175,6 +176,11 @@ final class LicenseGate {
         // costs only the time after that.
         NotificationCenter.default.addObserver(self, selector: #selector(didEnterBackground),
                                                name: UIApplication.didEnterBackgroundNotification, object: nil)
+        for name in [Notification.Name("aorusgram.environmentCompromised"), .aorusMetricSignal] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                DispatchQueue.main.async { self?.enforceRuntimeIntegrity() }
+            }
+        }
 
         // Any signed License endpoint may revoke this build, including activation.
         // Centralizing the transition prevents one UI flow from overlooking 426.
@@ -208,6 +214,7 @@ final class LicenseGate {
         // Defer so the app's scene/window exists before we draw the overlay.
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
+            guard !self.enforceRuntimeIntegrity() else { return }
             let cached = initialStatus
             if cached.allowsAppAccess {
                 // Valid offline grace — let the app through; confirm with the server.
@@ -232,6 +239,8 @@ final class LicenseGate {
 
     @objc private func protectedDataDidBecomeAvailable() {
         guard started else { return }
+        AorusSessionCounter.shared.protectedDataDidBecomeAvailable()
+        guard !enforceRuntimeIntegrity() else { return }
         reconsiderAfterUnlock()
     }
 
@@ -251,6 +260,7 @@ final class LicenseGate {
 
     @objc private func didBecomeActive() {
         guard started else { return }
+        guard !enforceRuntimeIntegrity() else { return }
         if reconsiderAfterUnlock() { return }
         LicenseStore.shared.recordElapsedFloor()
         // The licence can simply have run out while the app was away, and asking the
@@ -318,8 +328,19 @@ final class LicenseGate {
 
     // MARK: - Resolution
 
+    @discardableResult
+    private func enforceRuntimeIntegrity() -> Bool {
+        guard !AorusLicenseAccess.isDeviceEligible else { return false }
+        if lockKind != .connection {
+            _ = Self.beginLicenseGeneration()
+            showConnection()
+        }
+        return true
+    }
+
     private func refresh(automatic: Bool = false) {
         guard started else { return }
+        guard !enforceRuntimeIntegrity() else { return }
         let now = ProcessInfo.processInfo.systemUptime
         // A check that has been on its way for longer than any request may take is given up
         // on: its generation is passed below, so a late answer is dropped.
@@ -482,10 +503,11 @@ final class LicenseGate {
     /// Ask the server for the trial of this Telegram account. From the welcome screen its
     /// button spins; on arriving from sign-in the loading screen covers the app instead.
     private func startTrial(telegramUserId uid: Int64, from vc: TrialWelcomeController?) {
+        guard !bootstrapInFlight, !enforceRuntimeIntegrity() else { return }
         // A `/check` already on its way was asked without this request in mind; one asked
         // while this is on its way waits for it (`refresh`).
         let generation = Self.beginLicenseGeneration()
-        bootstrapInFlight = true
+        bootstrapGeneration = generation
         let fromSignIn = vc == nil
         if let vc {
             vc.setLoading(true)
@@ -493,10 +515,21 @@ final class LicenseGate {
             setFeatureAccess(active: false)
             showLoading()
         }
+        DispatchQueue.main.asyncAfter(deadline: .now() + SubscriptionConfig.requestDeadline + 5) { [weak self, weak vc] in
+            guard let self, self.bootstrapGeneration == generation else { return }
+            self.bootstrapGeneration = nil
+            vc?.setLoading(false)
+            if Self.licenseGenerationIsCurrent(generation) {
+                _ = Self.beginLicenseGeneration()
+                if fromSignIn { self.showTrialWelcome() }
+                self.presentAlert(SubL10n.errActivateRetry)
+            }
+            self.runQueuedRefresh()
+        }
         LicenseAPIClient.shared.bootstrap(telegramUserId: uid) { [weak self, weak vc] result in
             DispatchQueue.main.async {
-                guard let self = self else { return }
-                self.bootstrapInFlight = false
+                guard let self, self.bootstrapGeneration == generation else { return }
+                self.bootstrapGeneration = nil
                 vc?.setLoading(false)
                 defer { self.runQueuedRefresh() }
                 // Superseded by an activation while on its way.

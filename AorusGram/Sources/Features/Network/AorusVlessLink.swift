@@ -2012,7 +2012,8 @@ public enum AorusVlessLink {
         server: AorusVlessServer,
         localPort: Int,
         udpEnabled: Bool,
-        muxEnabled: Bool
+        muxEnabled: Bool,
+        localCredentials: (username: String, password: String)
     ) -> String? {
         // Refused here rather than handed to the core. A transport this build no longer imports
         // can still be sitting in a store written by an older one, and a `streamSettings` block
@@ -2024,7 +2025,8 @@ public enum AorusVlessLink {
             return hysteria2Configuration(
                 server: server,
                 localPort: localPort,
-                udpEnabled: udpEnabled
+                udpEnabled: udpEnabled,
+                localCredentials: localCredentials
             )
         }
 
@@ -2184,7 +2186,7 @@ public enum AorusVlessLink {
         let mux = muxEnabled && server.flow.isEmpty
         outbound["mux"] = ["enabled": mux, "concurrency": mux ? 8 : -1]
 
-        return wrapConfiguration(outbound: outbound, localPort: localPort, udpEnabled: udpEnabled)
+        return wrapConfiguration(outbound: outbound, localPort: localPort, udpEnabled: udpEnabled, localCredentials: localCredentials)
     }
 
     /// The Xray configuration for one Hysteria 2 server.
@@ -2201,7 +2203,8 @@ public enum AorusVlessLink {
     private static func hysteria2Configuration(
         server: AorusVlessServer,
         localPort: Int,
-        udpEnabled: Bool
+        udpEnabled: Bool,
+        localCredentials: (username: String, password: String)
     ) -> String? {
         // No `allowInsecure` here either, and for the same reason: the core removed it and fails
         // the whole configuration over it. A Hysteria 2 server whose certificate is self-signed
@@ -2251,15 +2254,19 @@ public enum AorusVlessLink {
             "settings": outboundSettings,
             "streamSettings": streamSettings
         ]
-        return wrapConfiguration(outbound: outbound, localPort: localPort, udpEnabled: udpEnabled)
+        return wrapConfiguration(outbound: outbound, localPort: localPort, udpEnabled: udpEnabled, localCredentials: localCredentials)
     }
 
     /// One outbound and the loopback SOCKS inbound that feeds it, serialised.
     private static func wrapConfiguration(
         outbound: [String: Any],
         localPort: Int,
-        udpEnabled: Bool
+        udpEnabled: Bool,
+        localCredentials: (username: String, password: String)
     ) -> String? {
+        guard (1...65_535).contains(localPort),
+              (1...255).contains(localCredentials.username.utf8.count),
+              (1...255).contains(localCredentials.password.utf8.count) else { return nil }
         let config: [String: Any] = [
             "log": ["loglevel": "warning"],
             "inbounds": [[
@@ -2267,7 +2274,12 @@ public enum AorusVlessLink {
                 "listen": "127.0.0.1",
                 "port": localPort,
                 "protocol": "socks",
-                "settings": ["auth": "noauth", "udp": udpEnabled, "ip": "127.0.0.1"]
+                "settings": [
+                    "auth": "password",
+                    "accounts": [["user": localCredentials.username, "pass": localCredentials.password]],
+                    "udp": udpEnabled,
+                    "ip": "127.0.0.1"
+                ]
             ]],
             "outbounds": [outbound]
         ]

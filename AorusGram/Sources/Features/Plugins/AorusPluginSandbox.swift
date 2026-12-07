@@ -495,7 +495,7 @@ public struct AorusPluginTextEntity: Equatable {
             guard let raw = item["type"] as? String, let kind = Kind(rawValue: raw) else { continue }
             guard let offset = (item["offset"] as? NSNumber)?.intValue,
                   let length = (item["length"] as? NSNumber)?.intValue,
-                  offset >= 0, length > 0, offset + length <= limit else { continue }
+                  offset >= 0, offset <= limit, length > 0, length <= limit - offset else { continue }
             var entity = AorusPluginTextEntity(kind: kind, offset: offset, length: length)
             switch kind {
             case .textLink:

@@ -29,7 +29,7 @@ public final class AorusGramBootstrap {
         // environment so protected services fail closed without an unexplained crash.
         // Evidence left by a check that has since been removed goes first (once), so the
         // checks below are the ones that decide.
-        AorusSessionCounter.shared.retireBundleIdEvidenceOnce()
+        AorusSessionCounter.removeLegacyEvidence()
         AorusEnvGuard.denyDebuggerAttach()
         AorusEnvGuard.enforceAtLaunch()
 
@@ -240,9 +240,24 @@ public final class AorusGramBootstrap {
         // prefilter injected into AccountStateManager computes this the same way).
         let spamEligible = (info["spamEligible"] as? NSNumber)?.boolValue ?? false
         if spamEligible, AorusGramConfig.isEnabled(.antiSpam) {
-            let verdict = AntiSpamManager.shared.check(peerId: senderId, text: text)
+            let verdict: AntiSpamManager.SpamVerdict
+            if let threat = info["spamThreat"] as? String {
+                verdict = .init(isSpam: true, reason: .threat(threat))
+            } else if let reason = info["spamReason"] as? String {
+                verdict = .init(isSpam: true, reason: reason == "blockedUser" ? .blockedUser : .builtinPattern(reason))
+            } else {
+                verdict = AntiSpamManager.shared.check(peerId: senderId, text: text)
+            }
             if verdict.isSpam {
-                AntiSpamManager.shared.processIncoming(peerId: senderId, text: text, messageId: msgId, verdict: verdict)
+                if (info["spamPreviouslyStored"] as? Bool) != true {
+                    AntiSpamManager.shared.processIncoming(
+                        peerId: senderId,
+                        messageId: msgId,
+                        accountPath: info["accountPath"] as? String,
+                        wasHidden: (info["spamHidden"] as? Bool) ?? false,
+                        verdict: verdict
+                    )
+                }
                 if !verdict.isThreat {
                     return
                 }

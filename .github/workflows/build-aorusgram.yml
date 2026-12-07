@@ -48,7 +48,13 @@ jobs:
         run: python3 aorusgram/scripts/client_work_check.py aorusgram --phone-headers telegram-phone-headers/submodules/libphonenumber/PublicHeaders
 
       - name: Release security preflight
-        run: python3 aorusgram/scripts/release_security_check.py aorusgram
+        run: |
+          python3 aorusgram/scripts/release_security_check.py aorusgram
+          swiftc aorusgram/patches/submodules/AorusFeatureAccess/Sources/AorusThreatMatching.swift \
+            aorusgram/patches/submodules/AorusFeatureAccess/Sources/AorusIncomingTextPresentation.swift \
+            aorusgram/patches/submodules/AorusFeatureAccess/Sources/AorusLocalSOCKS.swift \
+            aorusgram/scripts/tests/AorusAuditBoundaryTests.swift -o "$RUNNER_TEMP/aorus-audit-boundaries"
+          "$RUNNER_TEMP/aorus-audit-boundaries"
 
       # The AorusGramUI sources can only be parsed below, never typechecked: they name
       # Display, ContextUI and the rest of Telegram, which do not exist until Bazel runs.
@@ -389,7 +395,7 @@ jobs:
             > /tmp/aorus-plugin-ui/AorusPluginControllers.swift
           # The plugin's web page is WebKit over the same Telegram surface, and every WebKit
           # delegate signature in it is checked here against the SDK.
-          sed -E '/^import (Display|TelegramPresentationData|UIKitRuntimeUtils|AorusGram)$/d' \
+          sed -E '/^import (Display|TelegramPresentationData|UIKitRuntimeUtils|AorusGram|AorusFeatureAccess)$/d' \
             aorusgram/patches/submodules/AorusGramUI/Sources/Features/Plugins/AorusPluginWebPageController.swift \
             > /tmp/aorus-plugin-ui/AorusPluginWebPageController.swift
           # A site's own icon for a settings shortcut: networking over the plugin blocklist and
@@ -433,6 +439,7 @@ jobs:
             aorusgram/AorusGram/Sources/Features/Plugins/AorusPluginSandbox.swift \
             aorusgram/AorusGram/Sources/Features/Plugins/AorusPluginAppearance.swift \
             aorusgram/AorusGram/Sources/Features/Plugins/AorusPluginIcons.swift \
+            aorusgram/patches/submodules/AorusFeatureAccess/Sources/AorusLocalSOCKS.swift \
             aorusgram/scripts/tests/AorusPluginUIStubs.swift \
             aorusgram/patches/submodules/AorusGramUI/Sources/Features/Plugins/AorusPluginChatBridge.swift \
             aorusgram/patches/submodules/AorusGramUI/Sources/Features/Plugins/AorusPluginMarketHost.swift \

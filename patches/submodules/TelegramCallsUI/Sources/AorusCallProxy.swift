@@ -1,8 +1,8 @@
+import AorusFeatureAccess
 import Foundation
 import TelegramCore
 
 private let aorusCallProxyDiagnosticKey = "aorusgram_call_proxy_diagnostics"
-private let aorusRealityEndpointKey = "71d447f8-9128-4d18-b63c-ec11ef43ba26"
 private let aorusRealityRequirementKey = "b4f013e2-54e9-4e4d-b2e1-30edc1e5b7ca"
 private let aorusClosedProxyPort: Int32 = 38_190
 
@@ -10,7 +10,6 @@ private func aorusRecordCallProxyDiagnostic(
     store: UserDefaults,
     status: String,
     host: String = "",
-    port: Int32 = 0,
     udp: String = "unknown",
     authentication: Bool = false,
     expiresAt: TimeInterval = 0.0
@@ -19,7 +18,6 @@ private func aorusRecordCallProxyDiagnostic(
         "status": status,
         "checkedAt": Date().timeIntervalSince1970,
         "host": host,
-        "port": Int(port),
         "udp": udp,
         "authentication": authentication,
         "expiresAt": expiresAt,
@@ -82,18 +80,13 @@ public func aorusCallProxyServerSettings() -> ProxyServerSettings? {
         aorusRecordCallProxyDiagnostic(store: store, status: "direct_without_subscription")
         return nil
     }
-    guard let endpoint = store.dictionary(forKey: aorusRealityEndpointKey),
-          let pid = endpoint["pid"] as? NSNumber,
-          pid.int32Value == currentPid,
+    guard let livePort = AorusLocalSOCKS.port,
           requirementPid?.int32Value == currentPid,
-          required?.boolValue == true,
-          let portValue = endpoint["port"] as? NSNumber,
-          (1 ... 65_535).contains(portValue.intValue) else {
+          required?.boolValue == true else {
         aorusRecordCallProxyDiagnostic(
             store: store,
             status: "reality_required_not_ready",
             host: "127.0.0.1",
-            port: aorusClosedProxyPort,
             udp: "blocked"
         )
         // Active subscription or an unreadable/stale verdict: keep calls
@@ -104,14 +97,14 @@ public func aorusCallProxyServerSettings() -> ProxyServerSettings? {
             connection: .socks5(username: nil, password: nil)
         )
     }
-    let port = Int32(portValue.intValue)
+    let port = Int32(livePort)
     aorusRecordCallProxyDiagnostic(
         store: store,
         status: "reality_ready",
         host: "127.0.0.1",
-        port: port,
         udp: "xudp",
-        authentication: false
+        authentication: true
     )
-    return ProxyServerSettings(host: "127.0.0.1", port: port, connection: .socks5(username: nil, password: nil))
+    let credentials = AorusLocalSOCKS.credentials
+    return ProxyServerSettings(host: "127.0.0.1", port: port, connection: .socks5(username: credentials.username, password: credentials.password))
 }

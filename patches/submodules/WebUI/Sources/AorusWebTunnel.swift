@@ -1,3 +1,4 @@
+import AorusFeatureAccess
 import Foundation
 import Network
 import WebKit
@@ -10,17 +11,14 @@ import WebKit
 // left in an otherwise fully tunnelled client, and the one that exposes the real IP
 // to a third-party web host.
 //
-// The endpoint is read from the same shared suite the network layer and the call layer
-// read. WebUI sits far below AorusGram in the dependency graph and cannot import it, so
-// the keys are duplicated here and pinned by scripts/verify_aorus_branding.py.
+// Read the endpoint from the same in-process bridge as the network and call layers.
 
 private let aorusTunnelSuiteName = "ng.session.store"
-private let aorusTunnelEndpointKey = "71d447f8-9128-4d18-b63c-ec11ef43ba26"
 private let aorusTunnelRequirementKey = "b4f013e2-54e9-4e4d-b2e1-30edc1e5b7ca"
 
 /// Deliberately closed — nothing ever listens here. Pointing a web view at it fails the
 /// load instead of letting it out directly while the core is still starting.
-private let aorusTunnelClosedPort = 38190
+private let aorusTunnelClosedPort: UInt16 = 38_190
 
 /// Whether an active subscription requires everything to go through the tunnel.
 /// Defaults to `true`: a verdict that cannot be read must never open a direct route.
@@ -35,20 +33,6 @@ func aorusWebTunnelIsRequired() -> Bool {
     return required.boolValue
 }
 
-/// The live loopback SOCKS port, or nil while the core is not running. The record is
-/// bound to this process, so a port left behind by an earlier launch is never reused.
-func aorusWebTunnelPort() -> Int? {
-    guard let store = UserDefaults(suiteName: aorusTunnelSuiteName),
-          let endpoint = store.dictionary(forKey: aorusTunnelEndpointKey),
-          let pid = endpoint["pid"] as? NSNumber,
-          pid.int32Value == ProcessInfo.processInfo.processIdentifier,
-          let port = endpoint["port"] as? NSNumber,
-          (1 ... 65535).contains(port.intValue) else {
-        return nil
-    }
-    return port.intValue
-}
-
 /// Whether a mini app may be opened at all right now.
 ///
 /// iOS 17 is the first release that can route a WKWebView through a SOCKS5 proxy, via
@@ -60,7 +44,7 @@ func aorusWebTunnelAllowsMiniApps() -> Bool {
         return true
     }
     if #available(iOS 17.0, *) {
-        return aorusWebTunnelPort() != nil
+        return AorusLocalSOCKS.port != nil
     }
     return false
 }
@@ -78,10 +62,14 @@ func aorusWebTunnelApply(to configuration: WKWebViewConfiguration) {
         configuration.websiteDataStore.proxyConfigurations = []
         return
     }
-    let port = aorusWebTunnelPort() ?? aorusTunnelClosedPort
-    guard let endpointPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
+    let livePort = AorusLocalSOCKS.port
+    guard let endpointPort = NWEndpoint.Port(rawValue: livePort ?? aorusTunnelClosedPort) else {
         return
     }
     let proxy = ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: endpointPort))
+    if livePort != nil {
+        let credentials = AorusLocalSOCKS.credentials
+        proxy.applyCredential(username: credentials.username, password: credentials.password)
+    }
     configuration.websiteDataStore.proxyConfigurations = [proxy]
 }

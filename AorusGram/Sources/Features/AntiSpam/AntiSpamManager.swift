@@ -1,3 +1,4 @@
+import AorusFeatureAccess
 import Foundation
 import Security
 
@@ -126,6 +127,8 @@ final class AntiSpamManager {
         "shootyou", "beatyouup", "findandkillyou", "cometoyourhouse",
         "burnyourhouse", "youaredead", "youredead", "leakyourdata", "youripaddress", "trackyourip"
     ]
+
+    private lazy var threatMatching = AorusThreatMatching(phrases: threatPatterns, latinTokens: threatTokensLatin)
 
     private let threatTokensCyrillic: [String] = [
         "докс", "сват", "осинт", "деанон", "пробив"
@@ -489,18 +492,10 @@ final class AntiSpamManager {
 
         // Threats (doxxing / OSINT / swatting / physical harm) take priority over spam.
         if threatProtection {
-            for pattern in threatPatterns where containsPattern(pattern, normalized: normalized, compacted: compacted) {
-                return SpamVerdict(isSpam: true, reason: .threat(pattern))
-            }
-            if let token = cyrillicThreatToken(in: normalized) {
-                return SpamVerdict(isSpam: true, reason: .threat(token))
-            }
-            // Obfuscation-resistant pass (D0X, DОX, d.o.x, …).
-            let deobfuscated = deobfuscateLatin(text ?? "")
-            if !deobfuscated.isEmpty {
-                for token in threatTokensLatin where !token.isEmpty && deobfuscated.contains(token) {
-                    return SpamVerdict(isSpam: true, reason: .threat(token))
-                }
+            if let threat = threatMatching.phrase(in: normalized)
+                ?? cyrillicThreatToken(in: normalized)
+                ?? threatMatching.foldedLatinToken(in: normalized) {
+                return SpamVerdict(isSpam: true, reason: .threat(threat))
             }
         }
 
@@ -564,9 +559,14 @@ final class AntiSpamManager {
     }
 
     // Вызывается из перехватчика входящих сообщений
-    func processIncoming(peerId: Int64, text: String?, messageId: Int32? = nil, verdict existingVerdict: SpamVerdict? = nil) {
+    func processIncoming(
+        peerId: Int64,
+        messageId: Int32?,
+        accountPath: String?,
+        wasHidden: Bool,
+        verdict: SpamVerdict
+    ) {
         guard effectiveEnabled else { return }
-        let verdict = existingVerdict ?? check(peerId: peerId, text: text)
         guard verdict.isSpam else { return }
 
         // Immune peers (manually un-blocked): suppress the spam/blocked notice and never
@@ -587,7 +587,8 @@ final class AntiSpamManager {
             return
         }
 
-        var userInfo: [String: Any] = ["peerId": NSNumber(value: peerId), "reason": verdict.reason.description]
+        var userInfo: [String: Any] = ["peerId": NSNumber(value: peerId), "reason": verdict.reason.description, "wasHidden": wasHidden]
+        userInfo["accountPath"] = accountPath
         if let messageId {
             userInfo["msgId"] = NSNumber(value: messageId)
         }
@@ -687,30 +688,6 @@ final class AntiSpamManager {
     private func compact(_ text: String) -> String {
         let scalars = text.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
         return String(String.UnicodeScalarView(scalars))
-    }
-
-    // Fold leetspeak digits and Cyrillic homoglyphs to latin, drop every separator, so
-    // "D0X", "D.О.Х", "d o x" all collapse to "dox" for threat-token matching.
-    private static let aorusDeobfuscationMap: [Character: Character] = [
-        "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "6": "b", "7": "t", "8": "b", "9": "g",
-        "@": "a", "$": "s",
-        // Cyrillic → latin homoglyphs
-        "а": "a", "в": "b", "е": "e", "к": "k", "м": "m", "н": "h", "о": "o", "р": "p",
-        "с": "c", "т": "t", "у": "y", "х": "x", "і": "i", "ѕ": "s", "ԁ": "d", "ј": "j", "ԛ": "q"
-    ]
-
-    private func deobfuscateLatin(_ text: String) -> String {
-        var result = ""
-        result.reserveCapacity(text.count)
-        for ch in text.lowercased() {
-            if let mapped = AntiSpamManager.aorusDeobfuscationMap[ch] {
-                result.append(mapped)
-            } else if (ch >= "a" && ch <= "z") || (ch >= "0" && ch <= "9") {
-                result.append(ch)
-            }
-            // everything else (separators, remaining non-latin letters) is dropped
-        }
-        return result
     }
 
     private func cyrillicThreatToken(in normalizedText: String) -> String? {

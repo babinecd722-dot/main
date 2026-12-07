@@ -99,7 +99,7 @@ private func refusesTransportsTheCoreRemoved() {
         publicKey: nil, shortId: nil, spiderX: nil, alpn: [], path: "/x", host: nil,
         serviceName: nil, headerType: nil, mode: nil, allowInsecure: false, link: ""
     )
-    require(AorusVlessLink.xrayConfiguration(server: stale, localPort: 10_800, udpEnabled: true, muxEnabled: true) == nil,
+    require(AorusVlessLink.xrayConfiguration(server: stale, localPort: 10_800, udpEnabled: true, muxEnabled: true, localCredentials: ("local-test", "test-password")) == nil,
             "a stored server on a removed transport builds no configuration")
 
     // The transports the core still carries are untouched by that refusal.
@@ -125,13 +125,30 @@ private func realityKey(
 }
 
 private func streamSettings(of server: AorusVlessServer) -> [String: Any]? {
-    guard let json = AorusVlessLink.xrayConfiguration(server: server, localPort: 10_900, udpEnabled: true, muxEnabled: true),
+    guard let json = AorusVlessLink.xrayConfiguration(server: server, localPort: 10_900, udpEnabled: true, muxEnabled: true, localCredentials: ("local-test", "test-password")),
           let data = json.data(using: .utf8),
           let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
           let outbound = (root["outbounds"] as? [[String: Any]])?.first else {
         return nil
     }
     return outbound["streamSettings"] as? [String: Any]
+}
+
+private func requiresLocalProxyAuthentication() {
+    guard let server = AorusVlessLink.parseKey(realityKey()),
+          let json = AorusVlessLink.xrayConfiguration(server: server, localPort: 10_801, udpEnabled: true, muxEnabled: false, localCredentials: ("local-test", "test-password")),
+          let root = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+          let inbound = (root["inbounds"] as? [[String: Any]])?.first,
+          let settings = inbound["settings"] as? [String: Any],
+          let accounts = settings["accounts"] as? [[String: String]] else {
+        require(false, "SOCKS configuration must have an explicit account")
+        return
+    }
+    require(settings["auth"] as? String == "password", "the local inbound must reject anonymous clients")
+    require(accounts == [["user": "local-test", "pass": "test-password"]], "the local inbound uses the provided credentials")
+    require(inbound["listen"] as? String == "127.0.0.1", "the authenticated listener stays on loopback")
+    require(AorusVlessLink.xrayConfiguration(server: server, localPort: 10_801, udpEnabled: false, muxEnabled: false, localCredentials: ("local-test", "")) == nil,
+            "an empty local password is refused")
 }
 
 /// Each of these was refused by the real Xray configuration loader, run against the exact core
@@ -338,7 +355,7 @@ private func refusesAHysteria2KeyItCannotHonour() {
 /// configuration the core refuses whole, which is why they are pinned rather than eyeballed.
 private func buildsTheHysteria2ConfigurationTheCoreReads() {
     guard let server = AorusVlessLink.parseKey(hysteriaKey),
-          let json = AorusVlessLink.xrayConfiguration(server: server, localPort: 10_801, udpEnabled: true, muxEnabled: true),
+          let json = AorusVlessLink.xrayConfiguration(server: server, localPort: 10_801, udpEnabled: true, muxEnabled: true, localCredentials: ("local-test", "test-password")),
           let data = json.data(using: .utf8),
           let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
           let outbound = (root["outbounds"] as? [[String: Any]])?.first,
@@ -396,7 +413,7 @@ private func buildsTheHysteria2ConfigurationTheCoreReads() {
 
     // A server with neither obfuscation nor hopping asks for no mask at all rather than an empty one.
     guard let plain = AorusVlessLink.parseKey("hy2://pass@gate.example.com:443"),
-          let plainJson = AorusVlessLink.xrayConfiguration(server: plain, localPort: 10_802, udpEnabled: false, muxEnabled: false),
+          let plainJson = AorusVlessLink.xrayConfiguration(server: plain, localPort: 10_802, udpEnabled: false, muxEnabled: false, localCredentials: ("local-test", "test-password")),
           let plainData = plainJson.data(using: .utf8),
           let plainRoot = (try? JSONSerialization.jsonObject(with: plainData)) as? [String: Any],
           let plainOutbound = (plainRoot["outbounds"] as? [[String: Any]])?.first,
@@ -644,6 +661,7 @@ private enum AorusVlessLinkTests {
         require(!aorusIsLoopbackProxyHost("2001:4860:4860::8888"), "public IPv6 routes remain available")
         refusesTransportsTheCoreRemoved()
         refusesWhatWouldFailTheWholeConfiguration()
+        requiresLocalProxyAuthentication()
         neverHandsTheCoreTheFlagItRemoved()
         parsesAHysteria2Key()
         refusesAHysteria2KeyItCannotHonour()

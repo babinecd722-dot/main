@@ -89,21 +89,19 @@ public final class AorusVideoMaskOverlayView: UIView {
     }
 
     public func refreshEnabledState() {
-        let enabled = AorusLicenseAccess.isAllowed
-            && UserDefaults.standard.bool(forKey: AorusVideoMaskProcessor.enabledKey)
-        if !enabled {
+        if AorusVideoMaskProcessor.currentPreviewPreset() != self.preset {
             self.setMaskHidden(true, animated: false)
         }
     }
 
     private func update(_ notification: Notification) {
-        guard AorusLicenseAccess.isAllowed,
-              UserDefaults.standard.bool(forKey: AorusVideoMaskProcessor.enabledKey),
-              let info = notification.userInfo,
-              let preset = info["preset"] as? String else {
+        guard let info = notification.userInfo,
+              let preset = info["preset"] as? String,
+              let current = AorusVideoMaskProcessor.currentPreviewPreset() else {
             self.setMaskHidden(true, animated: false)
             return
         }
+        guard preset == current else { return }
 
         let isBlur = (info["blur"] as? Bool) ?? false
         if isBlur {

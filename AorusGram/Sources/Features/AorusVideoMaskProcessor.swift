@@ -32,14 +32,16 @@ public final class AorusVideoMaskProcessor: NSObject {
     /// The one place that decides whether a frame gets a mask at all. Was three copies of the
     /// same expression; they now cannot drift, and the off entry is honoured everywhere at once.
     public static var isMaskingActive: Bool {
+        return Self.activePreset != nil
+    }
+
+    @nonobjc static var activePreset: String? {
         let defaults = UserDefaults.standard
-        if !AorusLicenseAccess.isAllowed {
-            return false
+        guard AorusLicenseAccess.isAllowed, defaults.bool(forKey: Self.enabledKey) else {
+            return nil
         }
-        guard defaults.bool(forKey: Self.enabledKey) else {
-            return false
-        }
-        return (defaults.string(forKey: Self.presetKey) ?? "skull") != Self.offPreset
+        let preset = defaults.string(forKey: Self.presetKey) ?? "skull"
+        return preset == Self.offPreset ? nil : preset
     }
 
     /// The preset that blurs the face rather than drawing over it. It has no artwork.
@@ -86,6 +88,11 @@ public final class AorusVideoMaskProcessor: NSObject {
         let sourceExtent: CGRect
     }
 
+    private struct CallFrameConfiguration: Equatable {
+        let geometry: FrameGeometry
+        let preset: String
+    }
+
     private let stateLock = NSLock()
     private let poolLock = NSLock()
     private let callRenderLock = NSLock()
@@ -119,27 +126,31 @@ public final class AorusVideoMaskProcessor: NSObject {
     private var lastPreset = ""
     private var templates: [String: CIImage] = [:]
     private var templateImages: [String: UIImage] = [:]
-    private var pools: [String: CVPixelBufferPool] = [:]
+    private var outputPool: (width: Int, height: Int, pool: CVPixelBufferPool)?
     private var customMaskModificationDates: [String: Date] = [:]
     private var callRenderInFlight = false
     private var callRenderGeneration: UInt = 0
     private var latestCallFrame: CVPixelBuffer?
-    private var latestCallGeometry: FrameGeometry?
+    private var latestCallConfiguration: CallFrameConfiguration?
     private var lastCallRenderTime: CFTimeInterval = 0.0
 
     private override init() {
         super.init()
     }
 
-    public static var customMaskURL: URL {
-        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("AorusGram/VideoMasks", isDirectory: true)
-        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        return root.appendingPathComponent("custom-mask.png")
+    public static var customMaskURL: URL? {
+        return Self.maskDirectory?.appendingPathComponent("custom-mask.png")
+    }
+
+    private static let maskDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+        .appendingPathComponent("AorusGram/VideoMasks", isDirectory: true)
+
+    @nonobjc static func currentPreviewPreset() -> String? {
+        return Self.activePreset.map { Self.isSupportedPreset($0) ? $0 : "skull" }
     }
 
     public static var hasCustomMask: Bool {
-        return FileManager.default.fileExists(atPath: Self.customMaskURL.path)
+        return Self.customMaskURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
     }
 
     private static func customMaskURL(for preset: String) -> URL? {
@@ -150,8 +161,8 @@ public final class AorusVideoMaskProcessor: NSObject {
         guard preset.hasPrefix(prefix) else { return nil }
         let identifier = String(preset.dropFirst(prefix.count))
         guard UUID(uuidString: identifier) != nil else { return nil }
-        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("AorusGram/VideoMasks/Custom", isDirectory: true)
+        return Self.maskDirectory?
+            .appendingPathComponent("Custom", isDirectory: true)
             .appendingPathComponent(identifier.lowercased())
             .appendingPathExtension("png")
     }
@@ -168,6 +179,7 @@ public final class AorusVideoMaskProcessor: NSObject {
         self.stateLock.lock()
         self.resetTrackingLocked(clearGeometry: true)
         self.stateLock.unlock()
+        self.clearOutputPool()
     }
 
     /// Round-video recording must not accept the original camera frame before
@@ -207,6 +219,7 @@ public final class AorusVideoMaskProcessor: NSObject {
         }
         self.stateLock.unlock()
         if wasEnabled {
+            self.clearOutputPool()
             DispatchQueue.main.async {
                 NotificationCenter.default.post(name: .aorusVideoMaskPreviewHidden, object: nil)
             }
@@ -230,12 +243,14 @@ public final class AorusVideoMaskProcessor: NSObject {
         orientation rawOrientation: Int32,
         mirrored: Bool
     ) -> CVPixelBuffer? {
-        let enabled = Self.isMaskingActive
-        guard enabled else {
+        guard let preset = Self.activePreset else {
             self.callRenderLock.lock()
-            self.callRenderGeneration &+= 1
-            self.latestCallFrame = nil
-            self.latestCallGeometry = nil
+            if self.latestCallConfiguration != nil {
+                self.callRenderGeneration &+= 1
+                self.latestCallFrame = nil
+                self.latestCallConfiguration = nil
+                self.lastCallRenderTime = 0.0
+            }
             self.callRenderLock.unlock()
             self.deactivateTrackingIfNeeded()
             return nil
@@ -247,13 +262,14 @@ public final class AorusVideoMaskProcessor: NSObject {
             width: CVPixelBufferGetWidth(pixelBuffer),
             height: CVPixelBufferGetHeight(pixelBuffer)
         )
+        let configuration = CallFrameConfiguration(geometry: geometry, preset: preset)
         let callPhase = UserDefaults.standard.integer(forKey: Self.callPhaseKey)
         let now = CACurrentMediaTime()
         self.callRenderLock.lock()
-        if self.latestCallGeometry != geometry {
+        if self.latestCallConfiguration != configuration {
             self.callRenderGeneration &+= 1
             self.latestCallFrame = nil
-            self.latestCallGeometry = geometry
+            self.latestCallConfiguration = configuration
             self.lastCallRenderTime = 0.0
         }
         let completedFrame = self.latestCallFrame
@@ -279,13 +295,12 @@ public final class AorusVideoMaskProcessor: NSObject {
                         orientation: rawOrientation,
                         mirrored: mirrored,
                         publishesPreview: false,
-                        realtimeTracking: true
+                        realtimeTracking: true,
+                        prepareDetectionFrameOnCurrentQueue: true
                     )
                 }
                 self.callRenderLock.lock()
-                if generation == self.callRenderGeneration,
-                   AorusLicenseAccess.isAllowed,
-                   UserDefaults.standard.bool(forKey: Self.enabledKey) {
+                if generation == self.callRenderGeneration, Self.activePreset == preset {
                     self.latestCallFrame = output
                 }
                 self.callRenderInFlight = false
@@ -316,15 +331,16 @@ public final class AorusVideoMaskProcessor: NSObject {
         orientation rawOrientation: Int32,
         mirrored: Bool,
         publishesPreview: Bool,
-        realtimeTracking: Bool
+        realtimeTracking: Bool,
+        prepareDetectionFrameOnCurrentQueue: Bool = false
     ) -> CVPixelBuffer? {
-        let enabled = Self.isMaskingActive
-        guard enabled else {
+        guard let configured = Self.activePreset else {
             self.deactivateTrackingIfNeeded()
             return nil
         }
 
-        guard let orientation = CGImagePropertyOrientation(rawValue: UInt32(rawOrientation)) else {
+        guard let orientationValue = UInt32(exactly: rawOrientation),
+              let orientation = CGImagePropertyOrientation(rawValue: orientationValue) else {
             return nil
         }
         let rawImage = CIImage(cvPixelBuffer: pixelBuffer)
@@ -344,7 +360,6 @@ public final class AorusVideoMaskProcessor: NSObject {
             self.processingEnabled = true
             self.resetTrackingLocked(clearGeometry: true)
         }
-        let configured = UserDefaults.standard.string(forKey: Self.presetKey) ?? "skull"
         let preset = Self.isSupportedPreset(configured) ? configured : "skull"
         let geometry = FrameGeometry(
             orientation: rawOrientation,
@@ -398,8 +413,15 @@ public final class AorusVideoMaskProcessor: NSObject {
         }
 
         if snapshot.needsDetection {
+            let makeFrame: () -> DetectionFrame?
+            if prepareDetectionFrameOnCurrentQueue {
+                let frame = self.makeDetectionFrame(from: image)
+                makeFrame = { frame }
+            } else {
+                makeFrame = { [weak self] in self?.makeDetectionFrame(from: image) }
+            }
             self.schedulePoseUpdate(
-                image: image,
+                makeFrame: makeFrame,
                 generation: snapshot.generation,
                 previous: snapshot.pose,
                 preset: snapshot.preset,
@@ -452,11 +474,12 @@ public final class AorusVideoMaskProcessor: NSObject {
             colorSpace: self.colorSpace
         )
         self.stateLock.lock()
-        if self.processingEnabled, snapshot.generation == self.trackingGeneration {
+        let isCurrent = self.processingEnabled && snapshot.generation == self.trackingGeneration
+        if isCurrent {
             self.hasRenderedMaskedFrame = true
         }
         self.stateLock.unlock()
-        return output
+        return isCurrent && Self.activePreset == configured ? output : nil
     }
 
     @objc(processSampleBuffer:orientation:)
@@ -530,7 +553,7 @@ public final class AorusVideoMaskProcessor: NSObject {
     }
 
     private func schedulePoseUpdate(
-        image: CIImage,
+        makeFrame: @escaping () -> DetectionFrame?,
         generation: UInt,
         previous: FacePose?,
         preset: String,
@@ -548,7 +571,7 @@ public final class AorusVideoMaskProcessor: NSObject {
         self.detectionQueue.async { [weak self] in
             guard let self else { return }
             let result: (FacePose?, CGRect)? = autoreleasepool {
-                guard let frame = self.makeDetectionFrame(from: image) else {
+                guard let frame = makeFrame() else {
                     return nil
                 }
                 return (
@@ -956,10 +979,9 @@ public final class AorusVideoMaskProcessor: NSObject {
     private func makeOutputBuffer(width: Int, height: Int) -> CVPixelBuffer? {
         self.poolLock.lock()
         defer { self.poolLock.unlock() }
-        let key = "\(width)x\(height)"
         let pool: CVPixelBufferPool
-        if let current = self.pools[key] {
-            pool = current
+        if let current = self.outputPool, current.width == width, current.height == height {
+            pool = current.pool
         } else {
             let poolAttributes: [String: Any] = [kCVPixelBufferPoolMinimumBufferCountKey as String: 3]
             let pixelAttributes: [String: Any] = [
@@ -975,7 +997,7 @@ public final class AorusVideoMaskProcessor: NSObject {
                   let created else {
                 return nil
             }
-            self.pools[key] = created
+            self.outputPool = (width, height, created)
             pool = created
         }
         var output: CVPixelBuffer?
@@ -983,6 +1005,12 @@ public final class AorusVideoMaskProcessor: NSObject {
             return nil
         }
         return output
+    }
+
+    private func clearOutputPool() {
+        self.poolLock.lock()
+        self.outputPool = nil
+        self.poolLock.unlock()
     }
 
     private static func mix(_ a: CGFloat, _ b: CGFloat, factor: CGFloat) -> CGFloat {

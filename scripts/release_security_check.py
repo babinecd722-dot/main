@@ -323,20 +323,19 @@ def main() -> int:
     # and each one reads it off the MediaBox the transaction is running against. A site that
     # loses this line does not fail to build: it silently files one account's messages under
     # whoever is on screen, and lets the auto-reply answer from the wrong identity.
-    # Five: the four sites, plus the in-place upgrade that adds the line to a tree patched by
-    # an older build. Spacing varies because some of these sit in aligned dictionary literals.
-    if len(re.findall(r'\\"accountPath\\":\s+mediaBox\.basePath', branding)) != 5:
+    # Four interceptions. Spacing varies across aligned dictionary literals.
+    if len(re.findall(r'\\"accountPath\\":\s+mediaBox\.basePath', branding)) != 4:
         fail(errors, "every message interception hook must post the originating accountPath")
     # Three of those four carry a MessageId and must name its namespace too; the fourth is the
     # global-id delete, which has no MessageId at all and is pinned to the cloud namespace on
-    # the reading side. Plus the same in-place upgrade.
-    if len(re.findall(r'\\"msgNs\\":\s+NSNumber\(value: \w+\.namespace\)', branding)) != 4:
+    # the reading side.
+    if len(re.findall(r'\\"msgNs\\":\s+NSNumber\(value: \w+\.namespace\)', branding)) != 3:
         fail(errors, "every interception hook holding a MessageId must post its namespace")
     # The incoming hook is the only place that can tell a private chat from a group from a
     # broadcast channel: PeerId.toInt64() is positive for every namespace, so the Bot API's
     # "groups are negative" rule does not hold in the client, and the auto-reply's group and
-    # channel switches skipped nothing while it tried to. Fresh injection plus the upgrade.
-    if branding.count('userInfo[\\"peerKind\\"] = NSNumber(value: aorusPeerKind)') != 2:
+    # channel switches skipped nothing while it tried to.
+    if branding.count('userInfo[\\"peerKind\\"] = NSNumber(value: aorusPeerKind)') != 1:
         fail(errors, "the incoming hook must post the peer kind it read off the namespace")
     for name in ("AorusGram/Sources", "patches/submodules/AorusGramUI/Sources"):
         reply = (root / name / "Features/Messaging/AutoReplyManager.swift").read_text(encoding="utf-8")
@@ -351,10 +350,10 @@ def main() -> int:
     if "app.context.account,\\n" in branding:
         fail(errors, "the auto-reply sender must not send from whichever account is on screen")
     for marker in (
-        'dictionary(forKey: \\"71d447f8-9128-4d18-b63c-ec11ef43ba26\\")',
+        "AorusLocalSOCKS.port",
         'dictionary(forKey: \\"b4f013e2-54e9-4e4d-b2e1-30edc1e5b7ca\\")',
         'aorusRequirementPid?.int32Value == aorusCurrentPid',
-        'aorusPid.int32Value == aorusCurrentPid',
+        "username: credentials.username, password: credentials.password",
         'Bundle.main.bundleURL.pathExtension.lowercased() == \\"appex\\"',
         'MTSocksProxySettings(ip: \\"127.0.0.1\\"',
         'port: 38190',
@@ -438,8 +437,10 @@ def main() -> int:
             "rankedEndpoints.remove(at: index)",
             "rankedEndpoints.append(endpoint)",
             "rankedEndpoints = [endpoint] + rankedEndpoints.filter",
-            "Data([0x05, 0x01, 0x00])",
-            "Data([0x05, 0x00])",
+            "Data([0x05, 0x01, 0x02])",
+            "Data([0x05, 0x02])",
+            "AorusLocalSOCKS.authenticationRequest",
+            "Data([0x01, 0x00])",
             "waitForCoreStop()",
             "restartRetryDelays",
             "scheduleRestartRetryLocked()",
@@ -515,7 +516,7 @@ def main() -> int:
             if "publishRequirement(required: true)" in reality_manager:
                 fail(errors, "the tunnel requirement must never be published unconditionally")
             activate_index = reality_manager.find("AorusHybridRoute.shared.tunnelDidActivate()")
-            port_index = reality_manager.find('"port": port,')
+            port_index = reality_manager.find("AorusLocalSOCKS.publish(port: port)")
             if port_index < 0 or activate_index < port_index:
                 fail(errors, "the tunnel requirement can be taken before the live port is published")
             for marker in (
@@ -556,8 +557,7 @@ def main() -> int:
         'requirement?["pid"] as? NSNumber',
         "requirementPID == currentPID",
         'requirement?["required"] as? NSNumber',
-        'endpoint?["pid"] as? NSNumber',
-        "endpointPID == currentPID",
+        "AorusLocalSOCKS.port != nil",
         "currentTunnelBlocked()",
     ):
         if marker not in atunnel_status:
@@ -668,7 +668,6 @@ def main() -> int:
         "AorusGram/Sources/Features/Network/AorusRealityManager.swift",
         "AorusGram/Sources/Features/AI/AorusAIClient.swift",
         "AorusGram/Sources/Features/AorusVideoMaskProcessor.swift",
-        "AorusGram/Sources/Features/AorusVideoMaskOverlayView.swift",
         "AorusGram/Sources/Features/AorusVoiceTwin.swift",
         "AorusGram/Sources/Features/GhostMode/GhostModeManager.swift",
         "AorusGram/Sources/Features/AntiSpam/AntiSpamManager.swift",
@@ -1462,7 +1461,7 @@ _MIRROR_DIVERGENCE_ALLOWED = {
     "AntiSpoofManager.swift": "the unused UI mirror imports the entitlement from the module that owns the live singleton",
     "DeletedMessagesView.swift": "the UI module imports the single cache owner from AorusGram",
     "AorusGramConfig.swift": "core is public for TelegramUI to read; the UI copy is internal",
-    "AorusTamperGuard.swift": "AorusSessionCounter is core-only, so the UI copy reports through the mirrored flag",
+    "AorusTamperGuard.swift": "the UI aliases the single runtime integrity authority from AorusGram",
     "VoiceTranscriberView.swift": "each module localises through its own table (SubL10n / aorusL)",
     "AorusGramBootstrap.swift": "different entry points: the core one runs at launch, before the account stack",
     "GhostModeManager.swift": "core resolves AorusLicenseAccess directly; the UI mirror imports the core module",

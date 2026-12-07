@@ -371,7 +371,7 @@ def main() -> None:
 
     account_text = _update_replay_text(tg)
     if account_text:
-        if "let aorusIsBotPeer = (transaction.getPeer(mid.peerId) as? TelegramUser)?.botInfo != nil" not in account_text:
+        if "(transaction.getPeer(mid.peerId) as? TelegramUser)?.botInfo == nil else { continue }" not in account_text:
             err.append("AntiSpam: prefilter does not exclude bot chats")
         if "((transaction.getPeer(mid.peerId) as? TelegramUser)?.botInfo == nil)" not in account_text:
             err.append("AntiSpam: incoming eligibility does not exclude bot chats")
@@ -677,7 +677,11 @@ def main() -> None:
             err.append("VideoMasks: Vision proxy generation can still block outgoing camera delivery")
         detection_schedule_start = mask_text.find("if snapshot.needsDetection {")
         pose_guard_start = mask_text.find("guard let tracked = snapshot.pose", detection_schedule_start)
-        if detection_schedule_start == -1 or pose_guard_start == -1 or "makeDetectionFrame" in mask_text[detection_schedule_start:pose_guard_start]:
+        detection_schedule = mask_text[detection_schedule_start:pose_guard_start]
+        if (detection_schedule_start == -1 or pose_guard_start == -1
+                or "if prepareDetectionFrameOnCurrentQueue {" not in detection_schedule
+                or "makeFrame = { [weak self] in self?.makeDetectionFrame(from: image) }" not in detection_schedule
+                or "prepareDetectionFrameOnCurrentQueue: true" not in mask_text):
             err.append("VideoMasks: Vision proxy work still runs synchronously in the capture callback")
         if "private let poolLock" not in mask_text or "isPlausible" not in mask_text or "FrameGeometry" not in mask_text:
             err.append("VideoMasks: output-buffer isolation or pose outlier rejection is missing")
@@ -1483,10 +1487,10 @@ def main() -> None:
     if network_source.is_file():
         network_text = network_source.read_text(encoding="utf-8")
         for marker in (
-            'dictionary(forKey: "71d447f8-9128-4d18-b63c-ec11ef43ba26")',
+            "AorusLocalSOCKS.port",
+            "username: credentials.username, password: credentials.password",
             'dictionary(forKey: "b4f013e2-54e9-4e4d-b2e1-30edc1e5b7ca")',
             "aorusRequirementPid?.int32Value == aorusCurrentPid",
-            "aorusPid.int32Value == aorusCurrentPid",
             'Bundle.main.bundleURL.pathExtension.lowercased() == "appex"',
             'MTSocksProxySettings(ip: "127.0.0.1"',
             "port: 38190",
@@ -1594,7 +1598,8 @@ def main() -> None:
         'status: "reality_ready"',
         'udp: "xudp"',
         'host: "127.0.0.1"',
-        'aorusRealityEndpointKey = "71d447f8-9128-4d18-b63c-ec11ef43ba26"',
+        "AorusLocalSOCKS.port",
+        "username: credentials.username, password: credentials.password",
         'aorusRealityRequirementKey = "b4f013e2-54e9-4e4d-b2e1-30edc1e5b7ca"',
         "aorusClosedProxyPort",
         'requirementPid = requirement?["pid"] as? NSNumber',
@@ -1677,8 +1682,7 @@ def main() -> None:
         'requirement?["pid"] as? NSNumber',
         "requirementPID == currentPID",
         'requirement?["required"] as? NSNumber',
-        'endpoint?["pid"] as? NSNumber',
-        "endpointPID == currentPID",
+        "AorusLocalSOCKS.port != nil",
         "currentTunnelBlocked()",
     ):
         if marker not in atunnel_status_text:
@@ -1742,8 +1746,10 @@ def main() -> None:
             "rankedEndpoints.remove(at: index)",
             "rankedEndpoints.append(endpoint)",
             "rankedEndpoints = [endpoint] + rankedEndpoints.filter",
-            "Data([0x05, 0x01, 0x00])",
-            "Data([0x05, 0x00])",
+            "Data([0x05, 0x01, 0x02])",
+            "Data([0x05, 0x02])",
+            "AorusLocalSOCKS.authenticationRequest",
+            "Data([0x01, 0x00])",
             "waitForCoreStop()",
             "restartRetryDelays",
             "scheduleRestartRetryLocked()",
@@ -1832,12 +1838,11 @@ def main() -> None:
                      "Powered by Claude", "AORUS-AUTH"):
             if leak in code:
                 err.append(f"TamperGuard: {guard.name} leaks '{leak}' outside comments")
-    # The two modules differ by design: only AorusGram has the accumulator. The UI copy must
-    # not reference it (that type does not exist in its module — it would fail to compile).
+    # Only the core owns the runtime state and its accumulator.
     if guard_app.is_file() and "AorusSessionCounter.shared.increment()" not in guard_app.read_text(encoding="utf-8"):
         err.append("TamperGuard: the app copy no longer feeds the accumulator")
-    if guard_src.is_file() and "AorusSessionCounter" in guard_src.read_text(encoding="utf-8"):
-        err.append("TamperGuard: the UI copy references the accumulator, which does not exist in its module")
+    if guard_src.is_file() and "typealias AorusSessionMetrics = AorusGram.AorusSessionMetrics" not in guard_src.read_text(encoding="utf-8"):
+        err.append("TamperGuard: UI must use the runtime integrity state from AorusGram")
 
     aorus_build = tg / "submodules" / "AorusGram" / "BUILD"
     aorus_build_text = aorus_build.read_text(encoding="utf-8") if aorus_build.is_file() else ""
@@ -2283,9 +2288,10 @@ def main() -> None:
     else:
         web_tunnel_text = web_tunnel.read_text(encoding="utf-8")
         for marker in (
-            '"71d447f8-9128-4d18-b63c-ec11ef43ba26"',
+            "AorusLocalSOCKS.port",
+            "proxy.applyCredential(username: credentials.username, password: credentials.password)",
             '"b4f013e2-54e9-4e4d-b2e1-30edc1e5b7ca"',
-            "aorusTunnelClosedPort = 38190",
+            "aorusTunnelClosedPort: UInt16 = 38_190",
             "proxyConfigurations = [proxy]",
             "ProxyConfiguration(socksv5Proxy:",
             "pid.int32Value == ProcessInfo.processInfo.processIdentifier",

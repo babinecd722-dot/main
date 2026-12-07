@@ -670,7 +670,14 @@ def patch_controller(tg):
     path = tg / 'submodules/TelegramCore/Sources/Account/Account.swift'
     s = path.read_text()
     anchor = '    private let managedOperationsDisposable = DisposableSet()\n'
-    s = edit(s, anchor, anchor + '    public func aorusRetainAttachmentDraftCleanup(_ disposable: Disposable) { self.managedOperationsDisposable.add(disposable) }\n', 'account cleanup lifetime')
+    s = s.replace('    public func aorusRetainAttachmentDraftCleanup(_ disposable: Disposable) { self.managedOperationsDisposable.add(disposable) }\n', '', 1)
+    s = edit(s, anchor, anchor + '''    private let aorusAttachmentDraftCleanups = DisposableDict<String>()
+    public func aorusSetAttachmentDraftCleanup(_ disposable: Disposable?, key: String) {
+        self.aorusAttachmentDraftCleanups.set(disposable, forKey: key)
+    }
+''', 'account cleanup lifetime')
+    dispose_anchor = '        self.managedOperationsDisposable.dispose()\n'
+    s = edit(s, dispose_anchor, dispose_anchor + '        self.aorusAttachmentDraftCleanups.dispose()\n', 'dispose attachment draft observers')
     path.write_text(s)
     path = tg / 'submodules/TelegramUI/Sources/ChatController.swift'
     s = path.read_text()

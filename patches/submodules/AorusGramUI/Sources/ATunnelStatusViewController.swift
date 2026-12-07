@@ -1,3 +1,4 @@
+import AorusFeatureAccess
 import Foundation
 import UIKit
 import TelegramPresentationData
@@ -1503,10 +1504,7 @@ private final class ATunnelDiagnosticsViewController: UIViewController {
         let requirement = store.dictionary(forKey: "b4f013e2-54e9-4e4d-b2e1-30edc1e5b7ca")
         let requirementPID = (requirement?["pid"] as? NSNumber)?.int32Value
         let required = requirementPID == currentPID && (requirement?["required"] as? NSNumber)?.boolValue == true
-        let endpoint = store.dictionary(forKey: "71d447f8-9128-4d18-b63c-ec11ef43ba26")
-        let endpointPID = (endpoint?["pid"] as? NSNumber)?.int32Value
-        let endpointPort = (endpoint?["port"] as? NSNumber)?.intValue ?? 0
-        let ready = endpointPID == currentPID && (1 ... 65_535).contains(endpointPort)
+        let ready = AorusLocalSOCKS.port != nil
         return ATunnelProcessBoundState(required: required, ready: ready)
     }
 

@@ -480,6 +480,7 @@ extension ChatControllerImpl {
         // could still be dropped, so the save below clears it for good.
         self.aorusAttachmentDraftConverting = false
         let cleanupResources = self.aorusAttachmentPreparedResources
+        AorusAttachmentDraftCleanup.track(account: self.context.account, draft: sent, resources: cleanupResources)
         let caption = self.aorusAttachmentSendCaption
         let update: (ChatInterfaceState) -> ChatInterfaceState = { previous in
             var result = previous
@@ -494,10 +495,7 @@ extension ChatControllerImpl {
             self.updateChatPresentationInterfaceState(animated: true, interactive: false, saveInterfaceState: true, { $0.updatedInterfaceState(update) })
         }
         if let peer = self.aorusAttachmentSendPeer {
-            let account = self.context.account
-            let _ = ChatInterfaceState.update(engine: self.context.engine, peerId: peer, threadId: self.aorusAttachmentSendThread, update).startStandalone(completed: {
-                AorusAttachmentDraftCleanup.track(account: account, draft: sent, resources: cleanupResources)
-            })
+            let _ = ChatInterfaceState.update(engine: self.context.engine, peerId: peer, threadId: self.aorusAttachmentSendThread, update).startStandalone()
         }
         self.aorusCancelAttachmentDraftSend(keepSelection: false)
     }

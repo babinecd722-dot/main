@@ -71,6 +71,8 @@ final class AorusPinnedSessionDelegate: NSObject, URLSessionDelegate, URLSession
               let targetURL = request.url,
               sourceURL.scheme?.lowercased() == "https",
               targetURL.scheme?.lowercased() == "https",
+              (targetURL.port ?? 443) == (sourceURL.port ?? 443),
+              targetURL.user == nil, targetURL.password == nil,
               sourceURL.host?.caseInsensitiveCompare(targetURL.host ?? "") == .orderedSame else {
             completionHandler(nil)
             return
