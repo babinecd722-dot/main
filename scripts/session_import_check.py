@@ -320,6 +320,7 @@ def test_readers(repo: Path, swiftc: str) -> None:
 #define SQLITE_OK 0
 #define SQLITE_ROW 100
 #define SQLITE_OPEN_READONLY 1
+#define SQLITE_OPEN_URI 0x00000040
 typedef struct sqlite3 sqlite3;
 typedef struct sqlite3_stmt sqlite3_stmt;
 int sqlite3_open_v2(const char *, sqlite3 **, int, const char *);

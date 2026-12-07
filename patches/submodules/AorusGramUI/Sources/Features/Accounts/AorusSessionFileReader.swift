@@ -86,9 +86,6 @@ public enum AorusSessionFileReader {
             throw AorusSessionFileFailure.noSession
         }
         let dcId = Int32(sqlite3_column_int(statement, 0))
-        guard dcId >= 1, dcId <= 10 else {
-            throw AorusSessionFileFailure.unsupported
-        }
         guard let keyBytes = sqlite3_column_blob(statement, 1) else {
             throw AorusSessionFileFailure.noSession
         }
