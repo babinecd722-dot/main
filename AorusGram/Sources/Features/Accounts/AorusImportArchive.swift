@@ -329,7 +329,7 @@ public enum AorusImportArchive {
                 try manager.removeItem(at: target)
             }
             try manager.moveItem(at: partial, to: target)
-        } catch let error as AorusImportArchiveError {
+        } catch let error as Failure {
             throw error
         } catch {
             throw fail("Could not write an entry")

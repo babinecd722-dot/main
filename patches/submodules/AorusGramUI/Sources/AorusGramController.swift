@@ -1331,7 +1331,7 @@ private func aorusSettingsPageController(context: AccountContext, shortcutRoutes
                     entries: [AorusEntry](),
                     style: .blocks
                 )
-                return (controllerState, (listState, AorusArgs(context: context)))
+                return (controllerState, (listState, () as Any))
             }
         return ItemListController(context: context, state: lockedSignal)
     }
