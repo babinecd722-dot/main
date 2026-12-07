@@ -180,8 +180,10 @@ public final class AntiScreenshotManager {
         }
         unregisterCaptureTraitObserver()
         observedCaptureWindow = window
-        let reg = window.registerForTraitChanges([UITraitSceneCaptureState.self]) { [weak self] (_: UIWindow, _: UITraitCollection) in
-            self?.updateCover()
+        let reg = MainActor.assumeIsolated {
+            window.registerForTraitChanges([UITraitSceneCaptureState.self]) { [weak self] (_: UIWindow, _: UITraitCollection) in
+                self?.updateCover()
+            }
         }
         captureTraitRegistration = reg as AnyObject
     }
@@ -190,7 +192,9 @@ public final class AntiScreenshotManager {
         if #available(iOS 17.0, *),
            let window = observedCaptureWindow,
            let reg = captureTraitRegistration as? UITraitChangeRegistration {
-            window.unregisterForTraitChanges(reg)
+            MainActor.assumeIsolated {
+                window.unregisterForTraitChanges(reg)
+            }
         }
         observedCaptureWindow = nil
         captureTraitRegistration = nil
