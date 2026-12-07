@@ -1499,7 +1499,8 @@ private final class AorusPluginTelegramHost: AorusPluginHostServices {
         let containsWebLink = pages.contains { page in
             page.sections.contains { section in
                 section.rows.contains { row in
-                    row.kind == .link && row.url.map { AorusPluginScreen(link: $0) == nil } == true
+                    guard row.kind == .link, let url = row.url else { return false }
+                    return AorusPluginScreen.fromLink(url) == nil
                 }
             }
         }
@@ -1510,7 +1511,8 @@ private final class AorusPluginTelegramHost: AorusPluginHostServices {
     func pluginSettingsShortcutsChanged(_ pluginId: String, shortcuts: [AorusPluginSettingsShortcut]) {
         guard manager?.isPermissionGranted(.settingsIntegration, pluginId: pluginId) == true else { return }
         let containsWebURL = shortcuts.contains { shortcut in
-            shortcut.url.map { AorusPluginScreen(link: $0) == nil } == true
+            guard let url = shortcut.url else { return false }
+            return AorusPluginScreen.fromLink(url) == nil
         }
         if containsWebURL, manager?.isPermissionGranted(.inAppBrowser, pluginId: pluginId) != true { return }
         manager?.setSettingsShortcuts(shortcuts, id: pluginId)
