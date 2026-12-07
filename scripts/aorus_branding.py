@@ -3110,7 +3110,7 @@ def patch_chat_message_tap_gestures(tg: Path) -> None:
         state_decl = (
             "    " + sentinel + "\n"
             "    private var _agLastDoubleTapTime: Double = 0\n"
-            "    private var _agGestureBinding: (account: ObjectIdentifier, message: MessageId)?\n"
+            "    private var _agGestureBinding: (account: ObjectIdentifier, message: EngineMessage.Id)?\n"
             "    private var _agPendingCopy: DispatchWorkItem?\n"
             "    private var _agPendingDoubleTap: DispatchWorkItem?\n"
             + method_anchor
@@ -3275,7 +3275,7 @@ def patch_chat_message_tap_gestures(tg: Path) -> None:
                 "    private var _agFileTapCount: Int = 0\n"
                 "    private var _agFileLastTapTime: Double = 0\n"
                 "    private var _agFilePendingTap: DispatchWorkItem?\n"
-                "    private var _agFileBinding: (account: ObjectIdentifier, message: MessageId)?\n"
+                "    private var _agFileBinding: (account: ObjectIdentifier, message: EngineMessage.Id)?\n"
                 "    @objc private func fileTap(_ recognizer: UITapGestureRecognizer) {\n"
                 "        if case .ended = recognizer.state {\n"
                 "            let location = recognizer.location(in: self.view)\n"
@@ -3377,7 +3377,7 @@ def patch_chat_message_tap_gestures(tg: Path) -> None:
             s_method,
             "    " + ssent + "\n"
             "    private var _agLastDoubleTapTime: Double = 0\n"
-            "    private var _agGestureBinding: (account: ObjectIdentifier, message: MessageId)?\n"
+            "    private var _agGestureBinding: (account: ObjectIdentifier, message: EngineMessage.Id)?\n"
             "    private var _agPendingDoubleTap: DispatchWorkItem?\n"
             + s_method,
             1,
@@ -3458,7 +3458,7 @@ def patch_chat_message_tap_gestures(tg: Path) -> None:
                 rv_method,
                 "    " + rv_sent + "\n"
                 "    private var _agLastDoubleTapTime: Double = 0\n"
-            "    private var _agGestureBinding: (account: ObjectIdentifier, message: MessageId)?\n"
+            "    private var _agGestureBinding: (account: ObjectIdentifier, message: EngineMessage.Id)?\n"
                 + rv_method,
                 1,
             )
@@ -5750,10 +5750,13 @@ def patch_system_proxy_network_override(tg: Path) -> None:
     if not path.is_file():
         print("Network.swift not found, skip system proxy override")
         return
-    t = path.read_text(encoding="utf-8")
+    source = path.read_text(encoding="utf-8")
+    t = source
+    if "import AorusFeatureAccess\n" not in t:
+        t = t.replace("import Foundation\n", "import Foundation\nimport AorusFeatureAccess\n", 1)
     if "ng.session.store" in t:
         upgraded = upgrade_local_proxy_endpoint(t)
-        if upgraded != t:
+        if upgraded != source:
             path.write_text(upgraded, encoding="utf-8")
         print("Network.swift: system proxy override already present")
         return

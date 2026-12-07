@@ -80,7 +80,7 @@ final class Gate {
     static func licenseGenerationIsCurrent(_ value: UInt64) -> Bool { value == generation }
     func enforceRuntimeIntegrity() -> Bool { !integrityEligible }
     func applyNetworkFailure() {}
-    func apply(status: Int, response: LicenseResponse) {}
+    func apply(status: Int) {}
 ''' + methods + '''
 }
 let gate = Gate(), api = LicenseAPIClient.shared

@@ -222,7 +222,17 @@ final class LicenseStore {
         let v = UserDefaults.standard.object(forKey: udTelegramKey) as? NSNumber
         return v.map { $0.int64Value }
     }
-    var daysLeft: Int? { snapshot?.daysLeft }
+    var daysLeft: Int? {
+        lock.lock()
+        let current = snapshotWithCurrentFloorLocked()
+        lock.unlock()
+        guard let current, LicenseStatus.parse(current.statusRaw).allowsAppAccess,
+              let until = current.activeUntil, let now = estimatedServerNow(current),
+              now > 0, now < until else {
+            return nil
+        }
+        return Int((until - now) / 86_400)
+    }
 
     // Persist the Telegram account id independently of the license snapshot, so the
     // first /license/check, /bootstrap and /activate after login carry the real id. The

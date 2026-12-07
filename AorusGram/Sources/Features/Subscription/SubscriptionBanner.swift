@@ -22,7 +22,7 @@ final class SubscriptionBanner: UIView {
 
     static func show(duck: SubscriptionDuck,
                      title: String,
-                     subtitle: String,
+                     subtitle: String?,
                      onTap: (() -> Void)?) {
         let window = SubscriptionBanner.makePassthroughWindow()
         guard let host = window.rootViewController?.view else { return }
@@ -32,7 +32,7 @@ final class SubscriptionBanner: UIView {
         banner.present(in: host, window: window)
     }
 
-    private init(duck: SubscriptionDuck, title: String, subtitle: String, onTap: (() -> Void)?) {
+    private init(duck: SubscriptionDuck, title: String, subtitle: String?, onTap: (() -> Void)?) {
         super.init(frame: .zero)
         self.onTap = onTap
         translatesAutoresizingMaskIntoConstraints = false
@@ -60,6 +60,7 @@ final class SubscriptionBanner: UIView {
 
         let subtitleLabel = UILabel()
         subtitleLabel.text = subtitle
+        subtitleLabel.isHidden = subtitle == nil
         subtitleLabel.font = Font.regular(13)
         subtitleLabel.textColor = SubscriptionStyle.secondaryText
         subtitleLabel.numberOfLines = 1

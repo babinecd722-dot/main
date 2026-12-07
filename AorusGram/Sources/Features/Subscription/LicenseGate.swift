@@ -388,7 +388,7 @@ final class LicenseGate {
                         return
                     }
                     LicenseStore.shared.save(response: response, telegramUserId: uid)
-                    self.apply(status: response.status, response: response)
+                    self.apply(status: response.status)
                 case .failure:
                     self.applyNetworkFailure()
                 }
@@ -424,7 +424,7 @@ final class LicenseGate {
         AorusRealityManager.shared.startIfAuthorized()
     }
 
-    private func apply(status: LicenseStatus, response: LicenseResponse?) {
+    private func apply(status: LicenseStatus) {
         pendingRelock = false   // the server just gave a definitive verdict
         switch status {
         case .trialActive, .paidActive:
@@ -433,7 +433,7 @@ final class LicenseGate {
             // until AorusRealityManager publishes the live process-bound port.
             hideLock()
             upgradeSystemProxy()
-            maybeShowEntryBanner(status: status, response: response)
+            maybeShowEntryBanner(status: status)
         case .notStarted:
             // Sign-in for the trial is under way: the welcome screen must not come back over
             // Telegram's own sign-in screens.
@@ -549,7 +549,7 @@ final class LicenseGate {
                         self.upgradeSystemProxy()
                         self.showToast(SubL10n.toastTrialActivated)
                     } else {
-                        self.apply(status: response.status, response: response)
+                        self.apply(status: response.status)
                     }
                 case .failure(let error):
                     // From sign-in the loading screen is up: put the welcome back under the alert.
@@ -875,7 +875,7 @@ final class LicenseGate {
 
     // MARK: - Entry banner (active license)
 
-    private func maybeShowEntryBanner(status: LicenseStatus, response: LicenseResponse?) {
+    private func maybeShowEntryBanner(status: LicenseStatus) {
         guard !bannerShownThisLaunch else { return }
         bannerShownThisLaunch = true
         // This controls only the informational banner shown on launch. License verdicts,
@@ -884,7 +884,6 @@ final class LicenseGate {
            !enabled {
             return
         }
-        let days = response?.daysLeft ?? LicenseStore.shared.daysLeft ?? -1
         let duck: SubscriptionDuck
         let title: String
         switch status {
@@ -892,7 +891,7 @@ final class LicenseGate {
         case .paidActive:  duck = .boost; title = SubL10n.bannerPaidActive
         default: return
         }
-        let subtitle = remainingText(days)
+        let subtitle = LicenseStore.shared.daysLeft.map { SubL10n.remaining(days: $0) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
             SubscriptionBanner.show(duck: duck, title: title, subtitle: subtitle) {
                 self?.presentPurchaseModally()
@@ -1112,10 +1111,6 @@ final class LicenseGate {
             if !success { self?.openPurchaseBot(inMainNav: true) }
         }
     }
-
-    // MARK: - Remaining-time text (localized + RU pluralization)
-
-    private func remainingText(_ days: Int) -> String { SubL10n.remaining(days: days) }
 
     private func message(for error: LicenseError) -> String {
         switch error {

@@ -91,9 +91,9 @@ final class PurchaseController: SubscriptionBaseController {
         var rows: [UIView] = []
 
         // Big "N days left" headline.
-        if let days = snap?.daysLeft {
+        if let days = LicenseStore.shared.daysLeft {
             let big = UILabel()
-            big.text = SubL10n.remaining(days: max(days, 0))
+            big.text = SubL10n.remaining(days: days)
             big.font = Font.bold(22)
             big.textColor = SubscriptionStyle.primaryText
             big.textAlignment = .center

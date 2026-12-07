@@ -39,25 +39,6 @@ def _patch_telegram_core(tg: Path) -> None:
     if "func _internal_aorusBurnViewOnceMessage" not in t:
         helper = (
             f"{MARK}\n"
-            "private let aorusBurnBypassIds = Atomic<Set<MessageId>>(value: Set())\n"
-            "\n"
-            "func aorusMarkBurnBypass(_ id: MessageId) {\n"
-            "    let _ = aorusBurnBypassIds.modify { current in\n"
-            "        var updated = current\n"
-            "        if updated.count >= 512 {\n"
-            "            updated.removeAll(keepingCapacity: true)\n"
-            "        }\n"
-            "        updated.insert(id)\n"
-            "        return updated\n"
-            "    }\n"
-            "}\n"
-            "\n"
-            "func aorusFilterBurnBypass(_ ids: [MessageId]) -> [MessageId] {\n"
-            "    return aorusBurnBypassIds.with { set in\n"
-            "        return ids.filter { set.contains($0) }\n"
-            "    }\n"
-            "}\n"
-            "\n"
             "public enum AorusBurnedViewOnceHistory {\n"
             "    private static let lock = NSLock()\n"
             "    private static var cached: [String: Set<String>] = [:]\n"
@@ -100,7 +81,6 @@ def _patch_telegram_core(tg: Path) -> None:
             "        guard !message.media.contains(where: { $0 is TelegramMediaExpiredContent }) else {\n"
             "            return\n"
             "        }\n"
-            "        aorusMarkBurnBypass(message.id)\n"
             "        var updatedAttributes = message.attributes\n"
             "        var updatedMedia = message.media\n"
             "        let timestamp = Int32(CFAbsoluteTimeGetCurrent() + NSTimeIntervalSince1970)\n"
@@ -137,7 +117,7 @@ def _patch_telegram_core(tg: Path) -> None:
             "            return\n"
             "        }\n"
             "\n"
-            "        addSynchronizeConsumeMessageContentsOperation(transaction: transaction, messageIds: [message.id])\n"
+            "        addSynchronizeConsumeMessageContentsOperation(transaction: transaction, messageIds: [message.id], aorusExplicitBurn: true)\n"
             "        AorusBurnedViewOnceHistory.record(accountPeerId: accountPeerId, id: message.id)\n"
             "        var resourceIds: [MediaResourceId] = []\n"
             "        addMessageMediaResourceIdsToRemove(message: message, resourceIds: &resourceIds)\n"
@@ -191,16 +171,97 @@ def _patch_telegram_core(tg: Path) -> None:
         )
         engine_path.write_text(t, encoding="utf-8")
 
-    # 3. ManagedSynchronizeConsumeMessageContentsOperations.swift — allow explicitly burned IDs through Ghost Mode
+    # 3. Keep explicit burns with the account's own Postbox operation, including across restart.
+    model_path = tg / "submodules/TelegramCore/Sources/SyncCore/SyncCore_SynchronizeConsumeMessageContentsOperation.swift"
+    t = model_path.read_text(encoding="utf-8")
+    if "aorusExplicitBurnIds" not in t:
+        t = _edit(
+            t,
+            "    public let messageIds: [MessageId]\n",
+            "    public let messageIds: [MessageId]\n"
+            "    public let aorusExplicitBurnIds: [MessageId]\n",
+            "consume operation fields",
+        )
+        t = _edit(
+            t,
+            "    public init(messageIds: [MessageId]) {\n"
+            "        self.messageIds = messageIds\n",
+            "    public init(messageIds: [MessageId], aorusExplicitBurnIds: [MessageId] = []) {\n"
+            "        self.messageIds = messageIds\n"
+            "        self.aorusExplicitBurnIds = aorusExplicitBurnIds\n",
+            "consume operation initializer",
+        )
+        t = _edit(
+            t,
+            '        self.messageIds = MessageId.decodeArrayFromBuffer(decoder.decodeBytesForKeyNoCopy("i")!)\n',
+            '        self.messageIds = decoder.decodeBytesForKeyNoCopy("i").map(MessageId.decodeArrayFromBuffer) ?? []\n'
+            '        self.aorusExplicitBurnIds = decoder.decodeBytesForKeyNoCopy("agBurn").map(MessageId.decodeArrayFromBuffer) ?? []\n',
+            "consume operation decoding",
+        )
+        t = _edit(
+            t,
+            '        encoder.encodeBytes(buffer, forKey: "i")\n',
+            '        encoder.encodeBytes(buffer, forKey: "i")\n'
+            "        if !self.aorusExplicitBurnIds.isEmpty {\n"
+            "            let burns = WriteBuffer()\n"
+            "            MessageId.encodeArrayToBuffer(self.aorusExplicitBurnIds, buffer: burns)\n"
+            '            encoder.encodeBytes(burns, forKey: "agBurn")\n'
+            "        }\n",
+            "consume operation encoding",
+        )
+        model_path.write_text(t, encoding="utf-8")
+
+    enqueue_path = tg / "submodules/TelegramCore/Sources/State/SynchronizeConsumeMessageContentsOperation.swift"
+    t = enqueue_path.read_text(encoding="utf-8")
+    if "aorusExplicitBurn:" not in t:
+        t = _edit(
+            t,
+            "func addSynchronizeConsumeMessageContentsOperation(transaction: Transaction, messageIds: [MessageId]) {",
+            "func addSynchronizeConsumeMessageContentsOperation(transaction: Transaction, messageIds: [MessageId], aorusExplicitBurn: Bool = false) {",
+            "enqueue consume operation",
+        )
+        t = _edit(
+            t,
+            "SynchronizeConsumeMessageContentsOperation(messageIds: messageIds)",
+            "SynchronizeConsumeMessageContentsOperation(messageIds: messageIds, aorusExplicitBurnIds: aorusExplicitBurn ? messageIds : [])",
+            "save burn metadata in peer operation",
+        )
+        enqueue_path.write_text(t, encoding="utf-8")
+
+    # 4. Legacy and lean synchronization apply the same consent check.
     sync_path = tg / "submodules/TelegramCore/Sources/State/ManagedSynchronizeConsumeMessageContentsOperations.swift"
     t = sync_path.read_text(encoding="utf-8")
-    if "aorusFilterBurnBypass" not in t:
+    if "aorusExplicitBurnIds" not in t:
+        t = _edit(
+            t,
+            "            var messageIds: [MessageId] = []\n",
+            "            var messageIds: [MessageId] = []\n"
+            "            var aorusExplicitBurnIds = Set<MessageId>()\n",
+            "lean operation burn ids",
+        )
+        t = _edit(
+            t,
+            "                if let operation = entry.contents as? SynchronizeConsumeMessageContentsOperation {\n"
+            "                    for id in operation.messageIds where !seen.contains(id) {\n",
+            "                if let operation = entry.contents as? SynchronizeConsumeMessageContentsOperation {\n"
+            "                    let operationBurns = Set(operation.aorusExplicitBurnIds)\n"
+            "                    aorusExplicitBurnIds.formUnion(operation.messageIds.filter { operationBurns.contains($0) })\n"
+            "                    for id in operation.messageIds where !seen.contains(id) {\n",
+            "lean operation burn merge",
+        )
+        t = _edit(
+            t,
+            "operation: SynchronizeConsumeMessageContentsOperation(messageIds: messageIds), once: attempt",
+            "operation: SynchronizeConsumeMessageContentsOperation(messageIds: messageIds, aorusExplicitBurnIds: Array(aorusExplicitBurnIds)), once: attempt",
+            "serialize merged lean operation",
+        )
         t = _edit(
             t,
             "    if aorusGhostActive {\n"
             "        return .complete()\n"
             "    }\n",
-            "    let aorusEffectiveMessageIds = aorusGhostActive ? aorusFilterBurnBypass(operation.messageIds) : operation.messageIds\n"
+            "    let explicitBurns = Set(operation.aorusExplicitBurnIds)\n"
+            "    let aorusEffectiveMessageIds = operation.messageIds.filter { $0.peerId == peerId && (!aorusGhostActive || explicitBurns.contains($0)) }\n"
             "    if aorusEffectiveMessageIds.isEmpty {\n"
             "        return .complete()\n"
             "    }\n",
