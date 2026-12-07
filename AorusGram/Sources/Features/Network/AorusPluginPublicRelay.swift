@@ -57,7 +57,9 @@ public final class AorusPluginPublicRelay: @unchecked Sendable {
         }
         self.listener = listener
         listener.newConnectionHandler = { [weak self] connection in
-            guard let self, self.clients.count < 96 else { connection.cancel(); return }
+            guard let self, self.clients.count < 96,
+                  case let .hostPort(host, _) = connection.endpoint,
+                  host == NWEndpoint.Host("127.0.0.1") else { connection.cancel(); return }
             let id = UUID()
             let client = Client(
                 incoming: connection, queue: self.queue, resolver: self.resolver,
@@ -204,13 +206,13 @@ public final class AorusPluginPublicRelay: @unchecked Sendable {
                     client?.queue.async { [weak client] in
                         guard let client, !client.closed else { return }
                         guard let addresses else { client.replyFailure(code: 2); return }
-                        client.connect(addresses: addresses[...], port: port)
+                        client.openApprovedEndpoint(addresses: addresses[...], port: port)
                     }
                 }
             }
         }
 
-        private func connect(addresses: ArraySlice<String>, port: NWEndpoint.Port) {
+        private func openApprovedEndpoint(addresses: ArraySlice<String>, port: NWEndpoint.Port) {
             guard let address = addresses.first else { replyFailure(code: 4); return }
             let endpoint: NWEndpoint.Host
             if let ipv4 = IPv4Address(address) { endpoint = .ipv4(ipv4) }
@@ -232,7 +234,7 @@ public final class AorusPluginPublicRelay: @unchecked Sendable {
                 client.outgoing = nil
                 connection?.stateUpdateHandler = nil
                 connection?.cancel()
-                client.connect(addresses: addresses.dropFirst(), port: port)
+                client.openApprovedEndpoint(addresses: addresses.dropFirst(), port: port)
             }
             connection.stateUpdateHandler = { [weak self, weak connection] state in
                 guard let self, let connection, self.outgoing === connection, !self.closed else { return }
