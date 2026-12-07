@@ -25143,68 +25143,9 @@ def patch_aorus_controller_keys(tg: Path) -> None:
 
 
 def patch_decoy_keys(tg: Path) -> None:
-    """Inject a dead-code @inline(never) function with 20 fake UUID UserDefaults lookups.
-
-    Raises the noise floor for static string analysis: the binary will contain 20 UUID
-    strings that look identical to real keys, forcing an attacker to trace runtime
-    paths rather than simply grepping the binary for UUID patterns.
-    """
-    ctrl = tg / "submodules/AorusGramUI/Sources/AorusGramController.swift"
-    if not ctrl.is_file():
-        print("DecoyKeys: AorusGramController.swift not found — skipped")
-        return
-    t = ctrl.read_text(encoding="utf-8")
-    SENTINEL = "// __aorus_decoy_anchor__"
-    if SENTINEL in t:
-        print("DecoyKeys: already injected")
-        return
-    decoy = (
-        "\n"
-        "// __aorus_decoy_anchor__\n"
-        "@inline(never) private func _aorusInternals() {\n"
-        "    // Dead code — referenced only to prevent optimiser elision.\n"
-        "    let _d: [String] = [\n"
-        '        "3f8a1d2e-9c4b-4e7f-b1a3-6d5e2f9c0b8a",\n'
-        '        "7b2c6e1a-4f8d-4a3e-c9b2-1d7f3e5a8c6b",\n'
-        '        "e1d4f9a3-2b7c-4c8e-d5a1-9f3b6e2c7d4a",\n'
-        '        "5c9b3e7d-1a4f-4f2a-e8c6-3b9d1a7f5e2c",\n'
-        '        "a4e8c2f6-7d1b-4b9e-f3a5-2c8e4d6b1f9a",\n'
-        '        "9d1f5b3a-6c2e-4e4c-a7f9-5b3d8c2e6a1f",\n'
-        '        "2e7c4a9f-3b8d-4d5b-b4e2-8a1f9c3d7b5e",\n'
-        '        "f6a3d8e2-9b1c-4a8d-c2f6-4e7b3a9d1c8f",\n'
-        '        "4b8e2c7d-1f6a-4c1f-d9b3-7c5a2e8f4b1d",\n'
-        '        "c2f9b4e1-8a3d-4b7a-e1c4-9d2f6b8e3a5c",\n'
-        '        "8a5d3f9c-4e2b-4e3c-f8a2-6b1d4c9e7f3a",\n'
-        '        "1f4c7a2e-9d6b-4f9b-a3e1-2c8f5d3b6a9e",\n'
-        '        "6e9b1d4f-2a7c-4a2e-b5f8-3d6c9a1f2e7b",\n'
-        '        "d3a7e5c1-8f4b-4c6f-e2d9-7a3b1c5e8d4f",\n'
-        '        "b5f2c9a4-3e8d-4d1a-c6b4-9f2e7a5d3c8b",\n'
-        '        "7c1e8b6d-5a4f-4f8d-d1c7-4e9b2f6a8e3d",\n'
-        '        "3a6f4e9b-8c2d-4b3e-a9f3-1d5c7b2e6a4f",\n'
-        '        "e8d2a7f3-1b9c-4a5c-f4e8-6c3d9b1f7a2e",\n'
-        '        "5f3b9e2c-7a1d-4e7b-c8f5-2a4e6d9b3c1f",\n'
-        '        "0d8c5a4e-3f9b-4c4d-b7a6-8e1f2c9d5b3a",\n'
-        "    ]\n"
-        "    _ = _d.reduce(false) { UserDefaults.standard.bool(forKey: $1) || $0 }\n"
-        "}\n"
-    )
-    # Inject just before the first private enum / struct declaration
-    anchor = "\n// MARK: - Sections\n"
-    if anchor in t:
-        t = t.replace(anchor, decoy + anchor, 1)
-        ctrl.write_text(t, encoding="utf-8")
-        print("DecoyKeys: injected 20 decoy UUID lookups")
-    else:
-        # Fallback: prepend after the last import line
-        lines = t.splitlines(keepends=True)
-        last_import = 0
-        for i, line in enumerate(lines):
-            if line.startswith("import "):
-                last_import = i
-        insert_at = last_import + 1
-        lines.insert(insert_at, decoy)
-        ctrl.write_text("".join(lines), encoding="utf-8")
-        print("DecoyKeys: injected 20 decoy UUID lookups (fallback position)")
+    """Replaced by real per-build polymorphic literal encryption (obfuscate_release_tree.py)."""
+    _ = tg
+    print("DecoyKeys: superseded by polymorphic release obfuscation")
 
 
 def patch_aorus_code_compose(tg: Path) -> None:

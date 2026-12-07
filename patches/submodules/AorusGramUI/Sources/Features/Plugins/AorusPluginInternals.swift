@@ -366,12 +366,25 @@ enum AorusPluginObjCBridge {
         case ("UIDevice", "model"): return UIDevice.current.model
         case ("UIDevice", "systemName"): return UIDevice.current.systemName
         case ("UIDevice", "systemVersion"): return UIDevice.current.systemVersion
+        case ("UIDevice", "userInterfaceIdiom"): return UIDevice.current.userInterfaceIdiom.rawValue
+        case ("UIDevice", "name"): return UIDevice.current.name
+        case ("UIDevice", "orientation"): return UIDevice.current.orientation.rawValue
         case ("UIScreen", "scale"): return UIScreen.main.scale
         case ("UIScreen", "bounds"):
             let bounds = UIScreen.main.bounds
             return ["x": bounds.origin.x, "y": bounds.origin.y, "width": bounds.width, "height": bounds.height]
+        case ("UIScreen", "nativeScale"): return UIScreen.main.nativeScale
+        case ("UIScreen", "nativeBounds"):
+            let bounds = UIScreen.main.nativeBounds
+            return ["x": bounds.origin.x, "y": bounds.origin.y, "width": bounds.width, "height": bounds.height]
+        case ("UIScreen", "maximumFramesPerSecond"): return UIScreen.main.maximumFramesPerSecond
+        case ("UIScreen", "brightness"): return Double(UIScreen.main.brightness)
         case ("UIApplication", "preferredContentSizeCategory"):
             return UIApplication.shared.preferredContentSizeCategory.rawValue
+        case ("UIApplication", "applicationState"):
+            return UIApplication.shared.applicationState.rawValue
+        case ("UIApplication", "userInterfaceLayoutDirection"):
+            return UIApplication.shared.userInterfaceLayoutDirection.rawValue
         default: return nil
         }
     }

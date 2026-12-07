@@ -32,9 +32,11 @@ public final class AntiSpoofManager {
             isLoading = false
             // Mirror to flat keys so TelegramCore source patches (which can't import
             // this module) can read the toggles via UserDefaults.standard.bool.
-            let ud = UserDefaults.standard
-            ud.set(antiSpoofOnline,  forKey: "aorusgram_antispoof_online")
-            ud.set(antiSpoofDeleted, forKey: "aorusgram_antispoof_deleted")
+            if AorusLicenseAccess.isAllowed {
+                let ud = UserDefaults.standard
+                ud.set(antiSpoofOnline,  forKey: "aorusgram_antispoof_online")
+                ud.set(antiSpoofDeleted, forKey: "aorusgram_antispoof_deleted")
+            }
         }
         guard let d = UserDefaults.standard.dictionary(forKey: key) else { return }
         antiSpoofOnline  = d["antiSpoofOnline"]  as? Bool ?? false
@@ -136,7 +138,7 @@ public final class AntiSpoofManager {
 
     // Возвращает вычисленный "реальный" last seen
     public func realLastSeen(peerId: Int64) -> RealLastSeen {
-        guard antiSpoofOnline else { return .unknown }
+        guard AorusLicenseAccess.isAllowed, antiSpoofOnline else { return .unknown }
 
         // Проверяем свежую активность в памяти
         activityLock.lock()

@@ -16,6 +16,7 @@ struct DeletedMessagesView: View {
     /// the file is damaged. Not the same as having none.
     @State private var isUnavailable = false
     @State private var searchText = ""
+    @State private var showClearConfirmation = false
 
     private var filtered: [DeletedMessage] {
         guard !searchText.isEmpty else { return messages }
@@ -45,20 +46,28 @@ struct DeletedMessagesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $searchText, prompt: "Поиск...")
         .onAppear { reload() }
+        .alert("Очистить историю удалённых?", isPresented: $showClearConfirmation) {
+            Button("Очистить", role: .destructive) {
+                isLoading = true
+                let accountKey = DeletedMessagesCache.accountKey(forStoragePath: accountStoragePath)
+                DeletedMessagesCache.shared.clearHistory(accountKey: accountKey, peerId: peerId) { succeeded in
+                    if succeeded {
+                        reload()
+                    } else {
+                        isLoading = false
+                        isUnavailable = true
+                    }
+                }
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Все сохранённые удалённые и изменённые сообщения в этом чате будут удалены без возможности восстановления.")
+        }
         .toolbar {
             ToolbarItem(placement: .destructiveAction) {
                 if !messages.isEmpty {
                     Button(role: .destructive) {
-                        isLoading = true
-                        let accountKey = DeletedMessagesCache.accountKey(forStoragePath: accountStoragePath)
-                        DeletedMessagesCache.shared.clearHistory(accountKey: accountKey, peerId: peerId) { succeeded in
-                            if succeeded {
-                                reload()
-                            } else {
-                                isLoading = false
-                                isUnavailable = true
-                            }
-                        }
+                        showClearConfirmation = true
                     } label: {
                         AorusSystemSymbol("trash")
                     }

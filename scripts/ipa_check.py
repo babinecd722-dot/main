@@ -99,10 +99,47 @@ def verify_arm64_executable(file, size):
     return count
 
 
+FORBIDDEN_BINARY_STRINGS: tuple[bytes, ...] = (
+    b"license.aorusgram.com",
+    b"api.aorusgram.com",
+    b"ai.aorusgram.com",
+    b"download.aorusgram.com",
+    b"plugins.aorusgram.com",
+    b"banner.aorusgram.com",
+    b"ae648741a012a36c",
+    b"3q/xrGVq1Nunte2iV",
+    b"Z/Olfhfs1OaJN2JjM",
+    b"s/tdAOmUzd8syaTuq",
+    b"sCkq5UWXjg+7mKu9l",
+    b"aorusgram.environmentCompromised",
+    b"X-Aorus-Resp-Sign",
+    b"X-Aorus-Build-Sign",
+    b"aorusgram::netshield::v1::shield-pad",
+    b"AorusEnvGuard",
+    b"AorusSeKeyBinder",
+    b"AorusSessionCounter",
+    b"AorusPinnedSessionDelegate",
+    b"LicenseKeyProvider",
+    b"AorusBuildKeyProvider",
+    b"LicenseResponseVerifier",
+    b"/Applications/Cydia.app",
+    b"MobileSubstrate.dylib",
+    b"gum-js-loop",
+)
+
+
+def scan_binary_for_leaks(binary_name: str, payload: bytes) -> None:
+    leaks = [needle.decode("ascii", "replace") for needle in FORBIDDEN_BINARY_STRINGS if needle in payload]
+    if leaks:
+        raise RuntimeError(f"Release binary {binary_name} leaks forbidden plaintext strings: {', '.join(leaks)}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ipa", type=Path)
     parser.add_argument("--build", required=True)
+    parser.add_argument("--verify-integrity", action="store_true", help="Verify __DATA_CONST,__aorus_meta seal and Mach-O leak scan")
+    parser.add_argument("--seed-file", type=Path, default=None, help="Optional BUILD_OBF_SEED hex file for authenticating __aorus_meta")
     args = parser.parse_args()
     with zipfile.ZipFile(args.ipa) as archive:
         source_extensions = {".swift", ".m", ".mm", ".c", ".cc", ".cpp", ".h", ".swiftinterface", ".swiftmodule"}
@@ -147,9 +184,29 @@ def main():
         for entry in application_binaries(archive, app_root, executable):
             with archive.open(entry) as file:
                 symbol_counts[entry.rsplit("/", 1)[-1]] = verify_arm64_executable(file, archive.getinfo(entry).file_size)
+            if args.verify_integrity:
+                scan_binary_for_leaks(entry.rsplit("/", 1)[-1], archive.read(entry))
+    integrity_summary = None
+    if args.verify_integrity:
+        from embed_text_integrity import verify_ipa_seal
+        seed = bytes.fromhex(args.seed_file.read_text(encoding="utf-8").strip()) if args.seed_file else None
+        integrity_summary = verify_ipa_seal(args.ipa, build_seed=seed)
     with args.ipa.open("rb") as file:
         digest = hashlib.file_digest(file, "sha256").hexdigest()
-    print("Release IPA verified: " + json.dumps({"build": args.build, "version": info["CFBundleShortVersionString"], "bundle": info["CFBundleIdentifier"], "architecture": "arm64", "crc": "passed", "symbols": symbol_counts, "bytes": args.ipa.stat().st_size, "sha256": digest}))
+    report = {
+        "build": args.build,
+        "version": info["CFBundleShortVersionString"],
+        "bundle": info["CFBundleIdentifier"],
+        "architecture": "arm64",
+        "crc": "passed",
+        "symbols": symbol_counts,
+        "bytes": args.ipa.stat().st_size,
+        "sha256": digest,
+    }
+    if integrity_summary is not None:
+        report["integrity"] = integrity_summary
+        report["leak_scan"] = "passed"
+    print("Release IPA verified: " + json.dumps(report))
 
 
 if __name__ == "__main__":

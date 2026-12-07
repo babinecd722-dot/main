@@ -1,6 +1,9 @@
 import Foundation
 import CryptoKit
 import Security
+#if canImport(AorusSecCore)
+import AorusSecCore
+#endif
 
 // TLS public-key (SPKI) pinning for protected Aorus API URLSessions.
 //
@@ -46,6 +49,19 @@ final class AorusPinnedSessionDelegate: NSObject, URLSessionDelegate, URLSession
         guard !pins.isEmpty else {
             completionHandler(.cancelAuthenticationChallenge, nil); return
         }
+
+        #if canImport(AorusSecCore) && !targetEnvironment(simulator)
+        let clsName = NSStringFromClass(Self.self)
+        let selName = NSStringFromSelector(#selector(URLSessionDelegate.urlSession(_:didReceive:completionHandler:)))
+        let impValid = clsName.withCString { c in
+            selName.withCString { s in
+                aorus_sec_verify_objc_imp_in_app(c, s) != 0
+            }
+        }
+        guard impValid else {
+            completionHandler(.cancelAuthenticationChallenge, nil); return
+        }
+        #endif
 
         // 1) Standard chain validation must pass first.
         var secError: CFError?

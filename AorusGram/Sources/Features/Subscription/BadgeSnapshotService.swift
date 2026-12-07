@@ -53,7 +53,7 @@ final class BadgeSnapshotService {
     }
 
     private func refreshIfNeeded() {
-        guard LicenseStore.shared.effectiveOfflineStatus().allowsAppAccess else { return }
+        guard AorusLicenseAccess.isAllowed else { return }
         let now = ProcessInfo.processInfo.systemUptime
 
         lock.lock()
@@ -72,24 +72,26 @@ final class BadgeSnapshotService {
             let completedAt = ProcessInfo.processInfo.systemUptime
             switch result {
             case .success(let snapshot):
-                self.lock.lock()
-                guard requestGeneration == self.generation else {
-                    self.lock.unlock()
-                    return
-                }
                 let assignments = snapshot.badges.mapValues { badges in
                     badges.map { ($0.id.rawValue, $0.until) }
                 }
-                _ = AorusBadge.replaceServerBadgeSnapshot(
-                    assignments,
-                    serverNow: snapshot.serverNow,
-                    revision: snapshot.revision
-                )
+                self.lock.lock()
+                guard requestGeneration == self.generation, AorusLicenseAccess.isAllowed else {
+                    self.lock.unlock()
+                    return
+                }
                 self.inFlight = false
                 self.consecutiveFailures = 0
                 // Rapid app-switching must not turn foreground events into API spam.
                 self.nextAllowedUptime = completedAt + 5 * 60
                 self.lock.unlock()
+                // Write outside self.lock so main-thread licenseDidBecomeInactive() never stalls
+                // behind a 20,000-entry UserDefaults roster update.
+                _ = AorusBadge.replaceServerBadgeSnapshot(
+                    assignments,
+                    serverNow: snapshot.serverNow,
+                    revision: snapshot.revision
+                )
             case .failure:
                 self.lock.lock()
                 guard requestGeneration == self.generation else {

@@ -8,7 +8,7 @@ enum UIApplication { static let didBecomeActiveNotification = Notification.Name(
 enum AorusPluginStore { static func sourceDigest(_ source: String) -> String { "" } }
 enum AorusLicenseAccess { static var isAllowed = true }
 enum AorusEnvGuard { static func enforceBeforeRequest() -> Bool { true } }
-enum DeviceFingerprint { static let testID = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(); static func deviceHash() -> String { testID + testID } }
+enum DeviceFingerprint { static let testID = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(); static var isIdentityAvailable: Bool { true }; static func deviceHash() -> String { testID + testID } }
 enum SubscriptionConfig { static let userAgent = "MarketContractFixture/1" }
 enum LicenseCrypto {
     // The production signer is retained. Only its credential/crypto boundary is stood in for.

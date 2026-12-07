@@ -187,6 +187,8 @@ final class ActivateConfirmController: SubscriptionBaseController {
                 case .success(let response):
                     if LicenseGate.acceptActivation(response, telegramUserId: uid) {
                         self.transition { self.renderSuccess(response) }
+                    } else if response.status == .clientOutdated {
+                        self.onClose?()
                     } else if response.status.allowsAppAccess {
                         self.transition { self.renderError(SubL10n.errActivateRetry) }
                     } else {

@@ -92,7 +92,6 @@ public final class AorusAIClient {
         }.resume()
     }
 
-    @discardableResult
     public func start(
         payload: AorusAIAgentPayload,
         event: @escaping (AorusAIEvent, AorusAIFrame) -> Void,
@@ -142,7 +141,6 @@ public final class AorusAIClient {
     /// `resumeNotFound` means there is nothing to resume. The contract forbids turning
     /// that into a fresh send from inside the resume path, and this method does not: it
     /// reports it and stops.
-    @discardableResult
     public func resumeTurn(
         threadId: String,
         event: @escaping (AorusAIEvent, AorusAIFrame) -> Void,

@@ -239,6 +239,8 @@ public enum AorusEditHistory {
 public enum AorusPreservedMessagesStore {
     private static let lock = NSLock()
     private static let legacyKey = "aorusgram_preserved_msgs"
+    private static let maxEntries = 5000
+    private static var cachedKeys: [String: Set<String>] = [:]
 
     public static func accountKey(basePath: String) -> Int64 {
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
@@ -258,15 +260,39 @@ public enum AorusPreservedMessagesStore {
         return "aorusgram_preserved_legacy_cleared_\(self.accountKey(basePath: basePath))"
     }
 
+    private static func entryToken(peerId: Int64, msgId: Int64, namespace: Int64) -> String {
+        return "\(peerId):\(namespace):\(msgId)"
+    }
+
     public static func append(peerId: Int64, msgId: Int64, namespace: Int64, basePath: String) {
         self.lock.lock()
         defer { self.lock.unlock() }
         let key = self.storageKey(basePath: basePath)
-        var list = (UserDefaults.standard.array(forKey: key) as? [[String: Int64]]) ?? []
-        if !list.contains(where: { $0["peerId"] == peerId && $0["msgId"] == msgId && $0["namespace"] == namespace }) {
-            list.append(["peerId": peerId, "msgId": msgId, "namespace": namespace])
-            UserDefaults.standard.set(list, forKey: key)
+        let token = self.entryToken(peerId: peerId, msgId: msgId, namespace: namespace)
+        if let existing = self.cachedKeys[key], existing.contains(token) {
+            return
         }
+        var list = (UserDefaults.standard.array(forKey: key) as? [[String: Int64]]) ?? []
+        var known = self.cachedKeys[key] ?? Set(list.compactMap { entry -> String? in
+            guard let p = entry["peerId"], let m = entry["msgId"], let n = entry["namespace"] else { return nil }
+            return self.entryToken(peerId: p, msgId: m, namespace: n)
+        })
+        guard known.insert(token).inserted else {
+            self.cachedKeys[key] = known
+            return
+        }
+        list.append(["peerId": peerId, "msgId": msgId, "namespace": namespace])
+        if list.count > self.maxEntries {
+            let overflow = list.count - self.maxEntries
+            for dropped in list.prefix(overflow) {
+                if let p = dropped["peerId"], let m = dropped["msgId"], let n = dropped["namespace"] {
+                    known.remove(self.entryToken(peerId: p, msgId: m, namespace: n))
+                }
+            }
+            list.removeFirst(overflow)
+        }
+        self.cachedKeys[key] = known
+        UserDefaults.standard.set(list, forKey: key)
     }
 
     public static func scopedMessageIds(basePath: String) -> [MessageId] {
@@ -295,7 +321,9 @@ public enum AorusPreservedMessagesStore {
     public static func clearAccountIndex(basePath: String) {
         self.lock.lock()
         defer { self.lock.unlock() }
-        UserDefaults.standard.removeObject(forKey: self.storageKey(basePath: basePath))
+        let key = self.storageKey(basePath: basePath)
+        self.cachedKeys.removeValue(forKey: key)
+        UserDefaults.standard.removeObject(forKey: key)
         if UserDefaults.standard.object(forKey: self.legacyKey) != nil {
             // Mark legacy list cleared for THIS account without deleting it for other accounts.
             UserDefaults.standard.set(true, forKey: self.legacyClearedKey(basePath: basePath))

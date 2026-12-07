@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(AorusSecCore)
+import AorusSecCore
+#endif
 
 // Separate per-build signing key. It is injected only in CI from
 // AORUS_BUILD_KEY_HEX and is never committed in plaintext.
@@ -23,11 +26,21 @@ enum AorusBuildKeyProvider {
         }
         var data = Data(bytes)
         defer {
-            _ = data.withUnsafeMutableBytes { raw in
+            data.withUnsafeMutableBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                #if canImport(AorusSecCore)
+                aorus_sec_zero(base, raw.count)
+                #else
                 raw.initializeMemory(as: UInt8.self, repeating: 0)
+                #endif
             }
-            _ = bytes.withUnsafeMutableBytes { raw in
+            bytes.withUnsafeMutableBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                #if canImport(AorusSecCore)
+                aorus_sec_zero(base, raw.count)
+                #else
                 raw.initializeMemory(as: UInt8.self, repeating: 0)
+                #endif
             }
         }
         return body(data)

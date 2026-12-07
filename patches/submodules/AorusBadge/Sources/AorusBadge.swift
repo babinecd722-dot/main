@@ -139,6 +139,7 @@ public enum AorusBadge {
         registryLock.lock()
         let defaults = UserDefaults.standard
         discardSnapshot(defaults: defaults)
+        defaults.removeObject(forKey: selfBadgeRegistryKey)
         rebuildVerifiedRegistry(defaults: defaults)
         registryLock.unlock()
         notifyChanged()
@@ -234,18 +235,42 @@ public enum AorusBadge {
         }
     }
 
-    private static func activeAssignments(for id: Int64) -> [String: Any] {
+    private static func serverAnchoredNow(defaults: UserDefaults) -> Int64 {
+        let wallNow = Date().timeIntervalSince1970
+        if let serverNow = (defaults.object(forKey: snapshotServerNowKey) as? NSNumber)?.int64Value,
+           let storedAt = (defaults.object(forKey: snapshotStoredAtKey) as? NSNumber)?.doubleValue,
+           serverNow > 0 {
+            let elapsed = wallNow - storedAt
+            if elapsed >= 0 && elapsed <= maximumSnapshotAge {
+                return serverNow + Int64(elapsed)
+            }
+            return max(serverNow, Int64(wallNow))
+        }
+        return Int64(wallNow)
+    }
+
+    private static func activeAssignments(for id: Int64) -> ([String: Any], Int64) {
         registryLock.lock()
-        defer { registryLock.unlock() }
         let defaults = UserDefaults.standard
+        let discarded = expireStaleSnapshot(defaults: defaults)
+        if discarded {
+            rebuildVerifiedRegistry(defaults: defaults)
+        }
+        let now = serverAnchoredNow(defaults: defaults)
+        let result: [String: Any]
         if let own = defaults.dictionary(forKey: selfBadgeRegistryKey),
            let assignments = own[String(id)] as? [String: Any] {
-            return assignments
+            result = assignments
+        } else if let roster = defaults.dictionary(forKey: badgeRegistryKey)?[String(id)] as? [String: Any] {
+            result = roster
+        } else {
+            result = [:]
         }
-        if let roster = defaults.dictionary(forKey: badgeRegistryKey)?[String(id)] as? [String: Any] {
-            return roster
+        registryLock.unlock()
+        if discarded {
+            notifyChanged()
         }
-        return [:]
+        return (result, now)
     }
 
     private static func isActive(_ value: Any?, now: Int64) -> Bool {
@@ -255,8 +280,7 @@ public enum AorusBadge {
     }
 
     public static func kind(forPeerRawId id: Int64) -> AorusBadgeKind? {
-        let assignments = activeAssignments(for: id)
-        let now = Int64(Date().timeIntervalSince1970)
+        let (assignments, now) = activeAssignments(for: id)
         if isActive(assignments["meme"], now: now) { return .meme }
         if isActive(assignments["dev"], now: now) { return .dev }
         return nil

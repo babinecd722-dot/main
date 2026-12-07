@@ -208,6 +208,8 @@ final class ActivateKeyController: SubscriptionBaseController {
                     if LicenseGate.acceptActivation(response, telegramUserId: uid) {
                         UINotificationFeedbackGenerator().notificationOccurred(.success)
                         self.onActivated?(response)
+                    } else if response.status == .clientOutdated {
+                        return
                     } else if response.status.allowsAppAccess {
                         // Granted, but not a verdict this client can open with: say so
                         // instead of "done" over a lock that stays.

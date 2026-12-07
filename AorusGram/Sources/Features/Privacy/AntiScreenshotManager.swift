@@ -54,8 +54,10 @@ public final class AntiScreenshotManager {
     /// Installs in a row whose canvas did not show the app where the window is.
     private var failedInstalls = 0
     private static let installAttempts = 3
-    /// The cover shown in the protection's place when it is unavailable.
-    private var cover: UIView?
+    /// The covers shown in the protection's place when it is unavailable (one per visible window).
+    private var covers: [ObjectIdentifier: UIView] = [:]
+    private weak var observedCaptureWindow: UIWindow?
+    private var captureTraitRegistration: AnyObject?
     private var isResigning = false
     /// While the app is in front: the protection is checked once a second. The checks at the
     /// moments the app returns were not enough -- iOS can rebuild the field's layers later, on
@@ -86,6 +88,8 @@ public final class AntiScreenshotManager {
                        name: UIApplication.willResignActiveNotification, object: nil)
         nc.addObserver(self, selector: #selector(captureDidChange),
                        name: UIScreen.capturedDidChangeNotification, object: nil)
+        nc.addObserver(self, selector: #selector(orientationDidChange),
+                       name: UIDevice.orientationDidChangeNotification, object: nil)
         retryCount = 0
         failedInstalls = 0
         startIntegrityTimer()
@@ -101,9 +105,10 @@ public final class AntiScreenshotManager {
             }
             return
         }
-        guard isEnabled || protectedField != nil || brandingWindow != nil || cover != nil else { return }
+        guard isEnabled || protectedField != nil || brandingWindow != nil || !covers.isEmpty else { return }
         isEnabled = false
         NotificationCenter.default.removeObserver(self)
+        unregisterCaptureTraitObserver()
         stopIntegrityTimer()
         // Remove the secure canvas immediately. Deferring this to the next
         // run-loop turn made the switch appear unreliable and could leave a
@@ -156,6 +161,41 @@ public final class AntiScreenshotManager {
         updateCover()
     }
 
+    @objc private func orientationDidChange() {
+        guard isEnabled, let keyWindow = findKeyWindow() else { return }
+        syncBrandingWindowFrame(to: keyWindow)
+    }
+
+    private func syncBrandingWindowFrame(to keyWindow: UIWindow) {
+        if let brand = brandingWindow, brand.frame != keyWindow.bounds {
+            brand.frame = keyWindow.bounds
+            brand.rootViewController?.view.frame = brand.bounds
+        }
+    }
+
+    private func ensureCaptureTraitObserver(on window: UIWindow) {
+        guard #available(iOS 17.0, *) else { return }
+        if observedCaptureWindow === window, captureTraitRegistration != nil {
+            return
+        }
+        unregisterCaptureTraitObserver()
+        observedCaptureWindow = window
+        let reg = window.registerForTraitChanges([UITraitSceneCaptureState.self]) { [weak self] (_: UIWindow, _: UITraitCollection) in
+            self?.updateCover()
+        }
+        captureTraitRegistration = reg as AnyObject
+    }
+
+    private func unregisterCaptureTraitObserver() {
+        if #available(iOS 17.0, *),
+           let window = observedCaptureWindow,
+           let reg = captureTraitRegistration as? UITraitChangeRegistration {
+            window.unregisterForTraitChanges(reg)
+        }
+        observedCaptureWindow = nil
+        captureTraitRegistration = nil
+    }
+
     private func startIntegrityTimer() {
         guard integrityTimer == nil else { return }
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
@@ -192,9 +232,12 @@ public final class AntiScreenshotManager {
             return
         }
 
-        // Already protecting the current root view and still attached — the
-        // secure field auto-resizes itself, so there is nothing to rebuild.
+        ensureCaptureTraitObserver(on: keyWindow)
+
+        // Already protecting the current root view and still attached — keep
+        // the branding window matched to the key window's current bounds.
         if protectionIsIntact(keyWindow: keyWindow, rootView: rootView) {
+            syncBrandingWindowFrame(to: keyWindow)
             brandingWindow?.isHidden = false
             return
         }
@@ -334,7 +377,9 @@ public final class AntiScreenshotManager {
         brand.isUserInteractionEnabled = false
         brand.backgroundColor = .black
         let vc = UIViewController()
-        vc.view = makeBrandingView(frame: brand.bounds)
+        let brandingView = makeBrandingView(frame: brand.bounds)
+        brandingView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        vc.view = brandingView
         brand.rootViewController = vc
         brand.isHidden = false
         brandingWindow = brand
@@ -364,33 +409,54 @@ public final class AntiScreenshotManager {
 
     // MARK: - Cover
 
-    /// While the protection is unavailable: the branding over the app while the screen is
-    /// recorded or mirrored, and while the app is leaving the screen, so the app switcher's
-    /// picture of it shows the branding too. A screenshot cannot be stopped this way.
+    /// While the protection is unavailable: the branding over every visible app window while
+    /// the screen is recorded or mirrored, and while the app is leaving the screen, so neither
+    /// the main window nor modal sheets leak into the app switcher or capture.
     private func updateCover() {
         let wanted = isEnabled && isProtectionUnavailable && (isResigning || screenIsCaptured())
-        guard wanted, let window = findKeyWindow() else {
-            cover?.removeFromSuperview()
-            cover = nil
+        guard wanted else {
+            for view in covers.values {
+                view.removeFromSuperview()
+            }
+            covers.removeAll()
             return
         }
-        if let cover, cover.superview === window {
-            window.bringSubviewToFront(cover)
-            return
+        let targetWindows = visibleAppWindows()
+        let activeIds = Set(targetWindows.map { ObjectIdentifier($0) })
+        for (id, view) in covers where !activeIds.contains(id) {
+            view.removeFromSuperview()
+            covers.removeValue(forKey: id)
         }
-        cover?.removeFromSuperview()
-        let view = makeBrandingView(frame: window.bounds)
-        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        window.addSubview(view)
-        cover = view
+        for window in targetWindows {
+            let id = ObjectIdentifier(window)
+            if let existing = covers[id], existing.superview === window {
+                existing.frame = window.bounds
+                window.bringSubviewToFront(existing)
+                continue
+            }
+            covers[id]?.removeFromSuperview()
+            let view = makeBrandingView(frame: window.bounds)
+            view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            window.addSubview(view)
+            covers[id] = view
+        }
+    }
+
+    private func visibleAppWindows() -> [UIWindow] {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.flatMap { $0.windows }.filter { window in
+            window !== brandingWindow && !window.isHidden && window.alpha > 0.01 && window.rootViewController != nil
+        }
     }
 
     private func screenIsCaptured() -> Bool {
-        guard let window = findKeyWindow() else { return false }
+        let windows = visibleAppWindows()
         if #available(iOS 17.0, *) {
-            return window.traitCollection.sceneCaptureState == .active
+            if windows.contains(where: { $0.traitCollection.sceneCaptureState == .active }) {
+                return true
+            }
         }
-        return window.windowScene?.screen.isCaptured ?? false
+        return windows.contains(where: { $0.windowScene?.screen.isCaptured ?? false })
     }
 
     // MARK: - Helpers

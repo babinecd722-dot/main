@@ -323,8 +323,14 @@ public enum AorusImportArchive {
         do {
             closed = true
             try handle.close()
-            try? manager.removeItem(at: target)
+            var isDir: ObjCBool = false
+            if manager.fileExists(atPath: target.path, isDirectory: &isDir) {
+                if isDir.boolValue { throw fail("Entry collides with directory") }
+                try manager.removeItem(at: target)
+            }
             try manager.moveItem(at: partial, to: target)
+        } catch let error as AorusImportArchiveError {
+            throw error
         } catch {
             throw fail("Could not write an entry")
         }
@@ -350,7 +356,8 @@ public enum AorusImportArchive {
         var total = 0
         for record in all {
             guard !record.directory, !record.symbolicLink, let name = safeRelativePath(record.name), include(name) else { continue }
-            guard names.insert(name).inserted else { throw fail("Duplicate entry name") }
+            let canonical = name.precomposedStringWithCanonicalMapping.lowercased()
+            guard names.insert(canonical).inserted else { throw fail("Duplicate entry name") }
             guard names.count <= maximumFileCount else { throw fail("Too many entries") }
             // Encrypted entries and methods other than store and deflate are refused only when
             // they are actually needed.

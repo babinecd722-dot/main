@@ -9,25 +9,25 @@ import Foundation
 public enum AorusLicenseAccess {
     @inline(__always)
     static var isDeviceEligible: Bool {
-        guard AorusEnvGuard.enforceFeatureAccess(),
-              LicenseKeyProvider.isProvisioned,
-              AorusBuildKeyProvider.isProvisioned,
-              !AorusSessionMetrics.metricFlag,
-              !AorusSessionCounter.shared.isTripped else {
-            return false
-        }
-        return true
+        let localOK = AorusEnvGuard.enforceFeatureAccess()
+            && LicenseKeyProvider.isProvisioned
+            && AorusBuildKeyProvider.isProvisioned
+            && !AorusSessionMetrics.metricFlag
+            && !AorusSessionCounter.shared.isTripped
+        return AorusSecRuntime.checkCapability(slot: 0, callerOK: localOK)
     }
 
     @inline(__always)
     public static var canUnlock: Bool {
-        return isDeviceEligible && LicenseStore.shared.effectiveOfflineStatus().allowsAppAccess
+        let unlocked = isDeviceEligible && LicenseStore.shared.effectiveOfflineStatus().allowsAppAccess
+        return AorusSecRuntime.checkCapability(slot: 1, callerOK: unlocked)
     }
 
     @inline(__always)
     public static var isAllowed: Bool {
-        return !UserDefaults.standard.bool(forKey: "a7f3d9e1-4b82-4c60-9a15-6f8e2d7c1b04")
+        let permitted = !UserDefaults.standard.bool(forKey: "a7f3d9e1-4b82-4c60-9a15-6f8e2d7c1b04")
             && canUnlock
+        return AorusSecRuntime.checkCapability(slot: 2, callerOK: permitted)
     }
 }
 

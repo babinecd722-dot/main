@@ -533,6 +533,7 @@ public final class AorusProxyManager {
 
     private func buildSignedRequest() -> URLRequest? {
         guard licenseAllowsReality,
+              DeviceFingerprint.isIdentityAvailable,
               !AorusSessionMetrics.metricFlag,
               !AorusSessionCounter.shared.isTripped else {
             return nil
@@ -1293,7 +1294,7 @@ private enum Obf {
     static func withRevealedBytes<Result>(_ bytes: [UInt8], _ body: ([UInt8]) -> Result) -> Result? {
         guard !bytes.isEmpty else { return nil }
         var output = bytes.indices.map { bytes[$0] ^ pad[$0 % pad.count] }
-        defer { _ = output.withUnsafeMutableBytes { $0.initializeMemory(as: UInt8.self, repeating: 0) } }
+        defer { AorusSecRuntime.zero(&output) }
         return body(output)
     }
 

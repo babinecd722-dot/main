@@ -16,8 +16,11 @@ public enum AorusPluginObjCDenylist {
     public static func isReadable(className: String, name: String) -> Bool {
         switch (className, name) {
         case ("UIDevice", "model"), ("UIDevice", "systemName"), ("UIDevice", "systemVersion"),
-             ("UIScreen", "scale"), ("UIScreen", "bounds"),
-             ("UIApplication", "preferredContentSizeCategory"):
+             ("UIDevice", "userInterfaceIdiom"), ("UIDevice", "name"), ("UIDevice", "orientation"),
+             ("UIScreen", "scale"), ("UIScreen", "bounds"), ("UIScreen", "nativeScale"),
+             ("UIScreen", "nativeBounds"), ("UIScreen", "maximumFramesPerSecond"), ("UIScreen", "brightness"),
+             ("UIApplication", "preferredContentSizeCategory"), ("UIApplication", "applicationState"),
+             ("UIApplication", "userInterfaceLayoutDirection"):
             return true
         default:
             return false

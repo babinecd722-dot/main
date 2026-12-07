@@ -31,10 +31,26 @@ public enum AorusSessionFileReader {
         // Read from a copy: the picker hands over a file that may still be in place, and SQLite
         // wants to open its journal beside it.
         var database: OpaquePointer?
-        guard sqlite3_open_v2(url.path, &database, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let database else {
+        let openStatus = sqlite3_open_v2(url.path, &database, SQLITE_OPEN_READONLY, nil)
+        if openStatus != SQLITE_OK || database == nil {
             if let database {
                 sqlite3_close(database)
             }
+            database = nil
+            var components = URLComponents()
+            components.scheme = "file"
+            components.path = url.path
+            components.queryItems = [URLQueryItem(name: "immutable", value: "1")]
+            guard let uri = components.string,
+                  sqlite3_open_v2(uri, &database, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK,
+                  database != nil else {
+                if let database {
+                    sqlite3_close(database)
+                }
+                throw AorusSessionFileFailure.unreadable
+            }
+        }
+        guard let database else {
             throw AorusSessionFileFailure.unreadable
         }
         defer {
@@ -70,6 +86,9 @@ public enum AorusSessionFileReader {
             throw AorusSessionFileFailure.noSession
         }
         let dcId = Int32(sqlite3_column_int(statement, 0))
+        guard dcId >= 1, dcId <= 10 else {
+            throw AorusSessionFileFailure.unsupported
+        }
         guard let keyBytes = sqlite3_column_blob(statement, 1) else {
             throw AorusSessionFileFailure.noSession
         }
@@ -132,6 +151,9 @@ public enum AorusSessionFileReader {
             // Pyrogram, current: dc id (1), api id (4), test mode (1), key (256), user id (8), is bot (1)
             if bytes.count == 1 + 4 + 1 + self.authKeySize + 8 + 1 {
                 let dcId = Int32(bytes[0])
+                guard dcId >= 1, dcId <= 10 else {
+                    throw AorusSessionFileFailure.unsupported
+                }
                 let isTestMode = bytes[5] != 0
                 let authKey = Data(bytes[6 ..< 6 + self.authKeySize])
                 var userId: Int64 = 0
@@ -143,6 +165,9 @@ public enum AorusSessionFileReader {
             // Pyrogram, older: dc id (1), test mode (1), key (256), user id (4), is bot (1)
             if bytes.count == 1 + 1 + self.authKeySize + 4 + 1 || bytes.count == 1 + 1 + self.authKeySize + 8 + 1 {
                 let dcId = Int32(bytes[0])
+                guard dcId >= 1, dcId <= 10 else {
+                    throw AorusSessionFileFailure.unsupported
+                }
                 let isTestMode = bytes[1] != 0
                 let authKey = Data(bytes[2 ..< 2 + self.authKeySize])
                 var userId: Int64 = 0

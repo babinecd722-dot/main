@@ -74,6 +74,7 @@ swift_library(
     deps = [
         "//submodules/AppBundle:AppBundle",
         "//submodules/AorusFeatureAccess:AorusFeatureAccess",
+        "//submodules/AorusSecCore:AorusSecCore",
         ":LibXray",
         "//submodules/AorusVoiceDSP:AorusVoiceDSP",
         ":LibXraySystemLibraries",

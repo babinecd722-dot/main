@@ -1,5 +1,10 @@
 load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
 
+config_setting(
+    name = "release_build",
+    values = {"compilation_mode": "opt"},
+)
+
 swift_library(
     name = "AorusGramUI",
     module_name = "AorusGramUI",
@@ -12,7 +17,10 @@ swift_library(
         ],
     ),
     # Telegram’s deployment target is below iOS 14; SwiftUI uses .toolbar / ToolbarItem (14+).
-    copts = ["-Xfrontend", "-disable-availability-checking"],
+    copts = ["-Xfrontend", "-disable-availability-checking"] + select({
+        ":release_build": ["-Xfrontend", "-disable-reflection-names"],
+        "//conditions:default": [],
+    }),
     # No sdk_frameworks here: this rules_swift removed the attribute from
     # swift_library, and Swift autolinking already pulls in the SDK frameworks this
     # module imports — the same way AVFoundation, Photos, Speech and Intents are

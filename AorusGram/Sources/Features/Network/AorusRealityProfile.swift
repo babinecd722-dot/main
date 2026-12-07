@@ -302,6 +302,28 @@ enum AorusRealityDeviceIdentity {
     }
 
     private static func createKey() -> SecKey? {
+        #if !targetEnvironment(simulator)
+        if let access = SecAccessControlCreateWithFlags(
+            kCFAllocatorDefault,
+            kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            .privateKeyUsage,
+            nil
+        ) {
+            let seAttrs: [String: Any] = [
+                kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+                kSecAttrKeySizeInBits as String: 256,
+                kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
+                kSecPrivateKeyAttrs as String: [
+                    kSecAttrIsPermanent as String: true,
+                    kSecAttrApplicationTag as String: tag,
+                    kSecAttrAccessControl as String: access
+                ]
+            ]
+            if let seKey = SecKeyCreateRandomKey(seAttrs as CFDictionary, nil) {
+                return seKey
+            }
+        }
+        #endif
         let privateAttributes: [String: Any] = [
             kSecAttrIsPermanent as String: true,
             kSecAttrApplicationTag as String: tag,

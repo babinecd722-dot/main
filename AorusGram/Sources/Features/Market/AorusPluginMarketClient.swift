@@ -400,7 +400,7 @@ public final class AorusPluginMarketClient {
     /// The licence envelope over the exact bytes that are sent. A DELETE sends none, and its
     /// body hash is the hash of nothing.
     private func signedRequest(path: String, method: String, body: Data, contentType: String) -> URLRequest? {
-        guard AorusLicenseAccess.isAllowed, AorusEnvGuard.enforceBeforeRequest(), let url = url(path) else { return nil }
+        guard AorusLicenseAccess.isAllowed, DeviceFingerprint.isIdentityAvailable, AorusEnvGuard.enforceBeforeRequest(), let url = url(path) else { return nil }
         let timestamp = String(Int64(Date().timeIntervalSince1970))
         let nonce = LicenseCrypto.randomHex(byteCount: 16).lowercased()
         let device = DeviceFingerprint.deviceHash().lowercased()

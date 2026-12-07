@@ -1289,17 +1289,17 @@ private func aorusStoredState(accountId: Int64) -> AorusState {
         fakeGram:           AorusFakeGramStore.isEnabled,
         fakeGramAmount:     AorusLocalGramAmount.text(AorusFakeGramStore.amount),
         antiSearch:         AorusAntiSearchStore.isEnabled,
-        anonymousStickers:  UserDefaults.standard.bool(forKey: "aorusgram_anonymous_stickers_enabled"),
-        profileLink:        UserDefaults.standard.bool(forKey: "aorusgram_profile_link_enabled"),
-        profileLinkTargetPeerId: Int64(UserDefaults.standard.string(forKey: "aorusgram_profile_link_target_peer_id") ?? "") ?? 0,
-        profileLinkTargetName: UserDefaults.standard.string(forKey: "aorusgram_profile_link_target_name") ?? "",
-        formattingPanel:    UserDefaults.standard.bool(forKey: "aorusgram_formatting_panel"),
-        autoFormatStyle:    aorusAutoFormatStyle(),
-        voiceToText:        AorusVoiceToText.isRequested,
+        anonymousStickers:  AorusLicenseAccess.isAllowed && UserDefaults.standard.bool(forKey: "aorusgram_anonymous_stickers_enabled"),
+        profileLink:        AorusLicenseAccess.isAllowed && UserDefaults.standard.bool(forKey: "aorusgram_profile_link_enabled"),
+        profileLinkTargetPeerId: AorusLicenseAccess.isAllowed ? (Int64(UserDefaults.standard.string(forKey: "aorusgram_profile_link_target_peer_id") ?? "") ?? 0) : 0,
+        profileLinkTargetName: AorusLicenseAccess.isAllowed ? (UserDefaults.standard.string(forKey: "aorusgram_profile_link_target_name") ?? "") : "",
+        formattingPanel:    AorusLicenseAccess.isAllowed && UserDefaults.standard.bool(forKey: "aorusgram_formatting_panel"),
+        autoFormatStyle:    AorusLicenseAccess.isAllowed ? aorusAutoFormatStyle() : "",
+        voiceToText:        AorusLicenseAccess.isAllowed && AorusVoiceToText.isRequested,
         phoneSpoof:         AorusPhoneSpoofStore.isEnabled,
         anonymousNumber:    AorusPhoneSpoofStore.isAnonymous,
         phoneSpoofNumber:   AorusPhoneSpoofStore.isEnabled ? AorusPhoneSpoofStore.ensureNumber() : "",
-        mediaMetadata:      UserDefaults.standard.bool(forKey: "aorusgram_media_metadata_enabled"),
+        mediaMetadata:      AorusLicenseAccess.isAllowed && UserDefaults.standard.bool(forKey: "aorusgram_media_metadata_enabled"),
         linkProtection:     AorusLinkProtection.isEnabled,
         linkProtectionRedirects: AorusLinkProtection.checksRedirects,
         linkProtectionBlockFiles: AorusLinkProtection.blocksDangerousFiles,
@@ -1313,12 +1313,27 @@ public func aorusGramController(context: AccountContext, shortcutRoutes: AorusSe
 
 private func aorusSettingsPageController(context: AccountContext, shortcutRoutes: AorusSettingsShortcutRoutes, page: AorusPage) -> ViewController {
     // License gate: opening the AorusGram settings while the subscription is locked
-    // routes to the purchase/subscription screen instead (LicenseGate handles the
-    // notification). Fail-open — an active user (flag absent/false) is never affected.
-    // The global lock already blocks entry when expired; this covers a bypassed lock.
+    // routes to the purchase/subscription screen and returns an inert controller.
     if !AorusLicenseAccess.isAllowed {
         NotificationCenter.default.post(
             name: NSNotification.Name("aorusgram.openSubscriptionManagement"), object: nil)
+        let lockedSignal: Signal<(ItemListControllerState, (ItemListNodeState, Any)), NoError> =
+            context.sharedContext.presentationData |> map { presentationData in
+                let controllerState = ItemListControllerState(
+                    presentationData: ItemListPresentationData(presentationData),
+                    title: .text("AorusGram"),
+                    leftNavigationButton: nil,
+                    rightNavigationButton: nil,
+                    backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back)
+                )
+                let listState = ItemListNodeState(
+                    presentationData: ItemListPresentationData(presentationData),
+                    entries: [AorusEntry](),
+                    style: .blocks
+                )
+                return (controllerState, (listState, AorusArgs(context: context)))
+            }
+        return ItemListController(context: context, state: lockedSignal)
     }
     let mgr   = AorusGramManager.shared
     let spoof = AntiSpoofManager.shared

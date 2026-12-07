@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(AorusSecCore)
+import AorusSecCore
+#endif
 
 // HMAC key provider.
 //
@@ -21,7 +24,7 @@ enum LicenseKeyProvider {
     static var isProvisioned: Bool { !obfuscated.isEmpty }
 
     // Scope decoded key material to one signing operation and wipe the mutable
-    // source buffer immediately afterwards.
+    // source buffer immediately afterwards via memset_s.
     static func withLicenseHmacKey<Result>(_ body: (Data) -> Result) -> Result? {
         guard !obfuscated.isEmpty else { return nil }
         var bytes = obfuscated.enumerated().map { index, byte in
@@ -29,11 +32,21 @@ enum LicenseKeyProvider {
         }
         var data = Data(bytes)
         defer {
-            _ = data.withUnsafeMutableBytes { raw in
+            data.withUnsafeMutableBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                #if canImport(AorusSecCore)
+                aorus_sec_zero(base, raw.count)
+                #else
                 raw.initializeMemory(as: UInt8.self, repeating: 0)
+                #endif
             }
-            _ = bytes.withUnsafeMutableBytes { raw in
+            bytes.withUnsafeMutableBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                #if canImport(AorusSecCore)
+                aorus_sec_zero(base, raw.count)
+                #else
                 raw.initializeMemory(as: UInt8.self, repeating: 0)
+                #endif
             }
         }
         return body(data)

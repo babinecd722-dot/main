@@ -135,6 +135,12 @@ jobs:
       - name: Native voice PCM and DSP preflight
         run: python3 aorusgram/scripts/voice_twin_check.py aorusgram
 
+      - name: Native AorusSecCore & release obfuscation preflight
+        run: |
+          python3 aorusgram/scripts/sec_core_check.py
+          python3 aorusgram/scripts/tests/test_obfuscate_release_tree.py
+          python3 aorusgram/scripts/tests/test_embed_text_integrity.py
+
       - name: Client lifecycle and Mach sampling preflight
         run: python3 aorusgram/scripts/client_lifecycle_check.py aorusgram
 
@@ -979,6 +985,8 @@ jobs:
           cp $PATCHES/submodules/TelegramCore/Sources/SyncCore/AorusRoundVideoMessageAttribute.swift $TG/submodules/TelegramCore/Sources/SyncCore/
 
           cp -a $PATCHES/submodules/AorusVoiceDSP $TG/submodules/
+          rm -rf $TG/submodules/AorusSecCore
+          cp -a $PATCHES/submodules/AorusSecCore $TG/submodules/
 
           # 0. AorusGram core (ClientSpoofManager, AorusGramBootstrap, etc.) — must link into TelegramUI
           mkdir -p $TG/submodules/AorusGram
@@ -1704,24 +1712,74 @@ jobs:
       - name: Strip comments from the shipped prelude
         run: python3 aorusgram/scripts/strip_shipped_comments.py prelude telegram-ios aorusgram
 
-      - name: Check release executable stripping
+      - name: Polymorphic release obfuscation (ephemeral build tree)
+        run: |
+          python3 aorusgram/scripts/obfuscate_release_tree.py telegram-ios \
+            --seed-out "$RUNNER_TEMP/aorus_build_seed.hex"
+          # Parse every obfuscated Swift source before the hour-long Bazel compile.
+          find telegram-ios/submodules/AorusGram/Sources -name '*.swift' -print0 \
+            | xargs -0 swiftc -frontend -parse
+
+      - name: Check release executable stripping & arm64 integrity seal
         run: |
           PROBE="$RUNNER_TEMP/aorus-strip-probe"
-          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -g -x c -o "$PROBE" - <<'C'
-          extern int puts(const char *);
-          int main(void) { return puts("aorus-strip-probe") < 0; }
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -std=c11 -Wall -Wextra -Werror -O2 -g \
+            -Itelegram-ios/submodules/AorusSecCore/PublicHeaders \
+            telegram-ios/submodules/AorusSecCore/Sources/AorusSecCore.c \
+            -x c - -framework Foundation -framework Security -lobjc -o "$PROBE" <<'C'
+          #include "AorusSecCore.h"
+          int main(void) {
+              aorus_sec_bootstrap();
+              aorus_sec_deny_attach();
+              return (int)(aorus_sec_verify_integrity() + aorus_sec_probe_trace() + aorus_sec_probe_hooks());
+          }
           C
           xcrun strip -S -x "$PROBE"
-          PYTHONPATH=aorusgram/scripts python3 - "$PROBE" <<'PY'
+          python3 aorusgram/scripts/embed_text_integrity.py "$PROBE" --binary --seed-file "$RUNNER_TEMP/aorus_build_seed.hex"
+          PYTHONPATH=aorusgram/scripts python3 - "$PROBE" "$RUNNER_TEMP/aorus_build_seed.hex" <<'PY'
           from pathlib import Path
           from sys import argv
 
+          from embed_text_integrity import SLOT_SIZE, parse_macho_sections, verify_sealed_slot
           from ipa_check import verify_arm64_executable
 
           executable = Path(argv[1])
+          seed = bytes.fromhex(Path(argv[2]).read_text(encoding="utf-8").strip())
           with executable.open("rb") as file:
               verify_arm64_executable(file, executable.stat().st_size)
+          raw = executable.read_bytes()
+          info = parse_macho_sections(raw)
+          off = info["meta_offset"]
+          assert off is not None, "iOS arm64 probe missing __DATA_CONST,__aorus_meta"
+          verify_sealed_slot(raw[off : off + SLOT_SIZE], info["text_digest"], info["dylib_digest"], info["text_digest"], build_seed=seed)
+          print("iOS arm64 AorusSecCore strip + seal probe: OK")
           PY
+
+          # Live runtime verification on arm64 macOS runner (simulates sideload ad-hoc re-signing too!)
+          if [ "$(uname -m)" = "arm64" ]; then
+            HOST_PROBE="$RUNNER_TEMP/aorus-host-probe"
+            xcrun clang -arch arm64 -std=c11 -Wall -Wextra -Werror -O2 \
+              -Itelegram-ios/submodules/AorusSecCore/PublicHeaders \
+              telegram-ios/submodules/AorusSecCore/Sources/AorusSecCore.c \
+              -x c - -framework Foundation -framework Security -lobjc -o "$HOST_PROBE" <<'C'
+          #include <stdio.h>
+          #include "AorusSecCore.h"
+          int main(void) {
+              int sealed = aorus_sec_is_sealed();
+              uint32_t err = aorus_sec_verify_integrity();
+              uint64_t tok = aorus_sec_cap_k0(0x123456789ABCDEF0ULL, 0, 1);
+              int cap_ok = aorus_sec_verify_cap(0x123456789ABCDEF0ULL, 0, tok);
+              printf("sealed=%d integrity_err=%u cap_ok=%d\n", sealed, err, cap_ok);
+              return (sealed == 1 && err == 0 && cap_ok == 1) ? 0 : 1;
+          }
+          C
+            xcrun strip -S -x "$HOST_PROBE"
+            python3 aorusgram/scripts/embed_text_integrity.py "$HOST_PROBE" --binary --seed-file "$RUNNER_TEMP/aorus_build_seed.hex"
+            codesign -s - --force "$HOST_PROBE"
+            "$HOST_PROBE"
+            rm -f "$HOST_PROBE"
+          fi
+          rm -f "$PROBE"
 
       - name: Build release_arm64 (device, no extensions; unsigned via disable_legacy_signing)
         working-directory: telegram-ios
@@ -1838,8 +1896,16 @@ jobs:
       - name: Strip debug symbols and comments from the IPA
         run: python3 aorusgram/scripts/strip_shipped_comments.py ipa "$RUNNER_TEMP/AorusGram-unsigned.ipa" aorusgram --strip-executable
 
+      - name: Seal Mach-O __TEXT,__text & LC_LOAD_DYLIB integrity
+        run: python3 aorusgram/scripts/embed_text_integrity.py "$RUNNER_TEMP/AorusGram-unsigned.ipa" --seed-file "$RUNNER_TEMP/aorus_build_seed.hex"
+
       - name: Verify release IPA
-        run: python3 aorusgram/scripts/ipa_check.py "$RUNNER_TEMP/AorusGram-unsigned.ipa" --build "$GITHUB_RUN_NUMBER"
+        run: |
+          python3 aorusgram/scripts/ipa_check.py "$RUNNER_TEMP/AorusGram-unsigned.ipa" \
+            --build "$GITHUB_RUN_NUMBER" \
+            --verify-integrity \
+            --seed-file "$RUNNER_TEMP/aorus_build_seed.hex"
+          rm -f "$RUNNER_TEMP/aorus_build_seed.hex"
 
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

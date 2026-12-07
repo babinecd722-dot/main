@@ -88,14 +88,17 @@ enum DeviceFingerprint {
         let counts = Dictionary(grouping: valid, by: { $0 }).mapValues(\.count)
 
         // Prefer the two-out-of-three value. If only one valid slot survived, it is
-        // still the best continuity signal and heals the missing copies. If several
-        // valid slots disagree without a majority, generate a fresh identity instead
-        // of trusting an attacker-controlled slot order.
+        // still the best continuity signal and heals the missing copies. If two valid
+        // slots disagree and the third is absent/corrupted, prefer the primary slot in
+        // slot order rather than silently minting a brand new identity and breaking a
+        // paid device binding.
         let value: String?
         if let majority = counts.first(where: { $0.value >= 2 })?.key {
             value = majority
         } else if valid.count == 1 {
             value = valid[0]
+        } else if valid.count >= 2, let firstValid = values.compactMap({ $0 }).first {
+            value = firstValid
         } else {
             value = nil
         }
@@ -158,6 +161,9 @@ enum DeviceFingerprint {
         case value(String)
         /// Nothing is stored here, and the keychain is sure of it.
         case absent
+        /// The keychain returned data (`errSecSuccess`), but its bytes are not a valid UTF-8 UUID.
+        /// Permanently corrupted, not temporarily locked, so it can be healed instead of deadlocking.
+        case corrupted
         /// The keychain could not answer. Usually a device that has not been unlocked
         /// since it booted — these items are `AfterFirstUnlockThisDeviceOnly` — but any
         /// system failure lands here too.
@@ -178,8 +184,7 @@ enum DeviceFingerprint {
         guard status == errSecSuccess else { return .unreadable }
         guard let data = result as? Data,
               let value = String(data: data, encoding: .utf8) else {
-            // Present but not a string this code wrote. Damaged, not missing.
-            return .unreadable
+            return .corrupted
         }
         return .value(value)
     }

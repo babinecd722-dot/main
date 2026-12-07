@@ -1496,16 +1496,23 @@ private final class AorusPluginTelegramHost: AorusPluginHostServices {
 
     func pluginPagesChanged(_ pluginId: String, pages: [AorusPluginUIPage]) {
         guard manager?.isPermissionGranted(.customUI, pluginId: pluginId) == true else { return }
-        let containsLink = pages.contains { page in
-            page.sections.contains { section in section.rows.contains { $0.kind == .link } }
+        let containsWebLink = pages.contains { page in
+            page.sections.contains { section in
+                section.rows.contains { row in
+                    row.kind == .link && row.url.map { AorusPluginScreen(link: $0) == nil } == true
+                }
+            }
         }
-        if containsLink, manager?.isPermissionGranted(.inAppBrowser, pluginId: pluginId) != true { return }
+        if containsWebLink, manager?.isPermissionGranted(.inAppBrowser, pluginId: pluginId) != true { return }
         manager?.setPages(pages, id: pluginId)
     }
 
     func pluginSettingsShortcutsChanged(_ pluginId: String, shortcuts: [AorusPluginSettingsShortcut]) {
         guard manager?.isPermissionGranted(.settingsIntegration, pluginId: pluginId) == true else { return }
-        if shortcuts.contains(where: { $0.url != nil }), manager?.isPermissionGranted(.inAppBrowser, pluginId: pluginId) != true { return }
+        let containsWebURL = shortcuts.contains { shortcut in
+            shortcut.url.map { AorusPluginScreen(link: $0) == nil } == true
+        }
+        if containsWebURL, manager?.isPermissionGranted(.inAppBrowser, pluginId: pluginId) != true { return }
         manager?.setSettingsShortcuts(shortcuts, id: pluginId)
     }
 
@@ -1580,7 +1587,7 @@ private final class AorusPluginTelegramHost: AorusPluginHostServices {
                 return
             }
             let presentationData = self.context.sharedContext.currentPresentationData.with { $0 }
-            let page = AorusPluginWebPageController(presentationData: presentationData, url: parsed, openTelegramLink: { [weak self] link in
+            let page = AorusPluginWebPageController(presentationData: presentationData, url: parsed, pluginId: pluginId, openTelegramLink: { [weak self] link in
                 self?.pluginOpenTelegramLink(pluginId, url: link.absoluteString, completion: { _ in })
             })
             navigation.pushViewController(page)

@@ -270,7 +270,7 @@ final class LicenseGate {
         let needsVerdict = enforceLocalExpiry()
         if needsVerdict || pendingRelock || lockWindow != nil
             || LicenseStore.shared.needsRecheck(interval: SubscriptionConfig.recheckInterval) {
-            refresh(automatic: true)
+            refresh(automatic: !(needsVerdict || pendingRelock))
         }
     }
 
@@ -319,7 +319,7 @@ final class LicenseGate {
         // user is scrolling.
         let timer = Timer(timeInterval: max(1.0, deadline + 1.0), repeats: false) { [weak self] _ in
             if let self, self.enforceLocalExpiry() {
-                self.refresh(automatic: true)
+                self.refresh(automatic: false)
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -646,6 +646,7 @@ final class LicenseGate {
     // MARK: - Lock window plumbing
 
     private func setLockRoot(_ controller: UIViewController) {
+        dismissModal()
         ensureWindow()
         if let nav = lockWindow?.rootViewController as? UINavigationController {
             nav.setViewControllers([controller], animated: false)
