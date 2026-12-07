@@ -55,6 +55,15 @@ jobs:
             aorusgram/patches/submodules/AorusFeatureAccess/Sources/AorusLocalSOCKS.swift \
             aorusgram/scripts/tests/AorusAuditBoundaryTests.swift -o "$RUNNER_TEMP/aorus-audit-boundaries"
           "$RUNNER_TEMP/aorus-audit-boundaries"
+          mkdir -p /tmp/aorus-relay-check
+          sed '/^import AorusFeatureAccess$/d' \
+            aorusgram/AorusGram/Sources/Features/Network/AorusPluginPublicRelay.swift \
+            > /tmp/aorus-relay-check/AorusPluginPublicRelay.swift
+          swiftc \
+            aorusgram/patches/submodules/AorusFeatureAccess/Sources/AorusLocalSOCKS.swift \
+            /tmp/aorus-relay-check/AorusPluginPublicRelay.swift \
+            aorusgram/scripts/tests/AorusPluginRelayTests.swift -o /tmp/aorus-relay-check/tests
+          /tmp/aorus-relay-check/tests
 
       # The AorusGramUI sources can only be parsed below, never typechecked: they name
       # Display, ContextUI and the rest of Telegram, which do not exist until Bazel runs.

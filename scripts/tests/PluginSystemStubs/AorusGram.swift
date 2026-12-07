@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 public struct AorusPluginRequestError: LocalizedError {
     public let message: String
@@ -18,4 +21,14 @@ public final class AorusPluginRuntimeManager {
     public static let shared = AorusPluginRuntimeManager()
     public var socketHandler: ((String, [String: Any]) -> Void)?
     public func dispatchSocketEvent(pluginId: String, payload: [String: Any]) { socketHandler?(pluginId, payload) }
+}
+
+// Transport fixtures use a loopback server and exercise the real request and cancellation code.
+// AorusPluginPublicRelay has its own integration check against the Network framework.
+public final class AorusPluginHTTPSession {
+    private let session: URLSession
+    public init(configuration: URLSessionConfiguration, delegate: URLSessionDelegate) {
+        session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+    }
+    public func get(_ completion: @escaping (URLSession?) -> Void) { completion(session) }
 }

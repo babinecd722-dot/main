@@ -19,48 +19,69 @@ final class AorusPluginHTTPTransport: NSObject, URLSessionDataDelegate, @uncheck
         var failure: Error?
     }
     private let lock = NSLock()
-    private var pending: [Int: Pending] = [:]
-    private var session: URLSession!
+    private var pending: [ObjectIdentifier: Pending] = [:]
+    private var waiting: [UUID: (pluginId: String, completion: Completion)] = [:]
+    private var sessions: AorusPluginHTTPSession!
 
-    private func makeSession() -> URLSession {
+    private func makeSessions() -> AorusPluginHTTPSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieAcceptPolicy = .never
         configuration.httpShouldSetCookies = false
         configuration.httpCookieStorage = nil
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
-        return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+        return AorusPluginHTTPSession(configuration: configuration, delegate: self)
     }
     override init() {
         super.init()
-        session = makeSession()
+        sessions = makeSessions()
     }
     static func publicHost(_ host: String) -> Bool {
         !AorusPluginSandbox.isBlocked(host: host) && AorusPluginSandbox.hostResolvesPublicly(host)
     }
     func load(pluginId: String, request: URLRequest, scope: AorusPluginNetworkScope, limit: Int, completion: @escaping Completion) {
-        let task = session.dataTask(with: request)
+        let requestId = UUID()
         lock.lock()
-        pending[task.taskIdentifier] = Pending(pluginId: pluginId, task: task, scope: scope, limit: limit, completion: completion)
+        waiting[requestId] = (pluginId, completion)
         lock.unlock()
-        task.resume()
+        sessions.get { [weak self] session in
+            guard let self else { return }
+            self.lock.lock()
+            guard let requestState = self.waiting.removeValue(forKey: requestId) else {
+                self.lock.unlock()
+                return
+            }
+            guard let session else {
+                self.lock.unlock()
+                requestState.completion(.failure(AorusPluginRequestError("Protected network transport unavailable")))
+                return
+            }
+            let task = session.dataTask(with: request)
+            self.pending[ObjectIdentifier(task)] = Pending(pluginId: pluginId, task: task, scope: scope, limit: limit, completion: requestState.completion)
+            self.lock.unlock()
+            task.resume()
+        }
     }
     func cancelAll(pluginId: String) {
         lock.lock()
-        let mine = pending.values.filter { $0.pluginId == pluginId }
-        for item in mine { pending[item.task.taskIdentifier] = nil }
+        let mine = pending.filter { $0.value.pluginId == pluginId }
+        let waitingRequests = waiting.filter { $0.value.pluginId == pluginId }
+        for id in mine.keys { pending.removeValue(forKey: id) }
+        for id in waitingRequests.keys { waiting.removeValue(forKey: id) }
         lock.unlock()
-        for item in mine {
+        let failure = AorusPluginRequestError("HTTP request cancelled")
+        for item in waitingRequests.values { item.completion(.failure(failure)) }
+        for item in mine.values {
             item.task.cancel()
-            item.completion(.failure(AorusPluginRequestError("HTTP request cancelled")))
+            item.completion(.failure(failure))
         }
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         lock.lock()
-        guard var item = pending[task.taskIdentifier] else { lock.unlock(); completionHandler(nil); return }
+        guard var item = pending[ObjectIdentifier(task)] else { lock.unlock(); completionHandler(nil); return }
         item.redirects += 1
-        pending[task.taskIdentifier] = item
+        pending[ObjectIdentifier(task)] = item
         lock.unlock()
         if item.scope.redirects == "manual" { completionHandler(nil); return }
         guard item.redirects <= 5, let from = response.url, let to = request.url,
@@ -84,21 +105,21 @@ final class AorusPluginHTTPTransport: NSObject, URLSessionDataDelegate, @uncheck
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         lock.lock()
-        guard var item = pending[dataTask.taskIdentifier], let response = response as? HTTPURLResponse else {
+        guard var item = pending[ObjectIdentifier(dataTask)], let response = response as? HTTPURLResponse else {
             lock.unlock(); completionHandler(.cancel); return
         }
         if response.expectedContentLength > Int64(item.limit) {
             item.failure = AorusPluginRequestError("HTTP response is too large")
-            pending[dataTask.taskIdentifier] = item
+            pending[ObjectIdentifier(dataTask)] = item
             lock.unlock(); completionHandler(.cancel); return
         }
         item.response = response
-        pending[dataTask.taskIdentifier] = item
+        pending[ObjectIdentifier(dataTask)] = item
         lock.unlock()
         completionHandler(.allow)
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        let id = dataTask.taskIdentifier
+        let id = ObjectIdentifier(dataTask)
         lock.lock()
         // Only the numbers are read here: taking a copy of the pending item kept a second
         // reference to its buffer, so each append copied everything received so far.
@@ -116,7 +137,7 @@ final class AorusPluginHTTPTransport: NSObject, URLSessionDataDelegate, @uncheck
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         lock.lock()
-        let item = pending.removeValue(forKey: task.taskIdentifier)
+        let item = pending.removeValue(forKey: ObjectIdentifier(task))
         lock.unlock()
         guard let item else { return }
         if let error = item.failure ?? error { item.completion(.failure(error)) }
@@ -125,9 +146,9 @@ final class AorusPluginHTTPTransport: NSObject, URLSessionDataDelegate, @uncheck
     }
     private func fail(_ task: URLSessionTask, _ message: String) {
         lock.lock()
-        if var item = pending[task.taskIdentifier] {
+        if var item = pending[ObjectIdentifier(task)] {
             item.failure = AorusPluginRequestError(message)
-            pending[task.taskIdentifier] = item
+            pending[ObjectIdentifier(task)] = item
         }
         lock.unlock()
     }

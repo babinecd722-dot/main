@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 enum AorusRealityManager {
     static func pluginWebProxyRoute() -> (required: Bool, port: UInt16?) { (false, nil) }
@@ -423,4 +424,20 @@ extension PresentationTheme {
 }
 func aorusPluginFilterInk(_ theme: PresentationTheme, active: Bool) -> UIColor {
     active ? .white : theme.list.itemAccentColor
+}
+
+@available(iOS 17.0, *)
+final class AorusPluginPublicRelay {
+    static let shared = AorusPluginPublicRelay()
+    func configuration(_ completion: @escaping ((port: UInt16, proxy: ProxyConfiguration)?) -> Void) {
+        completion(nil)
+    }
+}
+
+final class AorusPluginHTTPSession {
+    private let session: URLSession
+    init(configuration: URLSessionConfiguration, delegate: URLSessionDelegate) {
+        session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+    }
+    func get(_ completion: @escaping (URLSession?) -> Void) { completion(session) }
 }

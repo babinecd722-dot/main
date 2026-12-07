@@ -66,10 +66,11 @@ func aorusWebTunnelApply(to configuration: WKWebViewConfiguration) {
     guard let endpointPort = NWEndpoint.Port(rawValue: livePort ?? aorusTunnelClosedPort) else {
         return
     }
-    let proxy = ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: endpointPort))
+    var proxy = ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: endpointPort))
     if livePort != nil {
         let credentials = AorusLocalSOCKS.credentials
         proxy.applyCredential(username: credentials.username, password: credentials.password)
     }
+    proxy.allowFailover = false
     configuration.websiteDataStore.proxyConfigurations = [proxy]
 }

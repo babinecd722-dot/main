@@ -36,9 +36,10 @@ final class AorusPluginNetworkBroker: NSObject, URLSessionTaskDelegate, @uncheck
     private var sockets: [String: Socket] = [:]
     private var scopes: [String: AorusPluginNetworkScope] = [:]
     private let transport = AorusPluginHTTPTransport()
-    private var session: URLSession!
+    private var waitingSockets: [String: String] = [:]
+    private var sessions: AorusPluginHTTPSession!
 
-    private func makeSession() -> URLSession {
+    private func makeSessions() -> AorusPluginHTTPSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieAcceptPolicy = .never
         configuration.httpShouldSetCookies = false
@@ -48,12 +49,12 @@ final class AorusPluginNetworkBroker: NSObject, URLSessionTaskDelegate, @uncheck
         #if !os(Linux)
         configuration.waitsForConnectivity = false
         #endif
-        return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+        return AorusPluginHTTPSession(configuration: configuration, delegate: self)
     }
 
     private override init() {
         super.init()
-        session = makeSession()
+        sessions = makeSessions()
     }
 
     /// The same check `fetch` makes, so there is one answer to "may a plugin reach this"
@@ -75,6 +76,7 @@ final class AorusPluginNetworkBroker: NSObject, URLSessionTaskDelegate, @uncheck
         lock.lock()
         let mine = sockets.values.filter { $0.pluginId == pluginId }
         for socket in mine { sockets[socket.id] = nil }
+        waitingSockets = waitingSockets.filter { $0.value != pluginId }
         scopes[pluginId] = nil
         lock.unlock()
         transport.cancelAll(pluginId: pluginId)
@@ -151,22 +153,40 @@ final class AorusPluginNetworkBroker: NSObject, URLSessionTaskDelegate, @uncheck
         for name in ["Upgrade", "Sec-WebSocket-Key", "Sec-WebSocket-Version", "Sec-WebSocket-Extensions"] {
             request.setValue(nil, forHTTPHeaderField: name)
         }
+        let socketRequest = request
         let id = "ws-" + UUID().uuidString
-        let task = session.webSocketTask(with: request)
-        task.maximumMessageSize = Self.maximumFrameBytes
-        let socket = Socket(task: task, pluginId: pluginId, id: id, scope: profile)
         lock.lock()
-        guard sockets.values.filter({ $0.pluginId == pluginId }).count < Self.maximumSocketsPerPlugin else {
+        let count = sockets.values.filter { $0.pluginId == pluginId }.count
+            + waitingSockets.values.filter { $0 == pluginId }.count
+        guard count < Self.maximumSocketsPerPlugin else {
             lock.unlock()
-            task.cancel(with: .goingAway, reason: nil)
             completion(.failure(AorusPluginRequestError("Too many open sockets")))
             return
         }
-        sockets[id] = socket
+        waitingSockets[id] = pluginId
         lock.unlock()
-        completion(.success(["id": id, "ok": NSNumber(value: true)]))
-        task.resume()
-        receive(socket)
+        sessions.get { [weak self] session in
+            guard let self else { return }
+            self.lock.lock()
+            guard self.waitingSockets.removeValue(forKey: id) != nil else {
+                self.lock.unlock()
+                completion(.failure(AorusPluginRequestError("Socket request cancelled")))
+                return
+            }
+            guard let session else {
+                self.lock.unlock()
+                completion(.failure(AorusPluginRequestError("Protected network transport unavailable")))
+                return
+            }
+            let task = session.webSocketTask(with: socketRequest)
+            task.maximumMessageSize = Self.maximumFrameBytes
+            let socket = Socket(task: task, pluginId: pluginId, id: id, scope: profile)
+            self.sockets[id] = socket
+            self.lock.unlock()
+            completion(.success(["id": id, "ok": NSNumber(value: true)]))
+            task.resume()
+            self.receive(socket)
+        }
     }
 
     /// One read, then another. `URLSessionWebSocketTask` delivers a single message per call,
@@ -251,7 +271,7 @@ final class AorusPluginNetworkBroker: NSObject, URLSessionTaskDelegate, @uncheck
         for (name, value) in payload["headers"] as? [String: Any] ?? [:] {
             guard name.utf8.count <= 128, !name.isEmpty,
                   name.utf8.allSatisfy(tokenByte),
-                  !["host", "connection", "content-length", "transfer-encoding", "proxy-connection"].contains(name.lowercased()) else { continue }
+                  !["host", "connection", "content-length", "transfer-encoding", "proxy-connection", "proxy-authorization", "proxy-authenticate"].contains(name.lowercased()) else { continue }
             let text = String(describing: value)
             guard text.utf8.count <= 8_192, !text.contains("\r"), !text.contains("\n") else { continue }
             request.setValue(text, forHTTPHeaderField: name)

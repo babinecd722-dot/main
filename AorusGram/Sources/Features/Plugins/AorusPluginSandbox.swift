@@ -2841,23 +2841,29 @@ public final class AorusPluginSandbox {
     }
 
     public static func hostResolvesPublicly(_ host: String) -> Bool {
-        if isBlocked(host: host) { return false }
+        return publicAddresses(for: host) != nil
+    }
+
+    static func publicAddresses(for host: String) -> [String]? {
+        guard !isBlocked(host: host), !host.isEmpty, host.utf8.count <= 253,
+              !host.utf8.contains(0), !host.contains("%") else { return nil }
         var hints = addrinfo(ai_flags: AI_ADDRCONFIG, ai_family: AF_UNSPEC, ai_socktype: SOCK_STREAM, ai_protocol: IPPROTO_TCP, ai_addrlen: 0, ai_canonname: nil, ai_addr: nil, ai_next: nil)
         var result: UnsafeMutablePointer<addrinfo>?
-        guard getaddrinfo(host, nil, &hints, &result) == 0, let first = result else { return false }
+        guard getaddrinfo(host, nil, &hints, &result) == 0, let first = result else { return nil }
         defer { freeaddrinfo(first) }
         var cursor: UnsafeMutablePointer<addrinfo>? = first
-        var found = false
+        var addresses: [String] = []
         while let info = cursor {
             var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-            if getnameinfo(info.pointee.ai_addr, info.pointee.ai_addrlen, &buffer, socklen_t(buffer.count), nil, 0, NI_NUMERICHOST) == 0 {
-                found = true
-                let address = String(cString: buffer)
-                if isUnsafeIPAddress(address) { return false }
+            guard getnameinfo(info.pointee.ai_addr, info.pointee.ai_addrlen, &buffer, socklen_t(buffer.count), nil, 0, NI_NUMERICHOST) == 0 else {
+                return nil
             }
+            let address = String(cString: buffer)
+            guard !isUnsafeIPAddress(address), !address.contains("%") else { return nil }
+            if addresses.count < 16, !addresses.contains(address) { addresses.append(address) }
             cursor = info.pointee.ai_next
         }
-        return found
+        return addresses.isEmpty ? nil : addresses
     }
 
     static func isUnsafeIPAddress(_ text: String) -> Bool {
@@ -2886,8 +2892,12 @@ public final class AorusPluginSandbox {
             let multicast = bytes[0] == 0xff
             let mappedV4 = bytes[0..<10].allSatisfy { $0 == 0 } && bytes[10] == 0xff && bytes[11] == 0xff
             let compatibleV4 = bytes[0..<12].allSatisfy { $0 == 0 }
-            if mappedV4 || compatibleV4 {
+            let wellKnownNAT64 = bytes.starts(with: [0x00, 0x64, 0xff, 0x9b]) && bytes[4..<12].allSatisfy { $0 == 0 }
+            if mappedV4 || compatibleV4 || wellKnownNAT64 {
                 return isUnsafeIPAddress("\(bytes[12]).\(bytes[13]).\(bytes[14]).\(bytes[15])")
+            }
+            if bytes[0] == 0x20, bytes[1] == 0x02 {
+                return isUnsafeIPAddress("\(bytes[2]).\(bytes[3]).\(bytes[4]).\(bytes[5])")
             }
             let documentation = bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0d && bytes[3] == 0xb8
             return allZero || loopback || uniqueLocal || linkLocal || siteLocal || multicast || documentation

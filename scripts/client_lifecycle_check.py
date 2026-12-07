@@ -67,6 +67,7 @@ final class LicenseAPIClient {
 }
 final class Gate {
     var started = true
+    var integrityEligible = true
     var inFlight = false
     var inFlightSince: TimeInterval = 0
     var lastCheckAttempt: (accountId: Int64?, uptime: TimeInterval)?
@@ -77,11 +78,16 @@ final class Gate {
     static var generation: UInt64 = 0
     static func beginLicenseGeneration() -> UInt64 { generation += 1; return generation }
     static func licenseGenerationIsCurrent(_ value: UInt64) -> Bool { value == generation }
+    func enforceRuntimeIntegrity() -> Bool { !integrityEligible }
     func applyNetworkFailure() {}
     func apply(status: Int, response: LicenseResponse) {}
 ''' + methods + '''
 }
 let gate = Gate(), api = LicenseAPIClient.shared
+gate.integrityEligible = false
+gate.refresh(automatic: true)
+precondition(api.accounts.isEmpty)
+gate.integrityEligible = true
 DeviceFingerprint.isIdentityAvailable = false
 gate.refresh(automatic: true)
 precondition(api.accounts.isEmpty)

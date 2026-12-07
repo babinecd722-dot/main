@@ -1,4 +1,3 @@
-import AorusFeatureAccess
 import Foundation
 import Network
 import UIKit
@@ -35,6 +34,8 @@ final class AorusPluginWebPageController: ViewController {
     private var observations: [NSKeyValueObservation] = []
     private var proxyObserver: NSObjectProtocol?
     private var appliedProxyRoute: (required: Bool, port: UInt16?)?
+    private var protectedProxyReady = false
+    private var proxyRequest = UUID()
     private var progress: CGFloat = 0
     private var contentFrame: CGRect = .zero
     private let badgeHandler = AorusPluginWebPageBadgeHandler()
@@ -318,23 +319,10 @@ final class AorusPluginWebPageController: ViewController {
         })
     }
 
-    private func configureProxy(for webView: WKWebView, route: (required: Bool, port: UInt16?)) -> Bool {
-        if appliedProxyRoute?.required == route.required, appliedProxyRoute?.port == route.port {
-            if #available(iOS 17.0, *) { return !route.required || route.port != nil }
-            return !route.required
-        }
-        appliedProxyRoute = route
+    private func canLoadWithCurrentRoute() -> Bool {
+        let route = AorusRealityManager.pluginWebProxyRoute()
         if #available(iOS 17.0, *) {
-            if route.required, let port = NWEndpoint.Port(rawValue: route.port ?? 38_190) {
-                let proxy = ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: port))
-                if route.port != nil {
-                    let credentials = AorusLocalSOCKS.credentials
-                    proxy.applyCredential(username: credentials.username, password: credentials.password)
-                }
-                webView.configuration.websiteDataStore.proxyConfigurations = [proxy]
-                return route.port != nil
-            }
-            webView.configuration.websiteDataStore.proxyConfigurations = []
+            return protectedProxyReady && appliedProxyRoute?.required == route.required && appliedProxyRoute?.port == route.port
         }
         return !route.required
     }
@@ -342,23 +330,55 @@ final class AorusPluginWebPageController: ViewController {
     private func proxyRouteChanged() {
         let route = AorusRealityManager.pluginWebProxyRoute()
         guard let webView, appliedProxyRoute?.required != route.required || appliedProxyRoute?.port != route.port else { return }
+        protectedProxyReady = false
         webView.stopLoading()
-        if configureProxy(for: webView, route: route) {
-            reloadPage()
-        } else {
-            webView.loadHTMLString("", baseURL: nil)
-            showError()
-        }
+        reloadPage()
     }
 
     @objc private func reloadPage() {
         hideError()
         guard let webView else { return }
-        guard configureProxy(for: webView, route: AorusRealityManager.pluginWebProxyRoute()) else {
+        let route = AorusRealityManager.pluginWebProxyRoute()
+        let request = UUID()
+        proxyRequest = request
+        if #available(iOS 17.0, *) {
+            if route.required && route.port == nil {
+                protectedProxyReady = false
+                appliedProxyRoute = route
+                webView.loadHTMLString("", baseURL: nil)
+                refreshControl.endRefreshing()
+                showError()
+                return
+            }
+            AorusPluginPublicRelay.shared.configuration { [weak self, weak webView] relay in
+                DispatchQueue.main.async {
+                    guard let self, let webView, self.proxyRequest == request else { return }
+                    let current = AorusRealityManager.pluginWebProxyRoute()
+                    guard current.required == route.required && current.port == route.port else { self.reloadPage(); return }
+                    guard let relay else {
+                        self.protectedProxyReady = false
+                        self.refreshControl.endRefreshing()
+                        self.showError()
+                        return
+                    }
+                    webView.configuration.websiteDataStore.proxyConfigurations = [relay.proxy]
+                    self.appliedProxyRoute = route
+                    self.protectedProxyReady = true
+                    self.loadPage(webView)
+                }
+            }
+        } else if route.required {
+            appliedProxyRoute = route
+            webView.loadHTMLString("", baseURL: nil)
             refreshControl.endRefreshing()
             showError()
-            return
+        } else {
+            appliedProxyRoute = route
+            loadPage(webView)
         }
+    }
+
+    private func loadPage(_ webView: WKWebView) {
         if webView.url?.scheme == "https" || webView.url?.scheme == "http" {
             webView.reload()
         } else {
@@ -368,7 +388,7 @@ final class AorusPluginWebPageController: ViewController {
 
     fileprivate func didFinishLoading() {
         refreshControl.endRefreshing()
-        guard let webView, configureProxy(for: webView, route: AorusRealityManager.pluginWebProxyRoute()) else { return }
+        guard canLoadWithCurrentRoute() else { return }
         hideError()
     }
 
@@ -419,8 +439,7 @@ final class AorusPluginWebPageController: ViewController {
 
     fileprivate func decide(_ action: WKNavigationAction) -> WKNavigationActionPolicy {
         guard let url = action.request.url, let scheme = url.scheme?.lowercased() else { return .cancel }
-        if scheme == "http" || scheme == "https", let webView,
-           !configureProxy(for: webView, route: AorusRealityManager.pluginWebProxyRoute()) { return .cancel }
+        if scheme == "http" || scheme == "https", !canLoadWithCurrentRoute() { return .cancel }
         if Self.isTelegramLink(url) {
             if action.navigationType == .linkActivated, action.sourceFrame.isMainFrame,
                action.targetFrame?.isMainFrame != false, viewIfLoaded?.window != nil {

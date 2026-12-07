@@ -41,7 +41,8 @@ public final class AorusPluginSiteIcons {
     /// ones come in, so this stays as small as the number of sites failing now.
     private var failedAt: [String: Date] = [:]
     private let directory: URL
-    private let session: URLSession
+    private let redirectDelegate: AorusPluginSiteIconRedirects
+    private let sessions: AorusPluginHTTPSession
 
     private init() {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory
@@ -59,7 +60,9 @@ public final class AorusPluginSiteIcons {
         configuration.httpAdditionalHeaders = [
             "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
         ]
-        session = URLSession(configuration: configuration, delegate: AorusPluginSiteIconRedirects(), delegateQueue: nil)
+        let redirectDelegate = AorusPluginSiteIconRedirects()
+        self.redirectDelegate = redirectDelegate
+        sessions = AorusPluginHTTPSession(configuration: configuration, delegate: redirectDelegate)
         queue.async { try? FileManager.default.removeItem(at: previous) }
     }
 
@@ -229,7 +232,14 @@ public final class AorusPluginSiteIcons {
         // The limit holds while the body arrives, not after: a site answering with far more
         // than an icon is cut off at the limit instead of being read into memory whole first.
         let receiver = AorusPluginSiteIconReceiver(limit: limit) { semaphore.signal() }
-        let task = session.dataTask(with: request)
+        var protectedSession: URLSession?
+        let sessionReady = DispatchSemaphore(value: 0)
+        sessions.get { session in
+            protectedSession = session
+            sessionReady.signal()
+        }
+        guard sessionReady.wait(timeout: .now() + 3) == .success, let protectedSession else { return nil }
+        let task = protectedSession.dataTask(with: request)
         task.delegate = receiver
         task.resume()
         if semaphore.wait(timeout: .now() + 20) == .timedOut {
