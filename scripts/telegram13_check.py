@@ -111,6 +111,9 @@ def check_max_channel_controls(tg, swiftc, work):
     fixture = work / "MaxChannelControls.swift"
     fixture.write_text('''
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 enum AorusMaxInterface { static var isEnabled = false }
 enum GlassControlGroupComponent {
     enum Content { case icon(String) }
