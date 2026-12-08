@@ -40,9 +40,10 @@ enum LicenseResponseVerifier {
         let pubHex = SubscriptionConfig.responseSigningPublicKeyHex
         guard !pubHex.isEmpty else { return .unsigned }   // not provisioned yet
 
-        guard let signature = header(headers, hSign), let timestamp = header(headers, hTs) else {
-            return .unsigned
-        }
+        let signatureHeader = header(headers, hSign)
+        let timestampHeader = header(headers, hTs)
+        if signatureHeader == nil && timestampHeader == nil { return .unsigned }
+        guard let signature = signatureHeader, let timestamp = timestampHeader else { return .invalid }
         let proof = LicenseResponseProof(body: bodyData, timestamp: timestamp, signature: signature, requestNonce: requestNonce)
         guard isValid(proof), let serverTime = TimeInterval(timestamp) else { return .invalid }
         LicenseClock.observe(serverTime: serverTime)

@@ -257,7 +257,10 @@ final class ActivateKeyController: SubscriptionBaseController {
             }
         case .network:        return SubL10n.errNetwork
         case .notProvisioned: return SubL10n.errService
+        case .http(429): return SubL10n.errRateLimited
         case .http, .decode:  return SubL10n.errActivateGeneric
+        case .deviceIdentityUnavailable, .deviceIntegrity, .responseAuthentication:
+            return SubL10n.verificationMessage(error.checkFailure)
         }
     }
 }

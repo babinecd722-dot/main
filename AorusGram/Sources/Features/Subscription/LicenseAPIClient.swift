@@ -44,7 +44,7 @@ final class LicenseAPIClient {
     func activate(code: String, telegramUserId: Int64?,
                   completion: @escaping (Result<LicenseResponse, LicenseError>) -> Void) {
         guard AorusLicenseAccess.isDeviceEligible else {
-            completion(.failure(.server("device_ineligible")))
+            completion(.failure(.deviceIntegrity))
             return
         }
         var body = baseBody(telegramUserId: telegramUserId)
@@ -148,14 +148,14 @@ final class LicenseAPIClient {
         guard LicenseKeyProvider.isProvisioned, AorusBuildKeyProvider.isProvisioned else {
             completion(.failure(.notProvisioned)); return
         }
-        guard DeviceFingerprint.isIdentityAvailable, AorusEnvGuard.enforceBeforeRequest() else {
-            completion(.failure(.network)); return
+        guard DeviceFingerprint.isIdentityAvailable else {
+            completion(.failure(.deviceIdentityUnavailable)); return
         }
-        guard path != "/license/activate" || AorusLicenseAccess.isDeviceEligible else {
-            completion(.failure(.server("device_ineligible"))); return
+        guard AorusEnvGuard.enforceBeforeRequest(), path != "/license/activate" || AorusLicenseAccess.isDeviceEligible else {
+            completion(.failure(.deviceIntegrity)); return
         }
         guard let url = URL(string: SubscriptionConfig.baseURLString + path) else {
-            completion(.failure(.network)); return
+            completion(.failure(.notProvisioned)); return
         }
 
         // Exact bytes that will be sent — the signature is computed over THESE bytes.
@@ -172,7 +172,7 @@ final class LicenseAPIClient {
         // reason for a paid user's check to be refused.
         let effectiveNow = retryTimestamp ?? LicenseClock.now()
         guard effectiveNow.isFinite, effectiveNow > 0, effectiveNow < 32_503_680_000 else {
-            completion(.failure(.network)); return
+            completion(.failure(.responseAuthentication)); return
         }
         let ts = String(Int64(effectiveNow))
         let nonce = LicenseCrypto.randomHex(byteCount: 16)        // 32 hex
@@ -205,11 +205,11 @@ final class LicenseAPIClient {
         }
 
         let task = session.dataTask(with: request) { [weak self] data, response, error in
-            if error != nil {
-                completion(.failure(.network)); return
+            if let error {
+                completion(.failure(.transportFailure(error))); return
             }
             guard let http = response as? HTTPURLResponse else {
-                completion(.failure(.network)); return
+                completion(.failure(.decode)); return
             }
             // A request rejected during validation can be retried once with a corrected
             // timestamp. A final version verdict, a rate limit or a server error must
@@ -232,9 +232,8 @@ final class LicenseAPIClient {
 
             // Response authenticity: confirm the body was signed by OUR server (anti
             // fake-server / MITM) and bound to THIS request's nonce (anti-replay).
-            // Inert until a public key is provisioned; a forged/corrupted signature is
-            // treated as a network failure so it never grants access, while a
-            // legitimate device still keeps its valid offline grace.
+            // A proof failure never becomes an entitlement verdict. The gate can
+            // still retain previously verified offline access within its deadline.
             let proof: LicenseResponseProof?
             switch LicenseResponseVerifier.verify(bodyData: data,
                                                   headers: http.allHeaderFields,
@@ -244,10 +243,14 @@ final class LicenseAPIClient {
             case .unsigned:
                 proof = nil
                 if SubscriptionConfig.requireSignedResponse {
-                    completion(.failure(.network)); return
+                    // Report edge-service failures without trusting an unsigned body.
+                    let status = http.statusCode
+                    let error: LicenseError = status == 429 || (500..<600).contains(status)
+                        ? .http(status) : .responseAuthentication
+                    completion(.failure(error)); return
                 }
             case .invalid:
-                completion(.failure(.network)); return
+                completion(.failure(.responseAuthentication)); return
             }
             completion(.success(SignedJSONResponse(statusCode: http.statusCode, object: object, proof: proof)))
         }

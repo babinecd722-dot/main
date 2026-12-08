@@ -23,8 +23,10 @@ def declaration(source, marker):
 
 def check_license_refresh(repo, swiftc, work):
     source = (repo / "AorusGram/Sources/Features/Subscription/LicenseGate.swift").read_text()
+    models = repo / "AorusGram/Sources/Features/Subscription/LicenseModels.swift"
     methods = "\n".join(declaration(source, marker) for marker in (
         "private func refresh(automatic:", "private func runQueuedRefresh()", "private func didBecomeActive()",
+        "private func applyCheckFailure(_ failure:",
     )).replace("private func refresh(", "func refresh(", 1)
     methods = methods.replace("private func didBecomeActive()", "func didBecomeActive()", 1)
     methods = methods.replace("ProcessInfo.processInfo.systemUptime", "fixtureUptime")
@@ -38,31 +40,32 @@ func enqueueFixtureCompletion(_ completion: @escaping () -> Void) {
     fixtureCompletions.append(completion)
 }
 enum SubscriptionConfig {
-    static let requestDeadline: TimeInterval = 25
+    static let requestWatchdog: TimeInterval = 55
     static let automaticRetryInterval: TimeInterval = 60
     static let recheckInterval: TimeInterval = 1800
 }
 enum DeviceFingerprint { static var isIdentityAvailable = true }
-struct LicenseResponse { let status = 1 }
 final class LicenseStore {
     static let shared = LicenseStore()
+    var status: LicenseStatus = .notStarted
     static func isStorableVerdict(_ response: LicenseResponse) -> Bool { true }
     func save(response: LicenseResponse, telegramUserId: Int64?) {}
     func recordElapsedFloor() {}
     func needsRecheck(interval: TimeInterval) -> Bool { false }
+    func effectiveOfflineStatus() -> LicenseStatus { status }
 }
 final class LicenseAPIClient {
     static let shared = LicenseAPIClient()
     var accounts: [Int64?] = []
-    var completion: ((Result<LicenseResponse, NSError>) -> Void)?
-    func check(telegramUserId: Int64?, completion: @escaping (Result<LicenseResponse, NSError>) -> Void) {
+    var completion: ((Result<LicenseResponse, LicenseError>) -> Void)?
+    func check(telegramUserId: Int64?, completion: @escaping (Result<LicenseResponse, LicenseError>) -> Void) {
         accounts.append(telegramUserId)
         self.completion = completion
     }
-    func finish() {
+    func finish(_ error: LicenseError = .network) {
         let callback = completion
         completion = nil
-        callback?(.failure(NSError(domain: "fixture", code: 1)))
+        callback?(.failure(error))
         while !fixtureCompletions.isEmpty {
             let completion = fixtureCompletions.removeFirst()
             completion()
@@ -80,18 +83,26 @@ final class Gate {
     var bootstrapInFlight = false
     var telegramUserId: Int64? = 1
     var pendingRelock = false
+    var trialAwaitsAccount = false
     var lockWindow: String?
     var expired = false
+    var failure: LicenseCheckFailure?
+    var cachedUnlocks = 0
     static var generation: UInt64 = 0
     static func beginLicenseGeneration() -> UInt64 { generation += 1; return generation }
     static func licenseGenerationIsCurrent(_ value: UInt64) -> Bool { value == generation }
     func enforceRuntimeIntegrity() -> Bool { !integrityEligible }
     func reconsiderAfterUnlock() -> Bool { false }
     func enforceLocalExpiry() -> Bool { expired }
-    func applyNetworkFailure() {}
-    func apply(status: Int) {}
+    func showVerificationFailure(_ reason: LicenseCheckFailure) { failure = reason }
+    func hideLock() { cachedUnlocks += 1 }
+    func showExpired(banned: Bool) {}
+    func showOutdated() {}
+    func apply(status: LicenseStatus) {}
 ''' + methods + '''
 }
+@main struct LicenseRefreshTests {
+static func main() {
 let gate = Gate(), api = LicenseAPIClient.shared
 gate.integrityEligible = false
 gate.refresh(automatic: true)
@@ -100,11 +111,16 @@ gate.integrityEligible = true
 DeviceFingerprint.isIdentityAvailable = false
 gate.refresh(automatic: true)
 precondition(api.accounts.isEmpty)
+precondition(gate.failure == .deviceIdentity)
 DeviceFingerprint.isIdentityAvailable = true
 gate.refresh(automatic: true)
 gate.refresh(automatic: true)
 precondition(api.accounts == [1] && !gate.refreshQueued)
-api.finish()
+gate.refresh()
+gate.refresh()
+precondition(!gate.refreshQueued && api.accounts == [1], "manual taps share an identical request")
+api.finish(.responseAuthentication)
+precondition(gate.failure == .responseAuthentication)
 fixtureUptime += 59
 gate.refresh(automatic: true)
 precondition(api.accounts == [1])
@@ -132,12 +148,29 @@ gate.didBecomeActive()
 gate.didBecomeActive()
 precondition(api.accounts == [1, 1, 2, 2, 2] && !gate.refreshQueued)
 api.finish()
+let lastCount = api.accounts.count
+gate.refresh()
+let originalCallback = api.completion!
+fixtureUptime += 45
+gate.refresh()
+precondition(api.accounts.count == lastCount + 1, "a clock-corrected request is not superseded halfway through")
+fixtureUptime += 11
+gate.refresh()
+precondition(api.accounts.count == lastCount + 2, "an abandoned check can be replaced after the full deadline")
+originalCallback(.failure(.responseAuthentication))
+LicenseStore.shared.status = .paidActive
+api.finish(.responseAuthentication)
+precondition(gate.cachedUnlocks == 1, "a rejected online proof cannot discard a valid offline grant")
+gate.refresh()
+api.finish(.deviceIntegrity)
+precondition(gate.failure == .integrity && gate.cachedUnlocks == 1, "a local integrity refusal never opens the cached grant")
+}}
 ''')
     binary = work / "license-refresh"
     subprocess.run([swiftc, "-warnings-as-errors", "-module-cache-path", str(work / "cache"),
-                    str(fixture), "-o", str(binary)], check=True)
+                    str(models), str(fixture), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True, timeout=10)
-    print("License lifecycle passed: duplicate automatic checks suppressed, account changes and manual retry preserved", flush=True)
+    print("License lifecycle passed: typed failures, offline grants, request coalescing and clock retry deadline", flush=True)
 
 
 RELOAD_TEST = r'''

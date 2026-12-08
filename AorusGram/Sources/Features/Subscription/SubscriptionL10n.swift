@@ -98,6 +98,28 @@ enum SubL10n {
     static var noConnTitle: String { t("Нет соединения", "No connection") }
     static var noConnBody: String { t("Не удалось проверить подписку. Проверьте интернет и попробуйте снова.",
                                       "Couldn’t verify your subscription. Check your internet and try again.") }
+    static var verificationTitle: String { t("Не удалось проверить подписку", "Couldn’t verify your subscription") }
+    static func verificationMessage(_ failure: LicenseCheckFailure) -> String {
+        switch failure {
+        case .connection: return noConnBody
+        case .configuration:
+            return t("В этой сборке недоступна проверка подписки. Установите актуальную версию AorusGram.",
+                     "Subscription verification is unavailable in this build. Install the latest AorusGram version.")
+        case .deviceIdentity:
+            return t("Данные подписки на устройстве недоступны. Разблокируйте устройство и повторите проверку.",
+                     "Subscription data on this device is unavailable. Unlock your device and try again.")
+        case .integrity:
+            return t("Приложение не прошло проверку целостности. Убедитесь, что установлена актуальная официальная сборка AorusGram.",
+                     "The app did not pass its integrity check. Make sure you installed the latest official AorusGram build.")
+        case .responseAuthentication:
+            return t("Не удалось подтвердить подлинность ответа сервера. Повторите проверку позже.",
+                     "The server response could not be authenticated. Try again later.")
+        case .rateLimited: return errRateLimited
+        case .service:
+            return t("Сервис подписок не подтвердил статус. Повторите проверку позже.",
+                     "The subscription service could not confirm your status. Try again later.")
+        }
+    }
     static var retry: String { t("Повторить", "Retry") }
 
     // MARK: Mandatory update

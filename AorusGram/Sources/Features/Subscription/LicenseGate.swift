@@ -21,7 +21,10 @@ final class LicenseGate {
     static let shared = LicenseGate()
     private init() {}
 
-    private enum LockKind { case none, loading, trial, expired, banned, outdated, connection }
+    private enum LockKind: Equatable {
+        case none, loading, trial, expired, banned, outdated
+        case verification(LicenseCheckFailure)
+    }
 
     private var started = false
     private var lockWindow: UIWindow?
@@ -151,12 +154,12 @@ final class LicenseGate {
         }
         guard LicenseKeyProvider.isProvisioned, AorusBuildKeyProvider.isProvisioned else {
             setFeatureAccess(active: false)
-            DispatchQueue.main.async { [weak self] in self?.showConnection() }
+            DispatchQueue.main.async { [weak self] in self?.showVerificationFailure(.configuration) }
             return
         }
         guard AorusEnvGuard.enforceAtGate(), AorusLicenseAccess.isDeviceEligible else {
             setFeatureAccess(active: false)
-            DispatchQueue.main.async { [weak self] in self?.showConnection() }
+            DispatchQueue.main.async { [weak self] in self?.showVerificationFailure(.integrity) }
             return
         }
         if !launchEntitlementsPrepared {
@@ -293,7 +296,7 @@ final class LicenseGate {
         setFeatureAccess(active: false)
         switch cached {
         case .networkError:
-            showConnection()
+            showUnconfirmedSubscription()
         case .clientOutdated:
             showOutdated()
         case .banned:
@@ -331,10 +334,14 @@ final class LicenseGate {
 
     @discardableResult
     private func enforceRuntimeIntegrity() -> Bool {
+        guard LicenseKeyProvider.isProvisioned, AorusBuildKeyProvider.isProvisioned else {
+            showVerificationFailure(.configuration)
+            return true
+        }
         guard !AorusLicenseAccess.isDeviceEligible else { return false }
-        if lockKind != .connection {
+        if lockKind != .verification(.integrity) {
             _ = Self.beginLicenseGeneration()
-            showConnection()
+            showVerificationFailure(.integrity)
         }
         return true
     }
@@ -345,7 +352,7 @@ final class LicenseGate {
         let now = ProcessInfo.processInfo.systemUptime
         // A check that has been on its way for longer than any request may take is given up
         // on: its generation is passed below, so a late answer is dropped.
-        if inFlight, now - inFlightSince > SubscriptionConfig.requestDeadline + 5 {
+        if inFlight, now - inFlightSince > SubscriptionConfig.requestWatchdog {
             inFlight = false
         }
         if automatic {
@@ -355,13 +362,20 @@ final class LicenseGate {
                 return
             }
         }
+        if inFlight, Self.licenseGenerationIsCurrent(inFlightGeneration),
+           let lastCheckAttempt, lastCheckAttempt.accountId == telegramUserId {
+            return
+        }
         guard !inFlight, !bootstrapInFlight else {
             refreshQueued = true
             return
         }
         // Under a stand-in identity the server would be asked about another device, and
         // could answer that this one has no licence. Wait for the device to be unlocked.
-        guard DeviceFingerprint.isIdentityAvailable else { return }
+        guard DeviceFingerprint.isIdentityAvailable else {
+            applyCheckFailure(.deviceIdentity)
+            return
+        }
         refreshQueued = false
         let uid = telegramUserId
         let generation = Self.beginLicenseGeneration()
@@ -385,13 +399,13 @@ final class LicenseGate {
                     // act on either: an unreadable 2xx and an "active" with no usable dates
                     // are protocol failures, not the server revoking anything.
                     guard LicenseStore.isStorableVerdict(response) else {
-                        self.applyNetworkFailure()
+                        self.applyCheckFailure(.service)
                         return
                     }
                     LicenseStore.shared.save(response: response, telegramUserId: uid)
                     self.apply(status: response.status)
-                case .failure:
-                    self.applyNetworkFailure()
+                case .failure(let error):
+                    self.applyCheckFailure(error.checkFailure)
                 }
             }
         }
@@ -447,13 +461,16 @@ final class LicenseGate {
         case .clientOutdated:
             showOutdated()
         case .networkError:
-            applyNetworkFailure()
+            applyCheckFailure(.service)
         }
     }
 
-    // No permissive fall-through: unknown + offline = locked (connection screen).
-    private func applyNetworkFailure() {
+    private func applyCheckFailure(_ failure: LicenseCheckFailure) {
         pendingRelock = false
+        if failure == .integrity || failure == .configuration {
+            showVerificationFailure(failure)
+            return
+        }
         let cached = LicenseStore.shared.effectiveOfflineStatus()
         switch cached {
         case .trialActive, .paidActive:
@@ -468,7 +485,7 @@ final class LicenseGate {
             // Nothing granted and nothing known, while the user signs in for the trial: the
             // sign-in screens stay; the trial request itself reports its own failure.
             if trialAwaitsAccount && telegramUserId == nil { return }
-            showConnection()
+            showVerificationFailure(failure)
         }
     }
 
@@ -516,7 +533,7 @@ final class LicenseGate {
             setFeatureAccess(active: false)
             showLoading()
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + SubscriptionConfig.requestDeadline + 5) { [weak self, weak vc] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + SubscriptionConfig.requestWatchdog) { [weak self, weak vc] in
             guard let self, self.bootstrapGeneration == generation else { return }
             self.bootstrapGeneration = nil
             vc?.setLoading(false)
@@ -593,20 +610,31 @@ final class LicenseGate {
         setLockRoot(vc)
     }
 
-    private func showConnection() {
+    private func showVerificationFailure(_ failure: LicenseCheckFailure) {
         setFeatureAccess(active: false)
-        guard lockKind != .connection else { return }
-        lockKind = .connection
+        guard lockKind != .verification(failure) else { return }
+        lockKind = .verification(failure)
         let vc = SubscriptionExpiredController()
-        vc.titleTextOverride = SubL10n.noConnTitle
-        vc.bodyTextOverride = SubL10n.noConnBody
-        vc.primaryTitleOverride = SubL10n.retry
-        vc.secondaryTitleOverride = SubL10n.enterKey
+        vc.titleTextOverride = failure == .connection ? SubL10n.noConnTitle : SubL10n.verificationTitle
+        vc.bodyTextOverride = SubL10n.verificationMessage(failure)
+        if failure != .configuration && failure != .integrity {
+            vc.primaryTitleOverride = SubL10n.retry
+            vc.onBuy = { [weak self] in
+                guard let self, !self.reconsiderAfterUnlock() else { return }
+                self.refresh(automatic: failure == .rateLimited)
+            }
+            if failure == .connection || failure == .service {
+                vc.onEnterKey = { [weak self] in self?.pushActivateKeyInLock() }
+            }
+        }
         vc.hidePriceCard = true
         vc.hideFootnote = true
-        vc.onBuy = { [weak self] in self?.refresh() }            // primary = retry
-        vc.onEnterKey = { [weak self] in self?.pushActivateKeyInLock() }
         setLockRoot(vc)
+    }
+
+    private func showUnconfirmedSubscription() {
+        if case .verification = lockKind { return }
+        showVerificationFailure(.service)
     }
 
     private func showOutdated() {
@@ -919,6 +947,7 @@ final class LicenseGate {
             return
         }
         dismissModal()
+        guard !enforceRuntimeIntegrity() else { return }
         setFeatureAccess(active: false)
         switch LicenseStore.shared.effectiveOfflineStatus() {
         case .clientOutdated:
@@ -934,7 +963,7 @@ final class LicenseGate {
         case .notStarted:
             showLoading()
         case .networkError:
-            showConnection()
+            showUnconfirmedSubscription()
         }
         refresh()
     }
@@ -1120,9 +1149,8 @@ final class LicenseGate {
 
     private func message(for error: LicenseError) -> String {
         switch error {
-        case .network: return SubL10n.errNetwork
-        case .notProvisioned: return SubL10n.errService
-        default: return SubL10n.errActivateRetry
+        case .http, .decode, .server: return SubL10n.errActivateRetry
+        default: return SubL10n.verificationMessage(error.checkFailure)
         }
     }
 }

@@ -80,7 +80,16 @@ public struct LicenseResponse {
         self.trial = json["trial"] as? Bool
         self.paid = json["paid"] as? Bool
         self.activeUntil = LicenseResponse.int64(json["active_until"])
-        self.serverNow = LicenseResponse.int64(json["server_now"])
+        if let serverNow = json["server_now"], !(serverNow is NSNull) {
+            self.serverNow = LicenseResponse.int64(serverNow)
+        } else {
+            // Use the authenticated header clock when the body omits it. The caller
+            // attaches a proof only after checking its signature and nonce.
+            self.serverNow = proof.flatMap { proof in
+                guard let timestamp = Int64(proof.timestamp), timestamp > 0, timestamp < 32_503_680_000 else { return nil }
+                return timestamp
+            }
+        }
         self.daysLeft = LicenseResponse.int(json["days_left"])
         self.errorCode = errorCode
         self.badges = (json["badges"] as? [[String: Any]] ?? []).compactMap(Self.badge)
@@ -200,9 +209,45 @@ struct BadgeSnapshotResponse: Equatable {
 }
 
 public enum LicenseError: Error {
-    case notProvisioned          // no HMAC key baked in — refuse to sign
-    case network                 // transport failure / offline
-    case http(Int)               // non-2xx without a known error code
-    case decode                  // malformed response
-    case server(String)          // server error code (e.g. code_already_used)
+    case notProvisioned
+    case network
+    case deviceIdentityUnavailable
+    case deviceIntegrity
+    case responseAuthentication
+    case http(Int)
+    case decode
+    case server(String)
+
+    static func transportFailure(_ error: Error) -> Self {
+        guard let error = error as? URLError else { return .decode }
+        switch error.code {
+        case .notConnectedToInternet, .networkConnectionLost, .timedOut,
+             .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .dataNotAllowed,
+             .internationalRoamingOff, .callIsActive:
+            return .network
+        case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasUnknownRoot,
+             .serverCertificateHasBadDate, .serverCertificateNotYetValid, .clientCertificateRejected,
+             .clientCertificateRequired, .appTransportSecurityRequiresSecureConnection, .cancelled:
+            // URLSession can report a rejected trust challenge as cancellation.
+            return .responseAuthentication
+        default:
+            return .decode
+        }
+    }
+
+    var checkFailure: LicenseCheckFailure {
+        switch self {
+        case .network: return .connection
+        case .notProvisioned: return .configuration
+        case .deviceIdentityUnavailable: return .deviceIdentity
+        case .deviceIntegrity: return .integrity
+        case .responseAuthentication: return .responseAuthentication
+        case .http(429), .server("rate_limited"): return .rateLimited
+        case .http, .decode, .server: return .service
+        }
+    }
+}
+
+enum LicenseCheckFailure: Equatable {
+    case connection, configuration, deviceIdentity, integrity, responseAuthentication, rateLimited, service
 }

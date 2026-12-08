@@ -38,6 +38,34 @@ private func acceptsIntegralServerValues() {
     require(response.daysLeft == 14, "integer day count is accepted")
 }
 
+private func verifiesFailureCategoriesAndClockFallback() {
+    let failures: [(LicenseError, LicenseCheckFailure)] = [
+        (.transportFailure(URLError(.notConnectedToInternet)), .connection),
+        (.transportFailure(URLError(.timedOut)), .connection),
+        (.transportFailure(URLError(.serverCertificateUntrusted)), .responseAuthentication),
+        (.transportFailure(URLError(.cancelled)), .responseAuthentication),
+        (.deviceIdentityUnavailable, .deviceIdentity),
+        (.deviceIntegrity, .integrity),
+        (.notProvisioned, .configuration),
+        (.http(429), .rateLimited),
+        (.server("rate_limited"), .rateLimited),
+        (.http(503), .service),
+        (.decode, .service),
+    ]
+    for (error, expected) in failures {
+        require(error.checkFailure == expected, "verification failures retain their actual category")
+    }
+    let proof = LicenseResponseProof(body: Data(), timestamp: "1800000000", signature: "", requestNonce: "")
+    let payload: [String: Any] = ["status": "paid_active", "active_until": 1_900_000_000]
+    require(LicenseResponse(json: payload).serverNow == nil, "missing unsigned time cannot anchor the offline cache")
+    require(LicenseResponse(json: payload, proof: proof).serverNow == 1_800_000_000, "verified header time supplies an omitted server clock")
+    var explicit = payload
+    explicit["server_now"] = 1_800_000_001
+    require(LicenseResponse(json: explicit, proof: proof).serverNow == 1_800_000_001, "the signed payload's explicit time is preserved")
+    explicit["server_now"] = true
+    require(LicenseResponse(json: explicit, proof: proof).serverNow == nil, "a malformed explicit timestamp is rejected")
+}
+
 private func parsesSignedPolicyAndBadges() {
     let response = LicenseResponse(json: [
         "detail": "client_outdated",
@@ -150,6 +178,7 @@ private enum LicenseModelsTests {
         rejectsMalformedNumbers()
         rejectsUnknownAccessStates()
         acceptsIntegralServerValues()
+        verifiesFailureCategoriesAndClockFallback()
         parsesSignedPolicyAndBadges()
         parsesBoundedBadgeSnapshot()
         skipsUnreadablePeersInBadgeSnapshots()

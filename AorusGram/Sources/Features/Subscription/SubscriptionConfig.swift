@@ -36,6 +36,8 @@ enum SubscriptionConfig {
     // The whole request, however its bytes trickle in. `requestTimeout` only bounds the wait
     // for the next piece, so a slow answer could hold the gate on "checking" for minutes.
     static let requestDeadline: TimeInterval = 25
+    // One validation rejection can retry once with the server's timestamp.
+    static let requestWatchdog: TimeInterval = requestDeadline * 2 + 5
 
     // Re-check throttle: on foreground only re-hit the API if the last successful
     // check is older than this. active_until still governs real validity.
