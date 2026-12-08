@@ -908,7 +908,8 @@ def main() -> None:
             or "self.displayUnpinScreen?(product" not in fake_gifts_list_text
             or "// AorusGram: native detail Hide/Show for local fake gifts" not in fake_gifts_list_text
             or "AorusFakeGiftsStore.updateCollectionOrder(collectionId: collectionId" not in fake_gifts_list_text
-            or "let serverOrderedReferences = orderedReferences.filter" not in fake_gifts_list_text
+            or "let orderedServer = ordered.filter { !localReferences.contains($0) }" not in fake_gifts_list_text
+            or "self.aorusApplyGiftDraftToGrid()" not in fake_gifts_list_text
         ):
             err.append("FakeGifts: detail Hide/Show or native Pin/Unpin replacement route is incomplete")
         fake_gifts_pane = (
@@ -930,6 +931,7 @@ def main() -> None:
             or "let serverPinnedReferences = updatedPinnedGifts.filter" not in fake_gifts_pane_text
             or "profileGifts.updateStarGiftPinnedToTop(reference: reference, pinnedToTop: pinnedToTop)" not in fake_gifts_pane_text
             or "self.displayUnpinScreen(gift: gift)" not in fake_gifts_pane_text
+            or "AorusFakeGiftsStore.hasPinnedProfileGifts" not in fake_gifts_pane_text
         ):
             err.append("FakeGifts: native mixed local/server pin replacement is incomplete")
         context_action_markers = (

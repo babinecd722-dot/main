@@ -15,20 +15,33 @@ def gift_source(tg):
         entities = entities.replace(block(entities, marker), '')
     profiles = (tg / 'submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift').read_text()
     reference = block(profiles, 'public enum StarGiftReference:')
+    filters = block(profiles, 'public struct Filters: OptionSet')
     profiles = block(profiles, 'public struct State: Equatable')
     start = profiles.index('            public let gift: TelegramCore.StarGift')
     end = profiles.index('            public enum DecodingError', start)
     profile = block(profiles, 'enum CodingKeys:') + profiles[start:end]
     profile += block(profiles, 'public init (') + block(profiles, 'public init(from decoder: Decoder)')
-    profile += block(profiles, 'public func withGift(')
+    profile += '\n'.join(block(profiles, marker) for marker in (
+        'public func withGift(', 'public func withPinnedToTop(', 'public func withSavedToProfile('))
     methods = '\n'.join(block(store, marker) for marker in (
         'public static func key(for gift:', 'private static func dataWithOwner(', 'public static func unlisted(',
         'public static func addPurchasedGift(', 'public static func wrapper(for stored:',
-        'public static func hasLocalCollectible('))
+        'public static func hasLocalCollectible(', 'public static func updatePinnedReferences(',
+        'private static func profileOrderReference(', 'private static func referencePositions(',
+        'public static func localProfileReferences(', 'public static var hasPinnedProfileGifts:',
+        'public static func mergeProfileGifts(', 'private static func mergeOrderedGifts(',
+        'public static func updateCollectionOrder(', 'public static func stored(reference:',
+        'public static func setProfileVisibility(reference:', 'public static func removeFromCollection(reference:'))
+    grid = (tg / 'submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift').read_text()
+    reorder = '\n'.join(block(grid, marker) for marker in (
+        'private func aorusGiftMatchesFilter(', 'private func aorusApplyGiftDraft(',
+        'private func aorusGiftReorderReferences(', 'private func aorusMoveGiftReference('))
     purchase = block(store, 'public static func recordLocalGiftMessage(')
     call = balanced(purchase, purchase.index('addPurchasedGift('))
     return STUBS + reference + entities + '''
-public enum ProfileGiftsContext { public enum State { public struct StarGift: Decodable {
+public enum ProfileGiftsContext {
+''' + filters + '''
+public enum State { public struct StarGift: Decodable {
 ''' + profile + '''
 }}}
 ''' + block(store, 'public struct AorusStoredGift:') + '''
@@ -46,7 +59,7 @@ public enum AorusFakeGiftsStore {
         return ''' + call + '''
     }
 }
-''' + TESTS
+''' + reorder + TESTS
 
 
 STUBS = r'''
@@ -68,7 +81,12 @@ public struct StringCodingKey: CodingKey, ExpressibleByStringLiteral {
     public init(stringLiteral value: String) { stringValue = value }
 }
 public enum GiftModel: Codable {
-    public struct Gift: Codable { let id: Int64; let convertStars: Int64 }
+    public struct Gift: Codable {
+        let id: Int64
+        let convertStars: Int64
+        var availability: Int?
+        var upgradeStars: Int64?
+    }
     public struct UniqueGift: Codable {
         struct Flags: OptionSet, Codable {
             let rawValue: Int
@@ -95,6 +113,8 @@ public enum GiftModel: Codable {
         var resellForTonOnly = false
         var flags: Flags = []
         var hostPeerId: Int64?
+        var peerColor: Int?
+        var isListedOnchain: Bool { flags.contains(.isOnchainSale) }
         func withResellAmounts(_ value: [Int64]?) -> UniqueGift { var copy = self; copy.resellAmounts = value; return copy }
         func withResellForTonOnly(_ value: Bool) -> UniqueGift { var copy = self; copy.resellForTonOnly = value; return copy }
         func withFlags(_ value: Flags) -> UniqueGift { var copy = self; copy.flags = value; return copy }
@@ -185,6 +205,73 @@ manual.comment = ""
 expect(manual.commentEntities.isEmpty && AorusFakeGiftsStore.wrapper(for: manual)?.entities == nil, "cleared comment removes formatting from native profile")
 let empty = AorusStoredGift(giftData: try encoder.encode(generic), senderPeerId: 1, date: 1, comment: "", commentEntities: styled, showInProfile: true)
 expect(empty.commentEntities.isEmpty, "empty comments never persist invalid formatting")
+
+typealias ProfileGift = ProfileGiftsContext.State.StarGift
+func stored(_ gift: StarGift, id: Int64, peer: Int64 = 1, owner: Int64 = 0, pinned: Bool = false) throws -> AorusStoredGift {
+    return AorusStoredGift(giftData: try encoder.encode(gift), instanceId: id, referencePeerId: peer, ownerPeerId: owner, senderPeerId: 1, date: Int32(id), comment: "", showInProfile: true, pinnedToTop: pinned, collectionIds: [7, 8])
+}
+func wrapped(_ stored: AorusStoredGift) -> ProfileGift { AorusFakeGiftsStore.wrapper(for: stored)! }
+func references(_ gifts: [ProfileGift]) -> [StarGiftReference] { gifts.compactMap { $0.reference } }
+let localOne = try stored(unique, id: 91, pinned: true)
+let localTwo = try stored(listed, id: 92, pinned: true)
+let foreign = try stored(unique, id: 93, owner: 3)
+let legacy = try stored(generic, id: 94, peer: 0)
+let duplicatePurchase = try stored(generic, id: 95)
+let localOneRef = wrapped(localOne).reference!, localTwoRef = wrapped(localTwo).reference!
+let legacyRef = wrapped(legacy).reference!, duplicateRef = wrapped(duplicatePurchase).reference!
+expect(legacyRef != duplicateRef, "identical regular gifts, including legacy gifts, have distinct reorder references")
+let serverOne = try wrapped(stored(generic, id: 101, pinned: true))
+let serverTwo = try wrapped(stored(generic, id: 102, pinned: true))
+let serverOneRef = serverOne.reference!, serverTwoRef = serverTwo.reference!
+let server = [serverOne, serverTwo]
+let localRecords = [localOne, localTwo, legacy, duplicatePurchase, foreign]
+let Store = AorusFakeGiftsStore.self
+Store.values = localRecords
+expect(Store.hasPinnedProfileGifts, "local-only pins enable the native reorder menu")
+let baseline = Store.mergeProfileGifts(local: [wrapped(localOne), wrapped(localTwo), wrapped(legacy)], server: server)
+expect(references(baseline) == [localOneRef, localTwoRef, serverOneRef, serverTwoRef, legacyRef], "legacy pins precede all unpinned gifts")
+let moved = aorusMoveGiftReference(localOneRef, toward: serverTwoRef, in: references(baseline), lastMovableIndex: 3)!
+let preview = aorusApplyGiftDraft(baseline, references: moved, newlyPinned: [], pinsFirst: true)
+expect(references(preview) == [localTwoRef, serverOneRef, serverTwoRef, localOneRef, legacyRef], "local pin moves smoothly across real pins")
+expect(aorusMoveGiftReference(legacyRef, toward: serverTwoRef, in: references(baseline), lastMovableIndex: 3) == nil, "drag cannot move an unpinned item into the pinned row")
+let capped = aorusMoveGiftReference(localOneRef, toward: legacyRef, in: references(baseline), lastMovableIndex: 3)
+expect(capped == moved, "dropping past the pin boundary lands at the last pinned position")
+let draft = aorusApplyGiftDraft(baseline, references: [serverTwoRef, localOneRef, localTwoRef, serverOneRef, legacyRef], newlyPinned: [legacyRef], pinsFirst: true)
+expect(draft.last?.pinnedToTop == true && draft.last?.savedToProfile == true, "tap to pin is reflected in the same draft as dragging")
+let desired = aorusGiftReorderReferences(preview, isCollection: false, maxPinnedCount: 6)
+Store.updatePinnedReferences(desired, maxCount: 6)
+Store.values = try decoder.decode([AorusStoredGift].self, from: encoder.encode(Store.values))
+let restoredPins = Store.values.filter { $0.ownerPeerId == 0 && $0.pinnedToTop }.map(wrapped)
+expect(references(Store.mergeProfileGifts(local: restoredPins, server: server)) == desired, "interleaved pin order survives storage and re-entry")
+expect(desired.filter { !Store.localProfileReferences().contains($0) } == [serverOneRef, serverTwoRef], "local moves leave the server sequence untouched")
+expect(Store.values.last == foreign, "pin changes leave another user's gift untouched")
+let savedPins = Store.values
+Store.setEnabled(false)
+Store.updatePinnedReferences([serverTwoRef, serverOneRef], maxCount: 6)
+expect(!Store.hasPinnedProfileGifts && Store.values == savedPins, "editing real pins with the local feature off preserves local pins")
+Store.setEnabled(true)
+Store.updatePinnedReferences([localOneRef, serverOneRef, localTwoRef], maxCount: 2)
+expect(Store.values.first { $0.instanceId == localTwo.instanceId }?.pinnedToTop == false, "mixed order honors the shared Telegram pin limit")
+expect(Store.setProfileVisibility(reference: localOneRef, false), "an ordered pin can be hidden")
+expect(!Store.hasPinnedProfileGifts && Store.values.first?.displayPositions["pins"] == nil, "hiding an ordered gift clears its pin and slot")
+
+Store.values = localRecords
+let collectionOrder = [serverTwoRef, legacyRef, localTwoRef, serverOneRef, duplicateRef, localOneRef]
+Store.updateCollectionOrder(collectionId: 7, references: collectionOrder)
+Store.values = try decoder.decode([AorusStoredGift].self, from: encoder.encode(Store.values))
+let collectionLocal = Store.values.filter { $0.ownerPeerId == 0 }.map(wrapped)
+let cachedServer = [serverTwo, wrapped(legacy), serverOne]
+expect(references(Store.mergeProfileGifts(local: collectionLocal, server: cachedServer, collectionId: 7)) == collectionOrder, "mixed collection order survives storage and deduplicates the local cache")
+expect(references(Store.mergeProfileGifts(local: collectionLocal, server: [serverTwo, serverOne], collectionId: 8)) == references(collectionLocal) + [serverTwoRef, serverOneRef], "collection orders are independent")
+let localOnly = aorusApplyGiftDraft(collectionLocal, references: [localTwoRef, duplicateRef, localOneRef, legacyRef], newlyPinned: [], pinsFirst: false)
+Store.updateCollectionOrder(collectionId: 7, references: references(localOnly))
+expect(references(Store.mergeProfileGifts(local: collectionLocal, server: [], collectionId: 7)) == references(localOnly), "local-only collections persist every drag")
+Store.removeFromCollection(reference: legacyRef, collectionId: 7)
+expect(Store.values.first { $0.instanceId == legacy.instanceId }?.displayPositions["7"] == nil, "removed membership clears only its collection slot")
+expect(aorusGiftMatchesFilter(wrapped(localOne), filter: [.unique, .displayed]), "collectible filtering includes visible local gifts")
+expect(!aorusGiftMatchesFilter(wrapped(localOne), filter: [.unlimited, .displayed]), "collectible filtering excludes local gifts from ordinary results")
+expect(aorusGiftMatchesFilter(wrapped(legacy), filter: [.unlimited, .displayed]), "regular local gifts use the same filters")
+expect(!aorusGiftMatchesFilter(wrapped(legacy).withSavedToProfile(false), filter: [.unlimited, .displayed]), "hidden local gifts respect visibility filters")
 print("Telegram 13 persisted gift metadata passed: \(checks) assertions")
 '''
 

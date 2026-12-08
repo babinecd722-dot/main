@@ -11238,6 +11238,7 @@ public struct AorusStoredGift: Codable, Equatable {
     public var resellCurrency: Int32   // resale currency: 0 = stars, 1 = TON (matches CurrencyAmount.Currency)
     public var collectionIds: [Int32]   // ids of the user's gift collections this fake gift belongs to
     public var collectionOrders: [String: Int32] // stable local order inside each collection
+    public var displayPositions: [String: Int] = [:] // positions in the combined local and server list
 
     public init(giftData: Data, instanceId: Int64 = Int64.random(in: 1 ... Int64.max), referencePeerId: Int64 = 0, purchasedLocally: Bool = false, convertedLocally: Bool = false, ownerPeerId: Int64 = 0, senderPeerId: Int64, date: Int32, comment: String, commentEntities: [MessageTextEntity] = [], showInProfile: Bool, pinnedToTop: Bool = false, worn: Bool = false, pinnedOrder: Int32 = 0, resellStars: Int64 = 0, resellCurrency: Int32 = 0, collectionIds: [Int32] = [], collectionOrders: [String: Int32] = [:]) {
         self.giftData = giftData
@@ -11261,7 +11262,7 @@ public struct AorusStoredGift: Codable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case giftData, instanceId, referencePeerId, purchasedLocally, convertedLocally, ownerPeerId, senderPeerId, date, comment, commentEntities, showInProfile, pinnedToTop, worn, pinnedOrder, resellStars, resellCurrency, collectionIds, collectionOrders
+        case giftData, instanceId, referencePeerId, purchasedLocally, convertedLocally, ownerPeerId, senderPeerId, date, comment, commentEntities, showInProfile, pinnedToTop, worn, pinnedOrder, resellStars, resellCurrency, collectionIds, collectionOrders, displayPositions
     }
 
     // Tolerant decode so gifts stored before pinnedToTop/worn/pinnedOrder/resellStars/collectionIds existed still load.
@@ -11285,6 +11286,7 @@ public struct AorusStoredGift: Codable, Equatable {
         self.resellCurrency = try c.decodeIfPresent(Int32.self, forKey: .resellCurrency) ?? 0
         self.collectionIds = try c.decodeIfPresent([Int32].self, forKey: .collectionIds) ?? []
         self.collectionOrders = try c.decodeIfPresent([String: Int32].self, forKey: .collectionOrders) ?? [:]
+        self.displayPositions = try c.decodeIfPresent([String: Int].self, forKey: .displayPositions) ?? [:]
     }
 
     public var gift: StarGift? {
@@ -11535,6 +11537,7 @@ public enum AorusFakeGiftsStore {
             if !normalized.showInProfile {
                 normalized.pinnedToTop = false
                 normalized.pinnedOrder = 0
+                normalized.displayPositions.removeValue(forKey: "pins")
             }
             gifts[index] = normalized
             persist(gifts)
@@ -11614,6 +11617,7 @@ public enum AorusFakeGiftsStore {
                 gifts[index].pinnedOrder = maxOrder + 1
             } else {
                 gifts[index].pinnedOrder = 0
+                gifts[index].displayPositions.removeValue(forKey: "pins")
             }
             persist(gifts)
         }
@@ -11631,6 +11635,7 @@ public enum AorusFakeGiftsStore {
             gifts[index].pinnedOrder = maxOrder + 1
         } else {
             gifts[index].pinnedOrder = 0
+            gifts[index].displayPositions.removeValue(forKey: "pins")
         }
         persist(gifts)
         return true
@@ -11639,31 +11644,97 @@ public enum AorusFakeGiftsStore {
     // Apply Telegram's reordered top list to local gifts while leaving server gifts to
     // ProfileGiftsContext. This also enforces the app-config pin cap after drag/reorder.
     public static func updatePinnedReferences(_ references: [StarGiftReference], maxCount: Int) {
-        let limited = Array(references.prefix(max(0, maxCount)))
-        var localOrder: [Int64: Int32] = [:]
-        var nextOrder: Int32 = 1
-        for reference in limited {
-            if let stored = stored(reference: reference) {
-                localOrder[stored.instanceId] = nextOrder
-            }
-            nextOrder += 1
-        }
+        guard isEnabled else { return }
+        let positions = referencePositions(references.prefix(max(0, maxCount)))
         var gifts = all()
         var changed = false
         for index in gifts.indices where gifts[index].ownerPeerId == 0 {
-            let order = localOrder[gifts[index].instanceId]
-            let pinned = order != nil
+            let position = profileOrderReference(gifts[index]).flatMap { positions[$0] }
+            let order = position.map { Int32(clamping: $0 + 1) } ?? 0
+            let pinned = position != nil
             if pinned && !gifts[index].showInProfile {
                 gifts[index].showInProfile = true
                 changed = true
             }
-            if gifts[index].pinnedToTop != pinned || gifts[index].pinnedOrder != (order ?? 0) {
+            if gifts[index].pinnedToTop != pinned || gifts[index].pinnedOrder != order {
                 gifts[index].pinnedToTop = pinned
-                gifts[index].pinnedOrder = order ?? 0
+                gifts[index].pinnedOrder = order
+                changed = true
+            }
+            if gifts[index].displayPositions["pins"] != position {
+                gifts[index].displayPositions["pins"] = position
                 changed = true
             }
         }
         if changed { persist(gifts) }
+    }
+
+    private static func profileOrderReference(_ stored: AorusStoredGift) -> StarGiftReference? {
+        switch stored.gift {
+        case let .unique(gift)?:
+            return .slug(slug: gift.slug)
+        case .generic?:
+            return .peer(peerId: PeerId(stored.referencePeerId), id: stored.instanceId)
+        default:
+            return nil
+        }
+    }
+
+    public static func localProfileReferences() -> Set<StarGiftReference> {
+        return Set(all().lazy.filter { $0.ownerPeerId == 0 }.compactMap { profileOrderReference($0) })
+    }
+
+    public static var hasPinnedProfileGifts: Bool {
+        return isEnabled && all().contains { $0.ownerPeerId == 0 && $0.showInProfile && $0.pinnedToTop }
+    }
+
+    private static func referencePositions(_ references: ArraySlice<StarGiftReference>) -> [StarGiftReference: Int] {
+        var positions: [StarGiftReference: Int] = [:]
+        for (index, reference) in references.enumerated() where positions[reference] == nil {
+            positions[reference] = index
+        }
+        return positions
+    }
+
+    public static func mergeProfileGifts(local: [ProfileGiftsContext.State.StarGift], server: [ProfileGiftsContext.State.StarGift], collectionId: Int32? = nil) -> [ProfileGiftsContext.State.StarGift] {
+        guard !local.isEmpty else { return server }
+        let localReferences = Set(local.compactMap { $0.reference })
+        // The native collection context can briefly cache a local gift during creation or addition.
+        let server = server.filter { $0.reference.map { !localReferences.contains($0) } ?? true }
+        let positionKey = collectionId.map { String($0) } ?? "pins"
+        var positions: [StarGiftReference: Int] = [:]
+        for gift in all() where gift.ownerPeerId == 0 {
+            if let position = gift.displayPositions[positionKey], let reference = profileOrderReference(gift) {
+                positions[reference] = position
+            }
+        }
+        if collectionId != nil {
+            return mergeOrderedGifts(local, server, positions: positions)
+        }
+        let pinned = mergeOrderedGifts(local.filter { $0.pinnedToTop }, server.filter { $0.pinnedToTop }, positions: positions)
+        return pinned + local.filter { !$0.pinnedToTop } + server.filter { !$0.pinnedToTop }
+    }
+
+    private static func mergeOrderedGifts(_ local: [ProfileGiftsContext.State.StarGift], _ server: [ProfileGiftsContext.State.StarGift], positions: [StarGiftReference: Int]) -> [ProfileGiftsContext.State.StarGift] {
+        guard !local.isEmpty else { return server }
+        let positioned = local.compactMap { gift -> (position: Int, gift: ProfileGiftsContext.State.StarGift)? in
+            guard let reference = gift.reference, let position = positions[reference] else { return nil }
+            return (position, gift)
+        }.sorted { $0.position < $1.position }
+        guard !positioned.isEmpty else { return local + server }
+        var result: [ProfileGiftsContext.State.StarGift] = []
+        result.reserveCapacity(local.count + server.count)
+        var nextServer = server.startIndex
+        for item in positioned {
+            while nextServer < server.endIndex && result.count < item.position {
+                result.append(server[nextServer])
+                nextServer += 1
+            }
+            result.append(item.gift)
+        }
+        result.append(contentsOf: server[nextServer...])
+        result.append(contentsOf: local.filter { $0.reference.flatMap { positions[$0] } == nil })
+        return result
     }
 
     public static func setWorn(_ gift: StarGift, _ value: Bool) {
@@ -11708,6 +11779,7 @@ public enum AorusFakeGiftsStore {
         if !visible {
             gifts[index].pinnedToTop = false
             gifts[index].pinnedOrder = 0
+            gifts[index].displayPositions.removeValue(forKey: "pins")
         }
         persist(gifts)
         return true
@@ -12073,9 +12145,7 @@ public enum AorusFakeGiftsStore {
                     dict["transferStars"] = 0
                 }
             case .generic:
-                if stored.referencePeerId != 0 {
-                    dict["reference"] = ["type": 1, "peerId": ["iv": stored.referencePeerId], "id": stored.instanceId] as [String: Any]
-                }
+                dict["reference"] = ["type": 1, "peerId": ["iv": stored.referencePeerId], "id": stored.instanceId] as [String: Any]
             }
         }
         if !stored.comment.isEmpty {
@@ -12207,6 +12277,7 @@ public enum AorusFakeGiftsStore {
             if let pos = gifts[index].collectionIds.firstIndex(of: collectionId) {
                 gifts[index].collectionIds.remove(at: pos)
                 gifts[index].collectionOrders.removeValue(forKey: String(collectionId))
+                gifts[index].displayPositions.removeValue(forKey: String(collectionId))
                 persist(gifts)
             }
         }
@@ -12222,6 +12293,7 @@ public enum AorusFakeGiftsStore {
                let pos = gifts[index].collectionIds.firstIndex(of: collectionId) {
                 gifts[index].collectionIds.remove(at: pos)
                 gifts[index].collectionOrders.removeValue(forKey: String(collectionId))
+                gifts[index].displayPositions.removeValue(forKey: String(collectionId))
                 persist(gifts)
             }
             return
@@ -12237,6 +12309,7 @@ public enum AorusFakeGiftsStore {
             if matches, let pos = gifts[index].collectionIds.firstIndex(of: collectionId) {
                 gifts[index].collectionIds.remove(at: pos)
                 gifts[index].collectionOrders.removeValue(forKey: String(collectionId))
+                gifts[index].displayPositions.removeValue(forKey: String(collectionId))
                 changed = true
             }
         }
@@ -12254,6 +12327,7 @@ public enum AorusFakeGiftsStore {
             if let pos = gifts[index].collectionIds.firstIndex(of: collectionId) {
                 gifts[index].collectionIds.remove(at: pos)
                 gifts[index].collectionOrders.removeValue(forKey: String(collectionId))
+                gifts[index].displayPositions.removeValue(forKey: String(collectionId))
                 changed = true
             }
         }
@@ -12263,21 +12337,15 @@ public enum AorusFakeGiftsStore {
     }
 
     public static func updateCollectionOrder(collectionId: Int32, references: [StarGiftReference]) {
+        guard isEnabled else { return }
         let orderKey = String(collectionId)
-        var orderByInstance: [Int64: Int32] = [:]
-        var nextOrder: Int32 = 1
-        for reference in references {
-            if let stored = stored(reference: reference) {
-                orderByInstance[stored.instanceId] = nextOrder
-                nextOrder += 1
-            }
-        }
-        guard !orderByInstance.isEmpty else { return }
+        let positions = referencePositions(references[...])
         var gifts = all()
         var changed = false
         for index in gifts.indices where gifts[index].ownerPeerId == 0 && gifts[index].collectionIds.contains(collectionId) {
-            if let order = orderByInstance[gifts[index].instanceId], gifts[index].collectionOrders[orderKey] != order {
-                gifts[index].collectionOrders[orderKey] = order
+            if let position = profileOrderReference(gifts[index]).flatMap({ positions[$0] }), gifts[index].displayPositions[orderKey] != position {
+                gifts[index].collectionOrders[orderKey] = Int32(clamping: position + 1)
+                gifts[index].displayPositions[orderKey] = position
                 changed = true
             }
         }
@@ -13099,62 +13167,211 @@ def _swift_uescape(s: str) -> str:
     return "".join("\\u{%04x}" % ord(ch) for ch in s)
 
 
-def _patch_gifts_list_count(gl: Path) -> None:
-    """The line under a profile's name on its Gifts tab counts the local gifts it shows.
+def _patch_gifts_list_reorder(source: str) -> str:
+    start = source.index("    func updateIsReordering(isReordering: Bool, animated: Bool) {\n")
+    end = source.index("    func setReorderingItem(item:", start)
+    source = source[:start] + r'''    func updateIsReordering(isReordering: Bool, animated: Bool) {
+        guard self.isReordering != isReordering else { return }
+        let draft = self.reorderedReferences != nil ? self.starsProducts : nil
+        self.isReordering = isReordering
+        self.reorderRecognizer?.isEnabled = isReordering
+        self.reorderedReferences = nil
+        self.reorderedPinnedReferences.removeAll()
+        if !isReordering, let draft, let state = self.aorusServerGiftState {
+            let collectionId = self.profileGifts.collectionId
+            let ownProfile = self.peerId == self.context.account.peerId
+            let localReferences = ownProfile ? AorusFakeGiftsStore.localProfileReferences() : []
+            let previous = aorusGiftReorderReferences(state.gifts, isCollection: collectionId != nil, maxPinnedCount: Int.max)
+            let ordered = aorusGiftReorderReferences(draft, isCollection: collectionId != nil, maxPinnedCount: self.maxPinnedCount)
+            let previousServer = previous.filter { !localReferences.contains($0) }
+            let orderedServer = ordered.filter { !localReferences.contains($0) }
+            if let collectionId {
+                if ownProfile {
+                    AorusFakeGiftsStore.updateCollectionOrder(collectionId: collectionId, references: ordered)
+                }
+                if !orderedServer.isEmpty, orderedServer != previousServer {
+                    let _ = self.giftsCollections?.reorderGifts(id: collectionId, gifts: orderedServer).start()
+                }
+            } else {
+                if ownProfile {
+                    AorusFakeGiftsStore.updatePinnedReferences(ordered, maxCount: self.maxPinnedCount)
+                }
+                if orderedServer != previousServer {
+                    self.profileGifts.updatePinnedToTopStarGifts(references: orderedServer)
+                }
+            }
+        }
+        self.aorusApplyFakeGifts()
+        self.updateScrolling(transition: animated ? .spring(duration: 0.4) : .immediate)
+    }
 
-    Telegram writes "N gifts" from the server's own count before the list is merged, so a
-    profile showing two local gifts and no real ones read "0 gifts". The count is now set
-    again whenever the local gifts are merged in -- on every server state and on every
-    change to the local store -- as Telegram's count plus the local gifts listed, with a
-    gift Telegram already lists counted once.
-    """
-    t = gl.read_text(encoding="utf-8")
-    if "aorusServerGiftCount" in t:
-        return
-    edits = (
-        (
-            "    private var aorusServerProducts: [ProfileGiftsContext.State.StarGift]?\n",
-            "    private var aorusServerProducts: [ProfileGiftsContext.State.StarGift]?\n"
-            "    private var aorusServerGiftCount: Int32?\n",
-            "count property",
-        ),
-        (
-            "            self.aorusServerProducts = self.starsProducts\n"
-            "            self.aorusApplyFakeGifts()\n",
-            "            self.aorusServerProducts = self.starsProducts\n"
-            "            self.aorusServerGiftCount = state.count\n"
-            "            self.aorusApplyFakeGifts()\n",
-            "server count",
-        ),
-        (
-            "        if aorusFakeGifts.isEmpty {\n"
-            "            self.starsProducts = baseline\n"
-            "        } else {\n",
-            "        if let aorusServerGiftCount = self.aorusServerGiftCount {\n"
-            "            let aorusListed = aorusFakeGifts.filter { item in\n"
-            "                guard case .unique = item.gift else { return true }\n"
-            "                let key = AorusFakeGiftsStore.key(for: item.gift)\n"
-            "                return !baseline.contains(where: { base in\n"
-            "                    if case .unique = base.gift { return AorusFakeGiftsStore.key(for: base.gift) == key }\n"
-            "                    return false\n"
-            "                })\n"
-            "            }.count\n"
-            "            let aorusCount = Int32(clamping: Int(aorusServerGiftCount) + aorusListed)\n"
-            "            let aorusPresentationData = self.context.sharedContext.currentPresentationData.with { $0 }\n"
-            "            self.statusPromise.set(.single(PeerInfoStatusData(text: aorusPresentationData.strings.SharedMedia_GiftCount(aorusCount), isActivity: true, key: .gifts)))\n"
-            "        }\n"
-            "        if aorusFakeGifts.isEmpty {\n"
-            "            self.starsProducts = baseline\n"
-            "        } else {\n",
-            "status line",
-        ),
+''' + source[end:]
+    start = source.index("            if let starsProducts = self.starsProducts, let visibleReorderingItem")
+    end = source.index("    func loadMore()", start)
+    source = source[:start] + r'''            if let (reference, component) = self.starsItems[id], let reference {
+                for (_, (targetReference, targetComponent)) in self.starsItems {
+                    if targetComponent !== component, let targetReference, targetComponent.view?.frame.contains(targetPosition) == true {
+                        self.reorderIfPossible(reference: reference, beforeOrAfter: targetReference)
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    private var isCollection: Bool {
+        return self.profileGifts.collectionId != nil
+    }
+
+    private func reorderIfPossible(reference: StarGiftReference, beforeOrAfter target: StarGiftReference) {
+        guard let items = self.starsProducts else { return }
+        let ids = items.compactMap { $0.reference }
+        let lastMovableIndex: Int
+        if self.isCollection {
+            lastMovableIndex = ids.count - 1
+        } else {
+            lastMovableIndex = self.pinnedReferences.count - 1
+        }
+        guard let reordered = aorusMoveGiftReference(reference, toward: target, in: ids, lastMovableIndex: lastMovableIndex) else { return }
+        self.reorderedReferences = reordered
+        self.aorusRefreshGiftDraft()
+        HapticFeedback().tap()
+    }
+
+''' + source[end:]
+    start = source.index("                                        var reorderedPinnedReferences = Set<StarGiftReference>()")
+    end = source.index("                                    }\n                                } else {", start)
+    source = source[:start] + r'''                                        let pinCount = self.pinnedReferences.count
+                                        var references = items.compactMap { $0.reference }
+                                        references.removeAll { $0 == reference }
+                                        references.insert(reference, at: min(pinCount, references.count))
+                                        self.reorderedPinnedReferences.insert(reference)
+                                        self.reorderedReferences = references
+                                        self.aorusRefreshGiftDraft()
+''' + source[end:]
+    old = "if case .unique = product.gift, !product.pinnedToTop, let reference = product.reference, let items = self.starsProducts {"
+    assert source.count(old) == 1
+    source = source.replace(old, old.replace("if case", "if !self.isCollection, case"), 1)
+    old = 'if let value = context.currentAppConfiguration.with({ $0 }).data?["stargifts_pinned_to_top_limit"] as? Double {\n            self.maxPinnedCount = Int(value)'
+    assert source.count(old) == 1
+    source = source.replace(old, 'if let value = context.currentAppConfiguration.with({ $0 }).data?["stargifts_pinned_to_top_limit"] as? Double, let limit = Int(exactly: value), limit >= 0 {\n            self.maxPinnedCount = limit', 1)
+    return source + r'''
+
+private func aorusGiftMatchesFilter(_ item: ProfileGiftsContext.State.StarGift, filter: ProfileGiftsContext.Filters) -> Bool {
+    if filter.contains(.peerColor) {
+        if case let .unique(gift) = item.gift { return gift.peerColor != nil }
+        return false
+    }
+    guard filter.contains(item.savedToProfile ? .displayed : .hidden) else { return false }
+    switch item.gift {
+    case let .unique(gift):
+        return filter.contains(.unique) && (!filter.contains(.onTonSale) || gift.isListedOnchain)
+    case let .generic(gift):
+        guard !filter.contains(.onTonSale) else { return false }
+        if gift.availability == nil { return filter.contains(.unlimited) }
+        return filter.contains(gift.upgradeStars == nil ? .limitedNonUpgradable : .limitedUpgradable)
+    }
+}
+
+private func aorusApplyGiftDraft(_ items: [ProfileGiftsContext.State.StarGift], references: [StarGiftReference], newlyPinned: Set<StarGiftReference>, pinsFirst: Bool) -> [ProfileGiftsContext.State.StarGift] {
+    var byReference: [StarGiftReference: ProfileGiftsContext.State.StarGift] = [:]
+    for item in items {
+        if let reference = item.reference, byReference[reference] == nil { byReference[reference] = item }
+    }
+    var applied = Set<StarGiftReference>()
+    var result: [ProfileGiftsContext.State.StarGift] = []
+    result.reserveCapacity(items.count)
+    for reference in references {
+        if let item = byReference[reference], applied.insert(reference).inserted {
+            result.append(newlyPinned.contains(reference) ? item.withPinnedToTop(true).withSavedToProfile(true) : item)
+        }
+    }
+    for item in items where item.reference.map({ !applied.contains($0) }) ?? true {
+        result.append(item)
+    }
+    if pinsFirst {
+        return result.filter { $0.pinnedToTop } + result.filter { !$0.pinnedToTop }
+    }
+    return result
+}
+
+private func aorusGiftReorderReferences(_ items: [ProfileGiftsContext.State.StarGift], isCollection: Bool, maxPinnedCount: Int) -> [StarGiftReference] {
+    var seen = Set<StarGiftReference>()
+    let references = items.compactMap { item -> StarGiftReference? in
+        guard (isCollection || item.pinnedToTop), let reference = item.reference, seen.insert(reference).inserted else { return nil }
+        return reference
+    }
+    return isCollection ? references : Array(references.prefix(maxPinnedCount))
+}
+
+private func aorusMoveGiftReference(_ reference: StarGiftReference, toward target: StarGiftReference, in ids: [StarGiftReference], lastMovableIndex: Int) -> [StarGiftReference]? {
+    guard let from = ids.firstIndex(of: reference), from <= lastMovableIndex, let targetIndex = ids.firstIndex(of: target) else { return nil }
+    let to = min(targetIndex, lastMovableIndex)
+    guard from != to else { return nil }
+    var reordered = ids
+    reordered.remove(at: from)
+    reordered.insert(reference, at: to)
+    return reordered
+}
+'''
+
+
+def _patch_gift_reorder_menus(peer_info: Path) -> None:
+    pane = peer_info / "PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift"
+    legacy_menu = peer_info / "PeerInfoScreen/Sources/PeerInfoScreenDisplayGiftsContextMenu.swift"
+    profile_menu = peer_info / "ProfileScreen/Sources/Actions/ProfilePaneMenus.swift"
+    replacements = (
+        (pane, "    public var openShareLink: ((String) -> Void)?\n", r'''    public func canReorderGifts(state: ProfileGiftsContext.State) -> Bool {
+        return self.giftsContext.collectionId != nil
+            || state.gifts.contains(where: { $0.pinnedToTop })
+            || (self.peerId == self.context.account.peerId && AorusFakeGiftsStore.hasPinnedProfileGifts)
+    }
+
+    public var openShareLink: ((String) -> Void)?
+'''),
+        (pane, '''            if case .All = currentState.filter {
+                for gift in currentState.gifts {
+                    if gift.pinnedToTop {
+                        canReorder = true
+                        break
+                    }
+                }
+            }
+''', '''            canReorder = currentState.filter == .All && self.canReorderGifts(state: currentState)
+'''),
+        (legacy_menu, "        let isCollection = giftsContext.collectionId != nil\n            \n" + '''        let strings = self.presentationData.strings
+        let items: Signal<ContextController.Items, NoError> = giftsContext.state
+        |> map { state in
+            var hasPinnedGifts = false
+            for gift in state.gifts {
+                if gift.pinnedToTop {
+                    hasPinnedGifts = true
+                    break
+                }
+            }
+            return (state.filter, state.sorting, hasPinnedGifts || isCollection)
+''', '''        let strings = self.presentationData.strings
+        let items: Signal<ContextController.Items, NoError> = giftsContext.state
+        |> map { [weak pane] state in
+            return (state.filter, state.sorting, pane?.canReorderGifts(state: state) ?? false)
+'''),
+        (profile_menu, '''        let isCollection = giftsContext.collectionId != nil
+        let menuState: Signal<(ProfileGiftsContext.Filters, ProfileGiftsContext.Sorting, Bool), NoError> = giftsContext.state
+        |> map { state -> (ProfileGiftsContext.Filters, ProfileGiftsContext.Sorting, Bool) in
+            // Reorder: pinned gifts, or a collection (PGM:37-47).
+            return (state.filter, state.sorting, state.gifts.contains(where: { $0.pinnedToTop }) || isCollection)
+''', '''        let menuState: Signal<(ProfileGiftsContext.Filters, ProfileGiftsContext.Sorting, Bool), NoError> = giftsContext.state
+        |> map { [weak pane] state -> (ProfileGiftsContext.Filters, ProfileGiftsContext.Sorting, Bool) in
+            return (state.filter, state.sorting, pane?.canReorderGifts(state: state) ?? false)
+'''),
     )
-    for old, new, label in edits:
-        if t.count(old) != 1:
-            raise RuntimeError(f"FakeGifts: GiftsListView {label} anchor found {t.count(old)} times")
-        t = t.replace(old, new, 1)
-    gl.write_text(t, encoding="utf-8")
-    print("FakeGifts: GiftsListView counts the local gifts it shows")
+    for path, old, new in replacements:
+        source = path.read_text(encoding="utf-8")
+        if new in source:
+            continue
+        if source.count(old) != 1:
+            raise RuntimeError(f"FakeGifts: reorder menu anchor mismatch in {path.name}")
+        path.write_text(source.replace(old, new, 1), encoding="utf-8")
 
 
 def _patch_gifts_list_tap_identity(gl: Path) -> None:
@@ -13426,7 +13643,9 @@ def patch_fake_gifts(tg: Path) -> None:
             props_anchor = "    private var starsProducts: [ProfileGiftsContext.State.StarGift]?\n"
             props_inject = (
                 "    private var starsProducts: [ProfileGiftsContext.State.StarGift]?\n"
-                "    private var aorusServerProducts: [ProfileGiftsContext.State.StarGift]?\n"
+                "    private var aorusServerGiftState: ProfileGiftsContext.State?\n"
+                "    private var aorusGiftDraftBase: [ProfileGiftsContext.State.StarGift] = []\n"
+                "    var aorusAllGiftsContext: ProfileGiftsContext?\n"
                 "    private var aorusFakeObserver: NSObjectProtocol?\n"
                 "    private var aorusSenderPeer: EnginePeer?\n"
                 "    private var aorusSenderPeerDisposable: Disposable?\n"
@@ -13437,22 +13656,33 @@ def patch_fake_gifts(tg: Path) -> None:
                 ok = False
                 print("FakeGifts: WARNING GiftsListView props anchor not found")
 
-            # 3b) On every state emission: snapshot the server list, then merge fakes.
-            #     Injected AFTER resultsAreEmpty is computed so the helper can clear the
-            #     native "empty collection" placeholder when a collection holds only fakes.
-            state_anchor = (
-                "            self.resultsAreEmpty = state.filter == .All && state.gifts.isEmpty && state.dataState != .loading\n"
-                "            self.filteredResultsAreEmpty = state.filter != .All && state.filteredGifts.isEmpty\n"
-            )
-            state_inject = state_anchor + (
-                "            self.aorusServerProducts = self.starsProducts\n"
+            # 3b) Use one server snapshot for rendering, including local-only changes.
+            state_start = "            let isFirstTime = self.starsProducts == nil\n"
+            state_end = "            if !self.didSetReady {\n"
+            start = t.index(state_start)
+            end = t.index(state_end, start)
+            t = t[:start] + (
+                state_start +
+                "            self.aorusServerGiftState = state\n"
                 "            self.aorusApplyFakeGifts()\n"
+                "\n"
+            ) + t[end:]
+            t = t.replace(
+                "        self.dataDisposable = combineLatest(\n"
+                "            queue: Queue.mainQueue(),\n"
+                "            profileGifts.state,\n"
+                "            self.reorderedReferencesPromise.get()\n"
+                "        ).startStrict(next: { [weak self] state, reorderedReferences in\n",
+                "        self.dataDisposable = (profileGifts.state |> deliverOnMainQueue).startStrict(next: { [weak self] state in\n",
+                1,
             )
-            if state_anchor in t:
-                t = t.replace(state_anchor, state_inject, 1)
-            else:
-                ok = False
-                print("FakeGifts: WARNING GiftsListView state anchor not found")
+            start = t.index("    private var reorderedReferences:")
+            end = t.index("    private var reorderRecognizer:", start)
+            t = t[:start] + (
+                "    private var reorderedReferences: [StarGiftReference]?\n"
+                "    private var reorderedPinnedReferences = Set<StarGiftReference>()\n"
+                "\n"
+            ) + t[end:]
 
             # 3c) Observe local store changes and refresh the rendered list at once.
             init_anchor = (
@@ -13505,53 +13735,82 @@ def patch_fake_gifts(tg: Path) -> None:
                 ok = False
                 print("FakeGifts: WARNING GiftsListView deinit anchor not found")
 
-            # 3e) Merge local gifts for the currently viewed profile. Legacy gifts with
-            #     ownerPeerId == 0 belong to the current account; purchased gifts for
-            #     another peer are explicitly namespaced by that peer id.
+            # 3e) Reorder the same combined list that the user sees and drags.
             helper_anchor = "    func item(at point: CGPoint) -> (AnyHashable, ComponentView<Empty>)? {\n"
-            helper_inject = (
-                "    private func aorusApplyFakeGifts() {\n"
-                "        if self.peerId == self.context.account.peerId && !AorusFakeGiftsStore.isEnabled {\n"
-                "            return\n"
-                "        }\n"
-                "        let baseline = self.aorusServerProducts ?? self.starsProducts ?? []\n"
-                "        let aorusFakeGifts: [ProfileGiftsContext.State.StarGift]\n"
-                "        if self.peerId != self.context.account.peerId {\n"
-                "            aorusFakeGifts = AorusFakeGiftsStore.profileWrappers(ownerPeerId: self.peerId.toInt64(), senderPeer: self.aorusSenderPeer)\n"
-                "        } else if let aorusCollectionId = self.profileGifts.collectionId {\n"
-                "            // A collection sub-tab: only fakes the user assigned to it.\n"
-                "            aorusFakeGifts = AorusFakeGiftsStore.profileWrappers(inCollection: aorusCollectionId, senderPeer: self.aorusSenderPeer)\n"
-                "        } else {\n"
-                "            // The \"All gifts\" tab: every visible fake.\n"
-                "            aorusFakeGifts = AorusFakeGiftsStore.profileWrappers(senderPeer: self.aorusSenderPeer)\n"
-                "        }\n"
-                "        if aorusFakeGifts.isEmpty {\n"
-                "            self.starsProducts = baseline\n"
-                "        } else {\n"
-                "            // Drop any baseline copy of a fake gift. The native add-to-collection\n"
-                "            // flow caches the gift inside the collection (Postbox), which would\n"
-                "            // otherwise render it twice until the server reply lands and clears it.\n"
-                "            let aorusFakeUniqueKeys = Set(aorusFakeGifts.compactMap { item -> String? in\n"
-                "                if case .unique = item.gift { return AorusFakeGiftsStore.key(for: item.gift) }\n"
-                "                return nil\n"
-                "            })\n"
-                "            let aorusBaseline = baseline.filter { item in\n"
-                "                if case .unique = item.gift { return !aorusFakeUniqueKeys.contains(AorusFakeGiftsStore.key(for: item.gift)) }\n"
-                "                return true\n"
-                "            }\n"
-                "            self.starsProducts = aorusFakeGifts + aorusBaseline\n"
-                "            // A collection (or the All tab) that holds local fakes must not render the\n"
-                "            // native \"empty collection\" placeholder, which is driven purely by the\n"
-                "            // server gift list and ignores our injected items.\n"
-                "            self.resultsAreEmpty = false\n"
-                "            self.filteredResultsAreEmpty = false\n"
-                "        }\n"
-                "        if self.profileGifts.collectionId == nil {\n"
-                "            self.pinnedReferences = Array((self.starsProducts ?? []).filter { $0.pinnedToTop }.compactMap { $0.reference })\n"
-                "        }\n"
-                "    }\n"
-                "\n"
-            ) + helper_anchor
+            helper_inject = r'''    private func aorusApplyFakeGifts() {
+        guard let state = self.aorusServerGiftState else { return }
+        let ownProfile = self.peerId == self.context.account.peerId
+        let collectionId = self.profileGifts.collectionId
+        let local: [ProfileGiftsContext.State.StarGift]
+        if !ownProfile {
+            local = AorusFakeGiftsStore.profileWrappers(ownerPeerId: self.peerId.toInt64(), senderPeer: self.aorusSenderPeer)
+        } else if !AorusFakeGiftsStore.isEnabled {
+            local = []
+        } else if let collectionId {
+            local = AorusFakeGiftsStore.profileWrappers(inCollection: collectionId, senderPeer: self.aorusSenderPeer)
+        } else {
+            local = AorusFakeGiftsStore.profileWrappers(senderPeer: self.aorusSenderPeer)
+        }
+
+        let baseline = self.isReordering ? state.gifts : state.filteredGifts
+        let visibleLocal = self.isReordering ? local : local.filter { aorusGiftMatchesFilter($0, filter: state.filter) }
+        let visibleServer: [ProfileGiftsContext.State.StarGift]
+        if ownProfile, collectionId != nil {
+            // A collection cache populated while local gifts were on can still contain them.
+            let localReferences = AorusFakeGiftsStore.localProfileReferences()
+            visibleServer = baseline.filter { item in
+                item.reference.map { !localReferences.contains($0) } ?? true
+            }
+        } else {
+            visibleServer = baseline
+        }
+        let merged = AorusFakeGiftsStore.mergeProfileGifts(local: visibleLocal, server: visibleServer, collectionId: collectionId)
+        if self.isReordering {
+            self.aorusGiftDraftBase = merged
+            self.aorusApplyGiftDraftToGrid()
+        } else {
+            self.aorusGiftDraftBase = []
+            self.starsProducts = merged
+            if collectionId == nil {
+                let pinned = AorusFakeGiftsStore.mergeProfileGifts(
+                    local: local.filter { $0.pinnedToTop }, server: state.gifts.filter { $0.pinnedToTop })
+                self.pinnedReferences = pinned.compactMap { $0.reference }
+            }
+        }
+        self.resultsAreEmpty = state.filter == .All && merged.isEmpty && state.dataState != .loading
+        self.filteredResultsAreEmpty = state.filter != .All && merged.isEmpty
+        let count = Int32(clamping: max(0, Int(state.count ?? 0) + merged.count - baseline.count))
+        let presentationData = self.context.sharedContext.currentPresentationData.with { $0 }
+        self.statusPromise.set(.single(PeerInfoStatusData(text: presentationData.strings.SharedMedia_GiftCount(count), isActivity: true, key: .gifts)))
+    }
+
+    private func aorusApplyGiftDraftToGrid() {
+        let isCollection = self.isCollection
+        let items: [ProfileGiftsContext.State.StarGift]
+        if let references = self.reorderedReferences {
+            items = aorusApplyGiftDraft(self.aorusGiftDraftBase, references: references, newlyPinned: self.reorderedPinnedReferences, pinsFirst: !isCollection)
+        } else {
+            items = self.aorusGiftDraftBase
+        }
+        self.starsProducts = items
+        if !isCollection {
+            self.pinnedReferences = items.compactMap { $0.pinnedToTop ? $0.reference : nil }
+        }
+    }
+
+    private func aorusRefreshGiftDraft() {
+        self.aorusApplyGiftDraftToGrid()
+        self.updateScrolling(transition: .spring(duration: 0.3))
+    }
+
+    var aorusPinnedGiftCount: Int {
+        guard let context = self.aorusAllGiftsContext else { return self.pinnedReferences.count }
+        let serverCount = context.currentState?.gifts.lazy.filter { $0.pinnedToTop && $0.reference != nil }.count ?? 0
+        let localCount = self.peerId == self.context.account.peerId ? AorusFakeGiftsStore.pinnedProfileWrappers().count : 0
+        return serverCount + localCount
+    }
+
+''' + helper_anchor
             if helper_anchor in t:
                 t = t.replace(helper_anchor, helper_inject, 1)
             else:
@@ -13570,7 +13829,7 @@ def patch_fake_gifts(tg: Path) -> None:
                 "                                            self.profileGifts.updateStarGiftPinnedToTop(reference: reference, pinnedToTop: pinnedToTop)\n"
             )
             toggle_inject = (
-                "                                            if pinnedToTop && self.pinnedReferences.count >= self.maxPinnedCount {\n"
+                "                                            if pinnedToTop && self.aorusPinnedGiftCount >= self.maxPinnedCount {\n"
                 "                                                self.displayUnpinScreen?(product, { dismissImpl?() })\n"
                 "                                                return false\n"
                 "                                            }\n"
@@ -13646,40 +13905,10 @@ def patch_fake_gifts(tg: Path) -> None:
                 ok = False
                 print("FakeGifts: WARNING GiftsListView native Transfer anchor not found")
 
-            reorder_anchor = (
-                "                    self.profileGifts.updatePinnedToTopStarGifts(references: pinnedReferences)\n"
-            )
-            reorder_inject = (
-                "                    AorusFakeGiftsStore.updatePinnedReferences(pinnedReferences, maxCount: self.maxPinnedCount)\n"
-                "                    let serverPinnedReferences = pinnedReferences.filter { !AorusFakeGiftsStore.contains(reference: $0) }\n"
-                "                    self.profileGifts.updatePinnedToTopStarGifts(references: serverPinnedReferences)\n"
-            )
-            if reorder_anchor in t:
-                t = t.replace(reorder_anchor, reorder_inject, 1)
-            else:
-                ok = False
-                print("FakeGifts: WARNING GiftsListView reorder-pins anchor not found")
-
-            collection_reorder_anchor = (
-                "                    let _ = self.giftsCollections?.reorderGifts(id: collectionId, gifts: orderedReferences).start()\n"
-            )
-            collection_reorder_inject = (
-                "                    AorusFakeGiftsStore.updateCollectionOrder(collectionId: collectionId, references: orderedReferences)\n"
-                "                    let serverOrderedReferences = orderedReferences.filter { !AorusFakeGiftsStore.contains(reference: $0) }\n"
-                "                    if !serverOrderedReferences.isEmpty {\n"
-                "                        let _ = self.giftsCollections?.reorderGifts(id: collectionId, gifts: serverOrderedReferences).start()\n"
-                "                    }\n"
-            )
-            if collection_reorder_anchor in t:
-                t = t.replace(collection_reorder_anchor, collection_reorder_inject, 1)
-            else:
-                ok = False
-                print("FakeGifts: WARNING GiftsListView collection reorder anchor not found")
-
+            t = _patch_gifts_list_reorder(t)
             if ok:
                 gl.write_text(t, encoding="utf-8")
                 print("FakeGifts: patched GiftsListView (own-profile injection + live refresh)")
-        _patch_gifts_list_count(gl)
         _patch_gifts_list_tap_identity(gl)
     else:
         print("FakeGifts: GiftsListView.swift not found — skip profile injection")
@@ -13792,14 +14021,12 @@ def patch_fake_gifts(tg: Path) -> None:
                 "                    cached = AorusFakeGiftsStore.pinnedProfileWrappers()\n"
                 "                    self.aorusFakeCache = cached\n"
                 "                }\n"
-                "                fake = cached.filter { item in\n"
-                "                    if case let .unique(uniqueGift) = item.gift {\n"
-                "                        return uniqueGift.id != self.aorusLastGiftStatusId\n"
-                "                    }\n"
-                "                    return false\n"
-                "                }\n"
+                "                fake = cached\n"
                 "            }\n"
-                "            self.gifts = fake + self.aorusLastServerPinned\n"
+                "            self.gifts = AorusFakeGiftsStore.mergeProfileGifts(local: fake, server: self.aorusLastServerPinned).filter { item in\n"
+                "                if case let .unique(gift) = item.gift { return gift.id != self.aorusLastGiftStatusId }\n"
+                "                return false\n"
+                "            }\n"
                 "        }\n"
                 "\n"
             ) + helper_anchor
@@ -13821,6 +14048,7 @@ def patch_fake_gifts(tg: Path) -> None:
         pane = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoPaneContainerNode.swift"
     if pane.is_file():
         t = pane.read_text(encoding="utf-8")
+
         if "AorusFakeGiftsStore.profileWrappers" in t:
             print("FakeGifts: PeerInfoPaneContainerNode already patched")
         else:
@@ -13842,7 +14070,7 @@ def patch_fake_gifts(tg: Path) -> None:
                 "                            icons = AorusFakeGiftsStore.profileWrappers(ownerPeerId: self.peerId.toInt64())\n"
                 "                        }\n"
                 "                        if let gifts = data?.profileGiftsContext?.currentState?.gifts {\n"
-                "                            icons += Array(gifts)\n"
+                "                            icons = AorusFakeGiftsStore.mergeProfileGifts(local: icons, server: gifts)\n"
                 "                        }\n"
                 "                        icons = Array(icons.prefix(3))\n"
             )
@@ -14008,11 +14236,11 @@ def patch_fake_gifts(tg: Path) -> None:
             add_inject = (
                 "        case let .addGifts(gifts):\n"
                 "            for aorusGift in gifts {\n"
-                "                if AorusFakeGiftsStore.contains(aorusGift.gift, reference: aorusGift.reference) {\n"
+                "                if let reference = aorusGift.reference, localReferences.contains(reference) {\n"
                 "                    AorusFakeGiftsStore.addToCollection(aorusGift.gift, reference: aorusGift.reference, collectionId: collectionId)\n"
                 "                }\n"
                 "            }\n"
-                "            let gifts = gifts.map { gift in\n"
+                "            let gifts = gifts.filter { $0.reference.map { !localReferences.contains($0) } ?? true }.map { gift in\n"
             )
             if add_anchor in t:
                 t = t.replace(add_anchor, add_inject, 1)
@@ -14027,7 +14255,7 @@ def patch_fake_gifts(tg: Path) -> None:
             )
             rm_inject = (
                 "        case let .removeGifts(gifts):\n"
-                "            for aorusReference in gifts {\n"
+                "            for aorusReference in gifts where localReferences.contains(aorusReference) {\n"
                 "                AorusFakeGiftsStore.removeFromCollection(reference: aorusReference, collectionId: collectionId)\n"
                 "            }\n"
                 "            giftsContext?.removeStarGifts(references: gifts)\n"
@@ -14048,7 +14276,7 @@ def patch_fake_gifts(tg: Path) -> None:
                 "        |> beforeNext { collection in\n"
                 "            if let collection {\n"
                 "                for aorusGift in starGifts {\n"
-                "                    if AorusFakeGiftsStore.contains(aorusGift.gift, reference: aorusGift.reference) {\n"
+                "                    if let reference = aorusGift.reference, localReferences.contains(reference) {\n"
                 "                        AorusFakeGiftsStore.addToCollection(aorusGift.gift, reference: aorusGift.reference, collectionId: collection.id)\n"
                 "                    }\n"
                 "                }\n"
@@ -14074,7 +14302,7 @@ def patch_fake_gifts(tg: Path) -> None:
                 "            guard let self else {\n"
                 "                return\n"
                 "            }\n"
-                "            AorusFakeGiftsStore.purgeCollection(id)\n"
+                "            if self.peerId == self.account.peerId { AorusFakeGiftsStore.purgeCollection(id) }\n"
                 "            self.giftsContexts.removeValue(forKey: id)\n"
             )
             if del_anchor in t:
@@ -14084,6 +14312,53 @@ def patch_fake_gifts(tg: Path) -> None:
                 print("FakeGifts: WARNING StarGiftsCollections delete anchor not found")
 
             if ok:
+                # Only the collection itself is shared with Telegram. Keep local gift
+                # references out of its API payloads, including the initial gift list.
+                substitutions = (
+                    (
+                        "    return account.postbox.transaction { transaction -> (Api.InputPeer, [Api.InputSavedStarGift])? in\n",
+                        "    let localReferences = peerId == account.peerId ? AorusFakeGiftsStore.localProfileReferences() : []\n"
+                        "    return account.postbox.transaction { transaction -> (Api.InputPeer, [Api.InputSavedStarGift])? in\n",
+                    ),
+                    (
+                        "starGifts.compactMap { $0.reference }.compactMap { $0.apiStarGiftReference(transaction: transaction) }",
+                        "starGifts.compactMap { $0.reference }.filter { !localReferences.contains($0) }.compactMap { $0.apiStarGiftReference(transaction: transaction) }",
+                    ),
+                    (
+                        "    for action in actions {\n",
+                        "    let localReferences = peerId == account.peerId ? AorusFakeGiftsStore.localProfileReferences() : []\n"
+                        "    for action in actions {\n",
+                    ),
+                    (
+                        '''                flags |= (1 << 2)
+                addStarGift.append(contentsOf: gifts.compactMap { $0.reference }.compactMap { $0.apiStarGiftReference(transaction: transaction) })
+            case let .removeGifts(gifts):
+                flags |= (1 << 1)
+                deleteStarGift.append(contentsOf: gifts.compactMap { $0.apiStarGiftReference(transaction: transaction) })
+            case let .reorderGifts(gifts):
+                flags |= (1 << 3)
+                order = gifts.compactMap { $0.apiStarGiftReference(transaction: transaction) }
+''',
+                        '''                addStarGift.append(contentsOf: gifts.compactMap { $0.reference }.filter { !localReferences.contains($0) }.compactMap { $0.apiStarGiftReference(transaction: transaction) })
+                if !addStarGift.isEmpty { flags |= (1 << 2) }
+            case let .removeGifts(gifts):
+                deleteStarGift.append(contentsOf: gifts.filter { !localReferences.contains($0) }.compactMap { $0.apiStarGiftReference(transaction: transaction) })
+                if !deleteStarGift.isEmpty { flags |= (1 << 1) }
+            case let .reorderGifts(gifts):
+                order = gifts.filter { !localReferences.contains($0) }.compactMap { $0.apiStarGiftReference(transaction: transaction) }
+                if !order.isEmpty { flags |= (1 << 3) }
+''',
+                    ),
+                    (
+                        "        let request = Api.functions.payments.updateStarGiftCollection(",
+                        "        guard flags != 0 else { return nil }\n"
+                        "        let request = Api.functions.payments.updateStarGiftCollection(",
+                    ),
+                )
+                for old, new in substitutions:
+                    if old not in t:
+                        raise RuntimeError(f"FakeGifts: missing collection API anchor {old.splitlines()[0]}")
+                    t = t.replace(old, new, 1)
                 coll_engine.write_text(t, encoding="utf-8")
                 print("FakeGifts: patched StarGiftsCollections (durable fake-gift collection membership)")
     else:
@@ -14100,6 +14375,14 @@ def patch_fake_gifts(tg: Path) -> None:
     if pane.is_file():
         t = pane.read_text(encoding="utf-8")
 
+        context_anchor = "        self.giftsListView = GiftsListView(context: self.context, peerId: self.peerId, profileGifts: profileGifts, giftsCollections: self.profileGiftsCollections, canSelect: false)\n"
+        context_inject = context_anchor + "        if profileGifts.collectionId != nil { self.giftsListView.aorusAllGiftsContext = self.profileGifts }\n"
+        if context_inject not in t:
+            if t.count(context_anchor) != 1:
+                raise RuntimeError("FakeGifts: missing collection pin context anchor")
+            t = t.replace(context_anchor, context_inject, 1)
+            pane.write_text(t, encoding="utf-8")
+
         # Telegram's GiftUnpinScreen is the canonical 6/6 replacement flow. Feed it the
         # merged local + server pin set, then split the resulting order at the persistence
         # boundary so fake references never reach Telegram and real references never enter
@@ -14115,24 +14398,31 @@ def patch_fake_gifts(tg: Path) -> None:
             "        guard let serverGifts = self.profileGifts.currentState?.gifts, let presentationData = self.currentParams?.presentationData else {\n"
             "            return\n"
             "        }\n"
-            "        let pinCandidates = serverGifts.filter({ $0.pinnedToTop }) + AorusFakeGiftsStore.pinnedProfileWrappers()\n"
-            "        let pinnedGifts = self.giftsListView.pinnedReferences.compactMap { reference in\n"
-            "            pinCandidates.first(where: { $0.reference == reference })\n"
-            "        }\n"
+            "        let serverPinned = serverGifts.filter { $0.pinnedToTop }\n"
+            "        let ownProfile = self.peerId == self.context.account.peerId\n"
+            "        let local = ownProfile ? AorusFakeGiftsStore.pinnedProfileWrappers() : []\n"
+            "        let pinnedGifts = AorusFakeGiftsStore.mergeProfileGifts(local: local, server: serverPinned).filter { $0.reference != nil }\n"
         )
         unpin_commit_anchor = (
             "                self.profileGifts.updatePinnedToTopStarGifts(references: updatedPinnedGifts)\n"
         )
         unpin_commit_inject = (
-            "                AorusFakeGiftsStore.updatePinnedReferences(updatedPinnedGifts, maxCount: self.giftsListView.maxPinnedCount)\n"
-            "                let serverPinnedReferences = updatedPinnedGifts.filter { !AorusFakeGiftsStore.contains(reference: $0) }\n"
-            "                self.profileGifts.updatePinnedToTopStarGifts(references: serverPinnedReferences)\n"
+            "                if ownProfile { AorusFakeGiftsStore.updatePinnedReferences(updatedPinnedGifts, maxCount: self.giftsListView.maxPinnedCount) }\n"
+            "                let serverPinnedReferences = updatedPinnedGifts.filter { !ownProfile || !AorusFakeGiftsStore.contains(reference: $0) }\n"
+            "                if serverPinnedReferences != serverPinned.compactMap({ $0.reference }) {\n"
+            "                    self.profileGifts.updatePinnedToTopStarGifts(references: serverPinnedReferences)\n"
+            "                }\n"
         )
         if unpin_marker in t:
             print("FakeGifts: PeerInfoGiftsPaneNode mixed unpin screen already patched")
         elif unpin_state_anchor in t and unpin_commit_anchor in t:
             t = t.replace(unpin_state_anchor, unpin_state_inject, 1)
             t = t.replace(unpin_commit_anchor, unpin_commit_inject, 1)
+            t = t.replace(
+                "                var updatedPinnedGifts = self.giftsListView.pinnedReferences\n",
+                "                var updatedPinnedGifts = pinnedGifts.compactMap { $0.reference }\n",
+                1,
+            )
             pane.write_text(t, encoding="utf-8")
             print("FakeGifts: patched native mixed local/server pin replacement")
         else:
@@ -14155,8 +14445,8 @@ def patch_fake_gifts(tg: Path) -> None:
         )
         context_pin_inject = (
             "                        " + context_pin_marker + "\n"
-            "                        let aorusIsFakeGift = AorusFakeGiftsStore.contains(reference: reference)\n"
-            "                        if pinnedToTop && self.giftsListView.pinnedReferences.count >= self.giftsListView.maxPinnedCount {\n"
+            "                        let aorusIsFakeGift = self.peerId == self.context.account.peerId && AorusFakeGiftsStore.contains(reference: reference)\n"
+            "                        if pinnedToTop && self.giftsListView.aorusPinnedGiftCount >= self.giftsListView.maxPinnedCount {\n"
             "                            self.displayUnpinScreen(gift: gift)\n"
             "                            return\n"
             "                        }\n"
@@ -14364,7 +14654,7 @@ def patch_fake_gifts(tg: Path) -> None:
             helper_anchor = "    func updateScrolling(interactive: Bool = false, transition: ComponentTransition) {\n"
             helper_inject = (
                 "    private func aorusEnrichCollections(_ collections: [StarGiftCollection]) -> [StarGiftCollection] {\n"
-                "        guard AorusFakeGiftsStore.isEnabled else { return collections }\n"
+                "        guard self.peerId == self.context.account.peerId, AorusFakeGiftsStore.isEnabled else { return collections }\n"
                 "        return collections.map { aorusCollection in\n"
                 "            let aorusFakeCount = AorusFakeGiftsStore.collectionCount(collectionId: aorusCollection.id)\n"
                 "            if aorusFakeCount == 0 { return aorusCollection }\n"
@@ -14385,6 +14675,8 @@ def patch_fake_gifts(tg: Path) -> None:
                 print("FakeGifts: patched PeerInfoGiftsPaneNode (live collection tab icons)")
     else:
         print("FakeGifts: PeerInfoGiftsPaneNode.swift not found — skip collection thumbnails")
+
+    _patch_gift_reorder_menus(tg / "submodules/TelegramUI/Components/PeerInfo")
 
     # 10) Defense-in-depth for the resale price label. The gift cell formats the resale price via
     #     presentationStringsFormattedNumber(Int32(resellPrice), ...). A non-stars (TON) price is
@@ -14823,8 +15115,8 @@ private func aorusPinLocalGift(context: AccountContext, reference: StarGiftRefer
         return
     }
     var maxPinnedCount = 6
-    if let value = context.currentAppConfiguration.with({ $0 }).data?["stargifts_pinned_to_top_limit"] as? Double {
-        maxPinnedCount = Int(value)
+    if let value = context.currentAppConfiguration.with({ $0 }).data?["stargifts_pinned_to_top_limit"] as? Double, let limit = Int(exactly: value), limit >= 0 {
+        maxPinnedCount = limit
     }
     let strings = presentationData.strings
     func title(of gift: ProfileGiftsContext.State.StarGift) -> String {
@@ -14850,14 +15142,14 @@ private func aorusPinLocalGift(context: AccountContext, reference: StarGiftRefer
         guard let controller else {
             return
         }
-        // In the order the profile shows them: the local ones first, then Telegram's own.
+        // Use the same order as the profile's gift grid.
         let serverPinned = (state?.gifts ?? []).filter { gift in
             guard gift.pinnedToTop, let reference = gift.reference else {
                 return false
             }
             return !AorusFakeGiftsStore.contains(reference: reference)
         }
-        let pinned = (AorusFakeGiftsStore.pinnedProfileWrappers() + serverPinned).filter { $0.reference != nil }
+        let pinned = AorusFakeGiftsStore.mergeProfileGifts(local: AorusFakeGiftsStore.pinnedProfileWrappers(), server: serverPinned).filter { $0.reference != nil }
         if pinned.count < maxPinnedCount {
             guard AorusFakeGiftsStore.setPinned(reference: reference, true) else {
                 return
