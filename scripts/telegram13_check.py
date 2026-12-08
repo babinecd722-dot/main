@@ -90,6 +90,104 @@ precondition(root.tab(enabled: true, eligible: true) !== native)
     print("Telegram 13.5 exclusive channel tabs and native News eligibility passed")
 
 
+def check_max_channel_controls(tg, swiftc, work):
+    from telegram13_list_check import block
+
+    components = tg / "submodules/TelegramUI/Components"
+    panel = (components / "Chat/ChatChannelSubscriberInputPanelNode/Sources/ChatChannelSubscriberInputPanelNode.swift").read_text()
+    start = panel.index("        let aorusMaxChannelLayout = AorusMaxInterface.isEnabled")
+    routing = panel[start:panel.index("        var centerPanelItem:", start)]
+    routes = "        if !aorusMaxChannelLayout && !canJoinInaccessibleCommunityChat(interfaceState) {"
+    assert routes in panel
+    motion = (components / "News/NewsFeedSupport/Sources/NewsIslandMotion.swift").read_text()
+    geometry = "\n".join(block(motion, marker) for marker in (
+        "public enum NewsIslandMetrics", "public func aorusCenteredNewsIslandLimits",
+        "public func newsIslandWidth", "public func newsIslandCapsuleFrame", "public func newsIslandHitFrame",
+    ))
+    island = (components / "News/NewsChannelIsland/Sources/NewsChannelIslandView.swift").read_text()
+    width_layout = island[island.index("        let availableWidth = max(0.0, self.rightLimit - self.leftLimit)"):
+                          island.index("        let size = frame.size")]
+    scale = next(line for line in island.splitlines() if "let scale = self.aorusKeepsCentered" in line)
+    fixture = work / "MaxChannelControls.swift"
+    fixture.write_text('''
+import Foundation
+enum AorusMaxInterface { static var isEnabled = false }
+enum GlassControlGroupComponent {
+    enum Content { case icon(String) }
+    struct Item { let id: String; let content: Content; let action: () -> Void }
+}
+final class Panel {
+    var pressed: [String] = []
+    func suggestedPostPressed() { pressed.append("messages") }
+    func giftPressed() { pressed.append("gift") }
+    func helpPressed() { pressed.append("help") }
+    func layout(width: CGFloat, left: CGFloat, right: CGFloat, displaySuggestPost: Bool,
+                displayGift: Bool, displayHelp: Bool) -> (CGFloat, CGFloat, [String], [String]) {
+        var leftInset = left, rightInset = right
+''' + routing + r'''
+        for item in leftPanelItems + rightPanelItems { item.action() }
+        return (leftInset, rightInset, leftPanelItems.map(\.id), rightPanelItems.map(\.id))
+    }
+}
+''' + geometry + '''
+struct Island {
+    let bounds: CGRect, leftLimit: CGFloat, rightLimit: CGFloat, aorusKeepsCentered: Bool
+    let animatedWidth: CGFloat
+    func currentWidth(now: Double) -> CGFloat { animatedWidth }
+    func layout(now: Double, pressScale: CGFloat) -> (CGRect, CGFloat) {
+''' + width_layout + scale + '''
+        return (frame, scale)
+    }
+}
+let panel = Panel()
+for isMax in [false, true] {
+    AorusMaxInterface.isEnabled = isMax
+    let result = panel.layout(width: 350, left: 18, right: 38, displaySuggestPost: true, displayGift: true, displayHelp: false)
+    precondition(result.0 == (isMax ? 38 : 18) && result.1 == 38)
+    precondition(result.2 == (isMax ? ["gift"] : ["suggestPost", "gift"]))
+    precondition(result.3 == (isMax ? ["suggestPost"] : []))
+    precondition(panel.pressed == (isMax ? ["gift", "messages"] : ["messages", "gift"]))
+    panel.pressed.removeAll()
+}
+let sizes: [CGFloat] = [168, 268, 304, 382, 700]
+let sides: [(CGFloat, CGFloat)] = [(0, 0), (56, 0), (0, 56), (56, 56), (103, 56)]
+let animationWidths: [CGFloat] = [0, 90, 185, 260, 400]
+for width in sizes {
+    for (left, right) in sides {
+        let (minX, maxX) = aorusCenteredNewsIslandLimits(width: width, leftLimit: left, rightLimit: width - right)
+        for animatedWidth in animationWidths {
+            let island = Island(bounds: CGRect(x: 0, y: 0, width: width, height: 45), leftLimit: minX, rightLimit: maxX,
+                                aorusKeepsCentered: true, animatedWidth: animatedWidth)
+            let (frame, press) = island.layout(now: 0, pressScale: NewsIslandMetrics.pressScale)
+            precondition(abs(frame.midX - width * 0.5) < 0.001)
+            precondition(frame.width >= 0 && frame.width * press <= maxX - minX + 0.001)
+            let hit = newsIslandHitFrame(capsuleFrame: frame, leftLimit: minX, rightLimit: maxX)
+            precondition(hit.minX >= minX && hit.maxX <= maxX + 0.001)
+        }
+    }
+}
+''')
+    binary = work / "max-channel-controls"
+    subprocess.run([swiftc, "-warnings-as-errors", "-module-cache-path", str(work / "cache"),
+                    str(fixture), "-o", str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+    print("MAX channel controls: native callbacks, symmetric insets, 125 width and press cases passed")
+
+
+def check_max_tab_menu_reference(tg):
+    from telegram13_list_check import block
+
+    tab_bar = (tg / "submodules/TabBarUI/Sources/TabBarContollerNode.swift").read_text()
+    action = block(tab_bar, "private func aorusClassicContextAction(")
+    max_path = block(action, "        if AorusMaxInterface.isEnabled {")
+    assert "snapshot" not in max_path and "asyncAfter" not in max_path
+    assert "host.subviews.first" in max_path and "host.addSubview(anchor)" in max_path
+    assert "anchor.contentView.frame = anchor.bounds" in max_path
+    assert "anchor.isUserInteractionEnabled = false" in max_path and "anchor.accessibilityElementsHidden = true" in max_path
+    assert "self.contextAction(index, anchor, gesture)\n            return" in max_path
+    print("MAX tab menu references its live tab without copying or hiding the icon")
+
+
 def check_notification_expansion(tg, swiftc, work):
     from swift_protocol_conformance_check import matching_brace, strip_comments
 
@@ -605,6 +703,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="aorus-telegram13-") as directory:
         work = Path(directory)
         check_channel_tab_selection(args.telegram_source, args.swiftc, work)
+        check_max_channel_controls(args.telegram_source, args.swiftc, work)
+        check_max_tab_menu_reference(args.telegram_source)
         check_notification_expansion(args.telegram_source, args.swiftc, work)
         attachments = work / "AttachmentTests.swift"
         attachments.write_text(attachment_test_source(args.telegram_source))

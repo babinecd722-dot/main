@@ -215,8 +215,44 @@ def patch_wallpaper(tg: Path) -> None:
 # MARK: - Tab bar
 
 
+def patch_classic_tab_context(tg: Path) -> None:
+    path = tg / "submodules/TabBarUI/Sources/TabBarContollerNode.swift"
+    text = _read(path)
+    text = _edit(
+        text,
+        "    private func aorusClassicContextAction(index: Int, node: ContextExtractedContentContainingNode, gesture: ContextGesture) {\n"
+        "        guard node.isNodeLoaded, let snapshot = node.view.snapshotView(afterScreenUpdates: false) else {\n",
+        "    private func aorusClassicContextAction(index: Int, node: ContextExtractedContentContainingNode, gesture: ContextGesture) {\n"
+        "        if AorusMaxInterface.isEnabled {\n"
+        "            guard node.isNodeLoaded else { return }\n"
+        "            // Tab menus use a reference for positioning. Keep their empty anchor attached\n"
+        "            // to the live tab so moving or resizing the bar also moves the menu source.\n"
+        "            let host = node.view\n"
+        "            let anchor: ContextExtractedContentContainingView\n"
+        "            if let current = host.subviews.first(where: { $0 is ContextExtractedContentContainingView }) as? ContextExtractedContentContainingView {\n"
+        "                anchor = current\n"
+        "            } else {\n"
+        "                anchor = ContextExtractedContentContainingView(frame: host.bounds)\n"
+        "                anchor.isUserInteractionEnabled = false\n"
+        "                anchor.accessibilityElementsHidden = true\n"
+        "                anchor.autoresizingMask = [.flexibleWidth, .flexibleHeight]\n"
+        "                anchor.contentView.autoresizingMask = [.flexibleWidth, .flexibleHeight]\n"
+        "                host.addSubview(anchor)\n"
+        "            }\n"
+        "            anchor.frame = host.bounds\n"
+        "            anchor.contentView.frame = anchor.bounds\n"
+        "            anchor.contentRect = anchor.bounds\n"
+        "            self.contextAction(index, anchor, gesture)\n"
+        "            return\n"
+        "        }\n"
+        "        guard node.isNodeLoaded, let snapshot = node.view.snapshotView(afterScreenUpdates: false) else {\n",
+        "MAX tab menu uses the live tab's bounds",
+    )
+    path.write_text(text, encoding="utf-8")
+
 def patch_tab_bar(tg: Path) -> None:
     """MAX's tab animations (30pt, matching MAX's 28pt glyphs), and its four tabs: Contacts, Calls, Chats and Settings."""
+    patch_classic_tab_context(tg)
     path = tg / "submodules/TabBarUI/Sources/TabBarNode.swift"
     text = _read(path)
     text = _edit(
@@ -3388,16 +3424,58 @@ def patch_chat_header_buttons(tg: Path) -> None:
     )
     path.write_text(text, encoding="utf-8")
 
-    # Remove the duplicate bottom-right search loupe next to Join/Request-to-Join/Mute in channels
-    # while MAX is active (search lives strictly once in the header).
-    sub_panel = tg / "submodules/TelegramUI/Components/Chat/ChatChannelSubscriberInputPanelNode/Sources/ChatChannelSubscriberInputPanelNode.swift"
+    patch_channel_controls(tg)
+    print("MaxInterface: the chat header's avatar before the name, single search on channels, and MAX's call/menu actions")
+
+
+def patch_channel_controls(tg: Path) -> None:
+    components = tg / "submodules/TelegramUI/Components"
+    # Search lives in the header in MAX, leaving the trailing slot for channel messages.
+    sub_panel = components / "Chat/ChatChannelSubscriberInputPanelNode/Sources/ChatChannelSubscriberInputPanelNode.swift"
     sub_text = _read(sub_panel)
     sub_text = _edit(
         sub_text,
+        "        var leftPanelItems: [GlassControlGroupComponent.Item] = []\n"
+        "        if displaySuggestPost {\n"
+        "            leftPanelItems.append(GlassControlGroupComponent.Item(\n"
+        '                id: "suggestPost",\n'
+        '                content: .icon("Chat/Input/Accessory Panels/SuggestPost"),\n'
+        "                action: { [weak self] in\n"
+        "                    self?.suggestedPostPressed()\n"
+        "                }\n"
+        "            ))\n"
+        "        }\n",
+        "        let aorusMaxChannelLayout = AorusMaxInterface.isEnabled\n"
+        "        if aorusMaxChannelLayout {\n"
+        "            let safeInset = min(width * 0.5, max(leftInset, rightInset))\n"
+        "            leftInset = safeInset\n"
+        "            rightInset = safeInset\n"
+        "        }\n"
+        "        var leftPanelItems: [GlassControlGroupComponent.Item] = []\n"
+        "        var rightPanelItems: [GlassControlGroupComponent.Item] = []\n"
+        "        if displaySuggestPost {\n"
+        "            let messagesItem = GlassControlGroupComponent.Item(\n"
+        '                id: "suggestPost",\n'
+        '                content: .icon("Chat/Input/Accessory Panels/SuggestPost"),\n'
+        "                action: { [weak self] in\n"
+        "                    self?.suggestedPostPressed()\n"
+        "                }\n"
+        "            )\n"
+        "            if aorusMaxChannelLayout {\n"
+        "                rightPanelItems.append(messagesItem)\n"
+        "            } else {\n"
+        "                leftPanelItems.append(messagesItem)\n"
+        "            }\n"
+        "        }\n",
+        "MAX channel gifts and messages at opposite sides",
+    )
+    sub_text = _edit(
+        sub_text,
+        "        var rightPanelItems: [GlassControlGroupComponent.Item] = []\n"
         "        if !canJoinInaccessibleCommunityChat(interfaceState) {\n"
         "            rightPanelItems.append(GlassControlGroupComponent.Item(\n"
         "                id: \"search\",\n",
-        "        if !canJoinInaccessibleCommunityChat(interfaceState) && !AorusMaxInterface.isEnabled {\n"
+        "        if !aorusMaxChannelLayout && !canJoinInaccessibleCommunityChat(interfaceState) {\n"
         "            rightPanelItems.append(GlassControlGroupComponent.Item(\n"
         "                id: \"search\",\n",
         "MAX suppress duplicate bottom channel search loupe",
@@ -3413,12 +3491,123 @@ def patch_chat_header_buttons(tg: Path) -> None:
         "                    items: rightPanelItems,\n"
         "                    background: AorusOldInterface.isEnabled ? .aorusPlain(interfaceState.theme.chat.inputPanel.panelControlAccentColor) : .panel // AorusGram: old interface\n"
         "                ),\n"
-        "                centerAlignmentIfPossible: AorusMaxInterface.isEnabled\n"
+        "                aorusKeepsCenterAligned: aorusMaxChannelLayout\n"
         "            )),\n",
         "MAX keep channel Mute/Unmute button truly centered when right search loupe is hidden",
     )
+    sub_text = _edit(
+        sub_text,
+        "            islandView.update(\n"
+        "                content: islandContent,\n",
+        "            if aorusMaxChannelLayout {\n"
+        "                (leftLimit, rightLimit) = aorusCenteredNewsIslandLimits(width: panelFrame.width, leftLimit: leftLimit, rightLimit: rightLimit)\n"
+        "            }\n"
+        "            islandView.update(\n"
+        "                content: islandContent,\n",
+        "MAX News uses symmetric space between the edge buttons",
+    )
+    sub_text = _edit(
+        sub_text,
+        "                rightLimit: rightLimit,\n"
+        "                animated: !self.islandAppliesChangesImmediately\n",
+        "                rightLimit: rightLimit,\n"
+        "                aorusKeepsCentered: aorusMaxChannelLayout,\n"
+        "                animated: !self.islandAppliesChangesImmediately\n",
+        "MAX News stays centered during width changes",
+    )
     sub_panel.write_text(sub_text, encoding="utf-8")
-    print("MaxInterface: the chat header's avatar before the name, single search on channels, and MAX's call/menu actions")
+
+    path = components / "GlassControls/Sources/GlassControlPanel.swift"
+    text = _read(path)
+    text = _edit(text, "    public let centerAlignmentIfPossible: Bool\n",
+                 "    public let centerAlignmentIfPossible: Bool\n    private let aorusKeepsCenterAligned: Bool\n", "fixed center option")
+    text = _edit(text, "        centerAlignmentIfPossible: Bool = false,\n",
+                 "        centerAlignmentIfPossible: Bool = false,\n        aorusKeepsCenterAligned: Bool = false,\n", "fixed center initializer")
+    text = _edit(text, "        self.centerAlignmentIfPossible = centerAlignmentIfPossible\n",
+                 "        self.centerAlignmentIfPossible = centerAlignmentIfPossible\n        self.aorusKeepsCenterAligned = aorusKeepsCenterAligned\n", "store fixed center option")
+    text = _edit(text, "        if lhs.centerAlignmentIfPossible != rhs.centerAlignmentIfPossible {\n",
+                 "        if lhs.centerAlignmentIfPossible != rhs.centerAlignmentIfPossible || lhs.aorusKeepsCenterAligned != rhs.aorusKeepsCenterAligned {\n", "compare fixed center option")
+    text = _edit(text, "                if centralRightInset <= 48.0 && centralLeftInset <= 48.0 {\n",
+                 "                if component.aorusKeepsCenterAligned || (centralRightInset <= 48.0 && centralLeftInset <= 48.0) {\n", "reserve matching space for both edges")
+    text = _edit(text, "                if component.centerAlignmentIfPossible {\n",
+                 "                if component.aorusKeepsCenterAligned {\n"
+                 "                    centralItemFrameValue.origin.x = (availableSize.width - centralItemSize.width) * 0.5\n"
+                 "                } else if component.centerAlignmentIfPossible {\n", "place MAX channel actions on the axis")
+    text = _edit(text, "                let centralItemSize = centralItemComponent.update(\n",
+                 "                let preferredMinWidth = centralItem.minWidth ?? (centralItem.keepWide ? 165.0 : availableSize.height)\n"
+                 "                let centralItemSize = centralItemComponent.update(\n", "calculate center button minimum width")
+    text = _edit(text, "                        minWidth: centralItem.minWidth ?? (centralItem.keepWide ? 165.0 : availableSize.height),\n",
+                 "                        minWidth: component.aorusKeepsCenterAligned ? min(preferredMinWidth, maxCentralItemSize.width) : preferredMinWidth,\n", "fit center button within its own space")
+    path.write_text(text, encoding="utf-8")
+
+    path = components / "News/NewsFeedSupport/Sources/NewsIslandMotion.swift"
+    text = _read(path)
+    text = _edit(
+        text,
+        "/// The part of the capsule that takes touches:",
+        """/// Symmetric space around the panel midpoint, even when only one side action is visible.
+public func aorusCenteredNewsIslandLimits(width: CGFloat, leftLimit: CGFloat, rightLimit: CGFloat) -> (CGFloat, CGFloat) {
+    let inset = max(0.0, min(width * 0.5, max(leftLimit, width - rightLimit)))
+    return (inset, width - inset)
+}
+
+/// The part of the capsule that takes touches:""",
+        "MAX News centered limits helper",
+    )
+    path.write_text(text, encoding="utf-8")
+
+    path = components / "News/NewsChannelIsland/Sources/NewsChannelIslandView.swift"
+    text = _read(path)
+    text = _edit(text, "    private var rightLimit: CGFloat = 0.0\n",
+                 "    private var rightLimit: CGFloat = 0.0\n    private var aorusKeepsCentered = false\n", "MAX island configuration")
+    text = _edit(text, "rightLimit: CGFloat, animated: Bool = true) {",
+                 "rightLimit: CGFloat, aorusKeepsCentered: Bool = false, animated: Bool = true) {", "MAX island update option")
+    text = _edit(text, "        self.rightLimit = rightLimit\n",
+                 "        self.rightLimit = rightLimit\n        self.aorusKeepsCentered = aorusKeepsCentered\n", "store island placement policy")
+    text = _edit(
+        text,
+        "        let target = newsIslandWidth(labelWidth: self.incoming?.size.width ?? 0.0, available: rightLimit - leftLimit)\n",
+        "        let availableWidth = max(0.0, rightLimit - leftLimit)\n"
+        "        let preferredWidth = newsIslandWidth(labelWidth: self.incoming?.size.width ?? 0.0, available: availableWidth)\n"
+        "        let target = aorusKeepsCentered ? min(preferredWidth, availableWidth) : preferredWidth\n",
+        "MAX island never reserves room outside the centered slot",
+    )
+    text = _edit(
+        text,
+        "        let frame = newsIslandCapsuleFrame(boundsWidth: self.bounds.width, height: self.bounds.height, width: self.currentWidth(now: now), leftLimit: self.leftLimit, rightLimit: self.rightLimit)\n",
+        "        let availableWidth = max(0.0, self.rightLimit - self.leftLimit)\n"
+        "        let currentWidth = self.currentWidth(now: now)\n"
+        "        let width = self.aorusKeepsCentered ? max(0.0, min(currentWidth, availableWidth)) : currentWidth\n"
+        "        let frame = newsIslandCapsuleFrame(boundsWidth: self.bounds.width, height: self.bounds.height, width: width, leftLimit: self.leftLimit, rightLimit: self.rightLimit)\n",
+        "MAX island remains centered while its width animates",
+    )
+    text = _edit(
+        text,
+        "        let scale = self.currentScale(now: now)\n",
+        "        let pressScale = self.currentScale(now: now)\n"
+        "        let scale = self.aorusKeepsCentered && width > 0.0 ? min(pressScale, availableWidth / width) : pressScale\n",
+        "MAX island press stays clear of the corner actions",
+    )
+    text = _edit(
+        text,
+        "            let origin = CGPoint(x: floorToScreenPixels((size.width - label.size.width) * 0.5), y: floorToScreenPixels((size.height - label.lineHeight) * 0.5) - label.lineTop)\n"
+        "            label.layer.frame = CGRect(origin: origin, size: label.size)\n",
+        "            if self.aorusKeepsCentered {\n"
+        "                let labelWidth = max(0.0, size.width - 2.0 * NewsIslandMetrics.minLabelInset)\n"
+        "                let labelScale = label.size.width > 0.0 ? min(1.0, labelWidth / label.size.width) : 1.0\n"
+        "                let centeredY = floorToScreenPixels((size.height - label.lineHeight * labelScale) * 0.5)\n"
+        "                label.layer.position = CGPoint(x: size.width * 0.5, y: centeredY + (label.size.height * 0.5 - label.lineTop) * labelScale)\n"
+        "                if label.layer.transform.m11 != labelScale {\n"
+        "                    label.layer.setAffineTransform(CGAffineTransform(scaleX: labelScale, y: labelScale))\n"
+        "                }\n"
+        "            } else {\n"
+        "                if !CATransform3DIsIdentity(label.layer.transform) { label.layer.setAffineTransform(.identity) }\n"
+        "                let origin = CGPoint(x: floorToScreenPixels((size.width - label.size.width) * 0.5), y: floorToScreenPixels((size.height - label.lineHeight) * 0.5) - label.lineTop)\n"
+        "                label.layer.frame = CGRect(origin: origin, size: label.size)\n"
+        "            }\n",
+        "fit localized News labels inside the centered capsule",
+    )
+    path.write_text(text, encoding="utf-8")
 
 
 _MAX_INPUT_PANEL = """
