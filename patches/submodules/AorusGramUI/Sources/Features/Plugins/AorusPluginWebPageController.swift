@@ -77,11 +77,11 @@ final class AorusPluginWebPageController: ViewController {
     })();
     """
 
-    /// A deterministic UUID per plugin keeps cookies and logins across sessions for that plugin
-    /// alone, completely isolated from other plugins and the main app's default data store.
-    private static func websiteDataStore(for pluginId: String?) -> WKWebsiteDataStore {
-        if #available(iOS 17.0, *), let pluginId, !pluginId.isEmpty {
-            let digest = Array(SHA256.hash(data: Data(("aorusgram.plugin.webstore.v1:" + pluginId).utf8)))
+    /// Keep a plug-in's browser login in the Telegram account that opened it.
+    private static func websiteDataStore(pluginId: String, accountId: Int64) -> WKWebsiteDataStore {
+        if #available(iOS 17.0, *), !pluginId.isEmpty {
+            let identity = "aorusgram.plugin.webstore.v2:\(accountId):\(pluginId)"
+            let digest = Array(SHA256.hash(data: Data(identity.utf8)))
             let uuid = UUID(uuid: (
                 digest[0], digest[1], digest[2], digest[3],
                 digest[4], digest[5],
@@ -94,9 +94,9 @@ final class AorusPluginWebPageController: ViewController {
         return WKWebsiteDataStore.nonPersistent()
     }
 
-    private static func makeConfiguration(pluginId: String?) -> WKWebViewConfiguration {
+    private static func makeConfiguration(pluginId: String, accountId: Int64) -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = websiteDataStore(for: pluginId)
+        configuration.websiteDataStore = websiteDataStore(pluginId: pluginId, accountId: accountId)
         configuration.allowsInlineMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = []
         // The web view's own user agent ends at "Mobile/15E148", which a good many sites read
@@ -126,12 +126,14 @@ final class AorusPluginWebPageController: ViewController {
         return host == "t.me" || host == "telegram.me" || host == "telegram.dog"
     }
 
-    private let pluginId: String?
+    private let pluginId: String
+    private let accountId: Int64
 
-    init(presentationData: PresentationData, url: URL, pluginId: String? = nil, openTelegramLink: @escaping (URL) -> Void) {
+    init(presentationData: PresentationData, url: URL, pluginId: String, accountId: Int64, openTelegramLink: @escaping (URL) -> Void) {
         self.presentationData = presentationData
         self.initialURL = url
         self.pluginId = pluginId
+        self.accountId = accountId
         self.openTelegramLink = openTelegramLink
         super.init(navigationBarPresentationData: NavigationBarPresentationData(presentationData: presentationData))
         self.statusBar.statusBarStyle = presentationData.theme.rootController.statusBarStyle.style
@@ -202,7 +204,7 @@ final class AorusPluginWebPageController: ViewController {
         displayNode = ViewControllerTracingNode()
         displayNode.backgroundColor = pageBackground
 
-        let configuration = Self.makeConfiguration(pluginId: self.pluginId)
+        let configuration = Self.makeConfiguration(pluginId: self.pluginId, accountId: self.accountId)
         if isTab {
             // A tab's page loads before anyone opens it, so that its count is there. It may
             // not start sound or video on its own while nobody is looking.

@@ -1589,7 +1589,7 @@ private final class AorusPluginTelegramHost: AorusPluginHostServices {
                 return
             }
             let presentationData = self.context.sharedContext.currentPresentationData.with { $0 }
-            let page = AorusPluginWebPageController(presentationData: presentationData, url: parsed, pluginId: pluginId, openTelegramLink: { [weak self] link in
+            let page = AorusPluginWebPageController(presentationData: presentationData, url: parsed, pluginId: pluginId, accountId: self.context.account.id.int64, openTelegramLink: { [weak self] link in
                 self?.pluginOpenTelegramLink(pluginId, url: link.absoluteString, completion: { _ in })
             })
             navigation.pushViewController(page)

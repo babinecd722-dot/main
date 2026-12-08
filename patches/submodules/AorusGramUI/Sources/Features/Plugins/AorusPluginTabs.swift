@@ -116,7 +116,7 @@ public final class AorusPluginTabHost {
         }
         guard let value = tab.url, let url = URL(string: value), let host = url.host,
               !AorusPluginSandbox.isBlocked(host: host) else { return nil }
-        let controller = AorusPluginWebPageController(presentationData: presentationData, url: url, pluginId: pluginId, openTelegramLink: { [weak self] link in
+        let controller = AorusPluginWebPageController(presentationData: presentationData, url: url, pluginId: pluginId, accountId: context.account.id.int64, openTelegramLink: { [weak self] link in
             guard AorusPluginRuntimeManager.shared.isPermissionGranted(.openChats, pluginId: pluginId) else { return }
             self?.openTelegramLink(link)
         })

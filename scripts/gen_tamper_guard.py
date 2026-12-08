@@ -61,7 +61,6 @@ SYSTEM_PREFIXES = ["/System/", "/usr/lib/", "/private/preboot/"]
 # as tampering added one to the persistent counter on each launch of a legitimate install,
 # and three launches switched every feature off for good under an active subscription.
 PTRACE = "ptrace"
-FRIDA_LOOPBACK = "127.0.0.1"
 # UserDefaults keys are duplicated from their canonical definitions; the cross-module
 # mirror still needs the literal value, but it no longer sits in cleartext.
 
@@ -154,7 +153,6 @@ public final class AorusSessionMetrics {
     parts.append("")
     parts.append(f"    private static let sandboxPrefix: [UInt8] = {obf(SANDBOX_PREFIX)}")
     parts.append(f"    private static let ptraceSym: [UInt8] = {obf(PTRACE)}")
-    parts.append(f"    private static let loopback: [UInt8] = {obf(FRIDA_LOOPBACK)}")
     parts.append('''
     // MARK: - Run all checks
 
@@ -168,8 +166,6 @@ public final class AorusSessionMetrics {
         sampleFrameworks()
         sampleBindings()
         sampleAttach()
-        sampleIntegrity()
-        samplePort()
     }
 
     private func sampleStorage() {
@@ -239,11 +235,6 @@ public final class AorusSessionMetrics {
 
     private func sampleBindings() {
         #if !targetEnvironment(simulator)
-        #if canImport(AorusSecCore)
-        if aorus_sec_probe_hooks() != 0 {
-            mark(); flag(9); return
-        }
-        #endif
         let pairs: [(String, String)] = [
             ("NSUserDefaults", "boolForKey:"),
             ("NSFileManager",  "fileExistsAtPath:"),
@@ -295,55 +286,6 @@ public final class AorusSessionMetrics {
         guard sysctl(&mib, 4, &info, &size, nil, 0) == 0 else { return }
         if info.kp_proc.p_flag & P_TRACED != 0 {
             mark(); flag(10)
-        }
-        #endif
-    }
-
-    private func sampleIntegrity() {
-        #if canImport(AorusSecCore) && !targetEnvironment(simulator)
-        if aorus_sec_verify_integrity() != 0 {
-            mark(); flag(12)
-        }
-        #endif
-    }
-
-    private func samplePort() {
-        #if !targetEnvironment(simulator)
-        DispatchQueue.global(qos: .background).async { [weak self] in
-            #if canImport(AorusSecCore)
-            if aorus_sec_probe_loopback_port(27042, 150) != 0 {
-                self?.mark(); self?.flag(11)
-            }
-            #else
-            var addr = sockaddr_in()
-            addr.sin_family = sa_family_t(AF_INET)
-            addr.sin_port = CFSwapInt16HostToBig(27042)
-            addr.sin_addr.s_addr = inet_addr(Self.s(Self.loopback))
-            let sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
-            guard sock >= 0 else { return }
-            defer { close(sock) }
-            let fl = fcntl(sock, F_GETFL, 0)
-            guard fl >= 0, fcntl(sock, F_SETFL, fl | O_NONBLOCK) >= 0 else { return }
-            let ok = withUnsafePointer(to: &addr) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    connect(sock, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-                }
-            }
-            if ok == 0 {
-                self?.mark(); self?.flag(11)
-                return
-            }
-            if errno == EINPROGRESS {
-                var pfd = pollfd(fd: sock, events: Int16(POLLOUT), revents: 0)
-                if poll(&pfd, 1, 150) > 0 {
-                    var soErr: Int32 = 0
-                    var len = socklen_t(MemoryLayout<Int32>.size)
-                    if getsockopt(sock, SOL_SOCKET, SO_ERROR, &soErr, &len) == 0 && soErr == 0 {
-                        self?.mark(); self?.flag(11)
-                    }
-                }
-            }
-            #endif
         }
         #endif
     }

@@ -23,35 +23,43 @@ public enum AorusSessionFileFailure: Error {
 
 public enum AorusSessionFileReader {
     private static let authKeySize = 256
+    private struct SQLiteReadFailure: Error {
+        let code: Int32
+    }
 
     // MARK: - SQLite session files
 
     /// A Telethon or Pyrogram `.session`. Which one it is comes from the columns it has.
     public static func readSessionFile(url: URL) throws -> AorusImportedSession {
-        // Read from a copy: the picker hands over a file that may still be in place, and SQLite
-        // wants to open its journal beside it.
-        var database: OpaquePointer?
-        let openStatus = sqlite3_open_v2(url.path, &database, SQLITE_OPEN_READONLY, nil)
-        if openStatus != SQLITE_OK || database == nil {
-            if let database {
-                sqlite3_close(database)
+        // SQLite can defer reading the header and opening WAL state until its first query.
+        // A standalone app-owned copy can use immutable mode when locking is unavailable.
+        do {
+            return try readDatabase(path: url.path, flags: SQLITE_OPEN_READONLY)
+        } catch let failure as SQLiteReadFailure {
+            let primary = failure.code & 0xff
+            guard primary == SQLITE_READONLY || primary == SQLITE_CANTOPEN,
+                  !FileManager.default.fileExists(atPath: url.path + "-wal") else {
+                throw AorusSessionFileFailure.unreadable
             }
-            database = nil
             var components = URLComponents()
             components.scheme = "file"
             components.path = url.path
             components.queryItems = [URLQueryItem(name: "immutable", value: "1")]
-            guard let uri = components.string,
-                  sqlite3_open_v2(uri, &database, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK,
-                  database != nil else {
-                if let database {
-                    sqlite3_close(database)
-                }
+            guard let uri = components.string else { throw AorusSessionFileFailure.unreadable }
+            do {
+                return try readDatabase(path: uri, flags: SQLITE_OPEN_READONLY | SQLITE_OPEN_URI)
+            } catch is SQLiteReadFailure {
                 throw AorusSessionFileFailure.unreadable
             }
         }
-        guard let database else {
-            throw AorusSessionFileFailure.unreadable
+    }
+
+    private static func readDatabase(path: String, flags: Int32) throws -> AorusImportedSession {
+        var handle: OpaquePointer?
+        let opened = sqlite3_open_v2(path, &handle, flags, nil)
+        guard opened == SQLITE_OK, let database = handle else {
+            if let handle { sqlite3_close(handle) }
+            throw SQLiteReadFailure(code: opened)
         }
         defer {
             sqlite3_close(database)
@@ -59,14 +67,19 @@ public enum AorusSessionFileReader {
 
         var columns: Set<String> = []
         var info: OpaquePointer?
-        if sqlite3_prepare_v2(database, "PRAGMA table_info(sessions);", -1, &info, nil) == SQLITE_OK {
-            while sqlite3_step(info) == SQLITE_ROW {
+        do {
+            defer { sqlite3_finalize(info) }
+            let prepared = sqlite3_prepare_v2(database, "PRAGMA table_info(sessions);", -1, &info, nil)
+            guard prepared == SQLITE_OK else { throw SQLiteReadFailure(code: prepared) }
+            var result = sqlite3_step(info)
+            while result == SQLITE_ROW {
                 if let name = sqlite3_column_text(info, 1).map({ String(cString: $0) }) {
                     columns.insert(name)
                 }
+                result = sqlite3_step(info)
             }
+            guard result == SQLITE_DONE else { throw SQLiteReadFailure(code: result) }
         }
-        sqlite3_finalize(info)
         guard columns.contains("auth_key"), columns.contains("dc_id") else {
             throw AorusSessionFileFailure.unsupported
         }
@@ -82,10 +95,14 @@ public enum AorusSessionFileReader {
         defer {
             sqlite3_finalize(statement)
         }
-        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK, sqlite3_step(statement) == SQLITE_ROW else {
-            throw AorusSessionFileFailure.noSession
+        let prepared = sqlite3_prepare_v2(database, sql, -1, &statement, nil)
+        guard prepared == SQLITE_OK else { throw SQLiteReadFailure(code: prepared) }
+        let result = sqlite3_step(statement)
+        if result == SQLITE_DONE { throw AorusSessionFileFailure.noSession }
+        guard result == SQLITE_ROW else { throw SQLiteReadFailure(code: result) }
+        guard let dcId = Int32(exactly: sqlite3_column_int64(statement, 0)) else {
+            throw AorusSessionFileFailure.unsupported
         }
-        let dcId = Int32(sqlite3_column_int(statement, 0))
         guard let keyBytes = sqlite3_column_blob(statement, 1) else {
             throw AorusSessionFileFailure.noSession
         }

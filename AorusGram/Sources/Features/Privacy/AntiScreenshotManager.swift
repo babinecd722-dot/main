@@ -90,12 +90,17 @@ public final class AntiScreenshotManager {
                        name: UIScreen.capturedDidChangeNotification, object: nil)
         nc.addObserver(self, selector: #selector(orientationDidChange),
                        name: UIDevice.orientationDidChangeNotification, object: nil)
+        nc.addObserver(self, selector: #selector(captureDidChange),
+                       name: UIWindow.didBecomeVisibleNotification, object: nil)
+        nc.addObserver(self, selector: #selector(captureDidChange),
+                       name: UIWindow.didBecomeHiddenNotification, object: nil)
         retryCount = 0
         failedInstalls = 0
         startIntegrityTimer()
         // A settings toggle happens with an existing key window, so install in
         // the same run-loop turn. The bounded retry remains for early startup.
         verifyAndInstall()
+        updateCover()
     }
 
     public func disable() {
@@ -158,7 +163,11 @@ public final class AntiScreenshotManager {
     }
 
     @objc private func captureDidChange() {
-        updateCover()
+        if Thread.isMainThread {
+            updateCover()
+        } else {
+            DispatchQueue.main.async { [weak self] in self?.updateCover() }
+        }
     }
 
     @objc private func orientationDidChange() {
@@ -253,9 +262,9 @@ public final class AntiScreenshotManager {
             failedInstalls = 0
             if isProtectionUnavailable {
                 isProtectionUnavailable = false
-                updateCover()
                 startIntegrityTimer()
             }
+            updateCover()
             return
         }
         // The canvas would not show the app where it belongs. The app stays as iOS draws it,
@@ -385,8 +394,8 @@ public final class AntiScreenshotManager {
         brandingView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         vc.view = brandingView
         brand.rootViewController = vc
-        brand.isHidden = false
         brandingWindow = brand
+        brand.isHidden = false
         return true
     }
 
@@ -413,19 +422,17 @@ public final class AntiScreenshotManager {
 
     // MARK: - Cover
 
-    /// While the protection is unavailable: the branding over every visible app window while
-    /// the screen is recorded or mirrored, and while the app is leaving the screen, so neither
-    /// the main window nor modal sheets leak into the app switcher or capture.
+    /// Cover visible windows outside the secure canvas during recording and app switching.
     private func updateCover() {
-        let wanted = isEnabled && isProtectionUnavailable && (isResigning || screenIsCaptured())
-        guard wanted else {
-            for view in covers.values {
-                view.removeFromSuperview()
+        let targetWindows: [UIWindow]
+        if isEnabled {
+            let secureWindow = protectedField?.window
+            targetWindows = visibleAppWindows().filter {
+                $0 !== secureWindow && (isResigning || screenIsCaptured(in: $0))
             }
-            covers.removeAll()
-            return
+        } else {
+            targetWindows = []
         }
-        let targetWindows = visibleAppWindows()
         let activeIds = Set(targetWindows.map { ObjectIdentifier($0) })
         for (id, view) in covers where !activeIds.contains(id) {
             view.removeFromSuperview()
@@ -453,14 +460,11 @@ public final class AntiScreenshotManager {
         }
     }
 
-    private func screenIsCaptured() -> Bool {
-        let windows = visibleAppWindows()
-        if #available(iOS 17.0, *) {
-            if windows.contains(where: { $0.traitCollection.sceneCaptureState == .active }) {
-                return true
-            }
+    private func screenIsCaptured(in window: UIWindow) -> Bool {
+        if #available(iOS 17.0, *), window.traitCollection.sceneCaptureState == .active {
+            return true
         }
-        return windows.contains(where: { $0.windowScene?.screen.isCaptured ?? false })
+        return window.windowScene?.screen.isCaptured ?? false
     }
 
     // MARK: - Helpers

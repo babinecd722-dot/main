@@ -210,7 +210,6 @@ static void sec_sha256_update(sec_sha256_ctx *ctx, const uint8_t *data, size_t l
         return;
     }
     ctx->bitlen += (uint64_t)len * 8ULL;
-    size_t i = 0;
     if (ctx->buflen > 0) {
         size_t take = 64 - ctx->buflen;
         if (take > len) {
@@ -218,19 +217,22 @@ static void sec_sha256_update(sec_sha256_ctx *ctx, const uint8_t *data, size_t l
         }
         memcpy(ctx->buf + ctx->buflen, data, take);
         ctx->buflen += take;
-        i += take;
-        if (ctx->buflen == 64) {
-            sec_sha256_transform(ctx, ctx->buf);
-            ctx->buflen = 0;
+        if (ctx->buflen < 64) {
+            return;
         }
+        sec_sha256_transform(ctx, ctx->buf);
+        ctx->buflen = 0;
+        data += take;
+        len -= take;
     }
-    while (i + 64 <= len) {
-        sec_sha256_transform(ctx, data + i);
-        i += 64;
+    while (len >= 64) {
+        sec_sha256_transform(ctx, data);
+        data += 64;
+        len -= 64;
     }
-    if (i < len) {
-        ctx->buflen = len - i;
-        memcpy(ctx->buf, data + i, ctx->buflen);
+    if (len != 0) {
+        memcpy(ctx->buf, data, len);
+        ctx->buflen = len;
     }
 }
 
@@ -497,7 +499,9 @@ uint32_t aorus_sec_probe_trace(void) {
     arm_debug_state64_t dbg;
     memset(&dbg, 0, sizeof(dbg));
     mach_msg_type_number_t dbg_count = ARM_DEBUG_STATE64_COUNT;
-    kr = thread_get_state(mach_thread_self(), ARM_DEBUG_STATE64, (thread_state_t)&dbg, &dbg_count);
+    mach_port_t thread = mach_thread_self();
+    kr = thread_get_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&dbg, &dbg_count);
+    mach_port_deallocate(mach_task_self(), thread);
     if (kr == KERN_SUCCESS) {
         for (int i = 0; i < 16; ++i) {
             if ((dbg.__bcr[i] & 1ULL) != 0 || (dbg.__wcr[i] & 1ULL) != 0) {
@@ -508,9 +512,11 @@ uint32_t aorus_sec_probe_trace(void) {
     }
 #endif
 #endif
-    if (flags != 0) {
-        atomic_fetch_or(&g_fault_latch, flags);
+    // A crash handler can own an exception port on an otherwise clean process.
+    if ((flags & (AORUS_TRACE_SYSCTL | AORUS_TRACE_HW_DEBUG)) == 0) {
+        return 0;
     }
+    atomic_fetch_or(&g_fault_latch, flags);
     return flags;
 }
 
@@ -982,10 +988,8 @@ int aorus_sec_verify_objc_imp_in_app(const char *class_name, const char *selecto
         return 0;
     }
     const void *imp_ptr = sec_strip_ptr((const void *)imp);
-    if (sec_is_arm64_trampoline(imp_ptr)) {
-        atomic_fetch_or(&g_fault_latch, AORUS_HOOK_OBJC_IMP << 4);
-        return 0;
-    }
+    // Swift can emit a legitimate ObjC forwarding thunk. Its instructions are
+    // covered by the image seal; here only verify where the runtime points.
     Dl_info imp_info, self_info;
     if (dladdr(imp_ptr, &imp_info) == 0 || dladdr((const void *)&aorus_sec_verify_objc_imp_in_app, &self_info) == 0) {
         atomic_fetch_or(&g_fault_latch, AORUS_HOOK_OBJC_IMP << 4);

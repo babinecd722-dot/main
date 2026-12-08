@@ -102,7 +102,6 @@ public final class AorusSessionMetrics {
 
     private static let sandboxPrefix: [UInt8] = [0x74, 0xd6, 0x4f, 0x98, 0x02, 0xf3, 0xbc, 0x6b, 0x0e, 0x93, 0x0e, 0x2d, 0x48]
     private static let ptraceSym: [UInt8] = [0x2b, 0xd2, 0x4f, 0x90, 0x17, 0xf7]
-    private static let loopback: [UInt8] = [0x6a, 0x94, 0x0a, 0xdf, 0x44, 0xbc, 0xf8, 0x20, 0x10]
 
     // MARK: - Run all checks
 
@@ -116,8 +115,6 @@ public final class AorusSessionMetrics {
         sampleFrameworks()
         sampleBindings()
         sampleAttach()
-        sampleIntegrity()
-        samplePort()
     }
 
     private func sampleStorage() {
@@ -187,11 +184,6 @@ public final class AorusSessionMetrics {
 
     private func sampleBindings() {
         #if !targetEnvironment(simulator)
-        #if canImport(AorusSecCore)
-        if aorus_sec_probe_hooks() != 0 {
-            mark(); flag(9); return
-        }
-        #endif
         let pairs: [(String, String)] = [
             ("NSUserDefaults", "boolForKey:"),
             ("NSFileManager",  "fileExistsAtPath:"),
@@ -243,55 +235,6 @@ public final class AorusSessionMetrics {
         guard sysctl(&mib, 4, &info, &size, nil, 0) == 0 else { return }
         if info.kp_proc.p_flag & P_TRACED != 0 {
             mark(); flag(10)
-        }
-        #endif
-    }
-
-    private func sampleIntegrity() {
-        #if canImport(AorusSecCore) && !targetEnvironment(simulator)
-        if aorus_sec_verify_integrity() != 0 {
-            mark(); flag(12)
-        }
-        #endif
-    }
-
-    private func samplePort() {
-        #if !targetEnvironment(simulator)
-        DispatchQueue.global(qos: .background).async { [weak self] in
-            #if canImport(AorusSecCore)
-            if aorus_sec_probe_loopback_port(27042, 150) != 0 {
-                self?.mark(); self?.flag(11)
-            }
-            #else
-            var addr = sockaddr_in()
-            addr.sin_family = sa_family_t(AF_INET)
-            addr.sin_port = CFSwapInt16HostToBig(27042)
-            addr.sin_addr.s_addr = inet_addr(Self.s(Self.loopback))
-            let sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
-            guard sock >= 0 else { return }
-            defer { close(sock) }
-            let fl = fcntl(sock, F_GETFL, 0)
-            guard fl >= 0, fcntl(sock, F_SETFL, fl | O_NONBLOCK) >= 0 else { return }
-            let ok = withUnsafePointer(to: &addr) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    connect(sock, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-                }
-            }
-            if ok == 0 {
-                self?.mark(); self?.flag(11)
-                return
-            }
-            if errno == EINPROGRESS {
-                var pfd = pollfd(fd: sock, events: Int16(POLLOUT), revents: 0)
-                if poll(&pfd, 1, 150) > 0 {
-                    var soErr: Int32 = 0
-                    var len = socklen_t(MemoryLayout<Int32>.size)
-                    if getsockopt(sock, SOL_SOCKET, SO_ERROR, &soErr, &len) == 0 && soErr == 0 {
-                        self?.mark(); self?.flag(11)
-                    }
-                }
-            }
-            #endif
         }
         #endif
     }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import os
 import re
 import shutil
@@ -25,7 +26,6 @@ def _inject_dummy_ci_secrets(tg: Path) -> None:
         assert marker in text, f"Missing marker {marker} in {rel}"
         p.write_text(text.replace(marker, enc, 1), encoding="utf-8")
 
-    import hashlib
     patch_file(
         "submodules/AorusGram/Sources/Features/Subscription/LicenseKeyProvider.swift",
         "/*__AORUS_LICENSE_KEY_OBFUSCATED__*/",
@@ -78,29 +78,39 @@ def main() -> int:
         lib.aorus_sec_decode_blob.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint64, ctypes.c_char_p]
         lib.aorus_sec_decode_blob.restype = None
 
+        def decode(arr_str: str, nonce_hex: str) -> bytes:
+            encoded = bytes(int(x.strip(), 0) for x in arr_str.split(",") if x.strip())
+            output = ctypes.create_string_buffer(len(encoded))
+            lib.aorus_sec_decode_blob(encoded, len(encoded), int(nonce_hex, 16), output)
+            return output.raw
+
         # Verify SubscriptionConfig's 4 split pubkey shards decrypt via C back to exact Ed25519 pubkey!
         sub_cfg = (tg / "submodules/AorusGram/Sources/Features/Subscription/SubscriptionConfig.swift").read_text(encoding="utf-8")
         decode_bytes_calls = re.findall(r"decodeBytes\(\[([^\]]+)\],\s*nonce:\s*0x([0-9a-fA-F]+)\)", sub_cfg)
         assert len(decode_bytes_calls) == 4, f"Expected 4 pubkey shards, got {len(decode_bytes_calls)}"
         reassembled = bytearray()
         for arr_str, nonce_hex in decode_bytes_calls:
-            enc = bytes(int(x.strip(), 0) for x in arr_str.split(",") if x.strip())
-            out_buf = ctypes.create_string_buffer(len(enc))
-            lib.aorus_sec_decode_blob(enc, len(enc), int(nonce_hex, 16), out_buf)
-            reassembled.extend(out_buf.raw)
+            reassembled.extend(decode(arr_str, nonce_hex))
         assert reassembled.hex() == "ae648741a012a36c991fdf4680742c68bdf1722c1693b3781c4daa08a8c49196", (
             f"Pubkey roundtrip mismatch: {reassembled.hex()}"
         )
 
-        # Verify LicenseKeyProvider re-sealed key decrypts via C back to exact injected secret!
-        lkp = (tg / "submodules/AorusGram/Sources/Features/Subscription/LicenseKeyProvider.swift").read_text(encoding="utf-8")
-        m_b = re.search(r"obfuscated:\s*\[UInt8\]\s*=\s*\[([^\]]+)\]", lkp)
-        m_n = re.search(r"blobNonce:\s*UInt64\s*=\s*0x([0-9a-fA-F]+)", lkp)
-        assert m_b and m_n
-        enc_k = bytes(int(x.strip(), 0) for x in m_b.group(1).split(",") if x.strip())
-        out_k = ctypes.create_string_buffer(len(enc_k))
-        lib.aorus_sec_decode_blob(enc_k, len(enc_k), int(m_n.group(1), 16), out_k)
-        assert out_k.raw == b"0123456789abcdef0123456789abcdef", f"LicenseKey roundtrip mismatch: {out_k.raw!r}"
+        subscription = tg / "submodules/AorusGram/Sources/Features/Subscription"
+        for provider, expected in (
+            ("LicenseKeyProvider.swift", b"0123456789abcdef0123456789abcdef"),
+            ("AorusBuildKeyProvider.swift", b"fedcba9876543210fedcba9876543210"),
+        ):
+            source = (subscription / provider).read_text(encoding="utf-8")
+            encoded = re.search(r"obfuscated:\s*\[UInt8\]\s*=\s*\[([^\]]+)\]", source)
+            nonce = re.search(r"blobNonce:\s*UInt64\s*=\s*0x([0-9a-fA-F]+)", source)
+            assert encoded and nonce, provider
+            assert decode(encoded.group(1), nonce.group(1)) == expected, provider
+        assert "static let sendsBuildHeaders = false" in (subscription / "AorusBuildKeyProvider.swift").read_text()
+
+        fingerprint = (subscription / "DeviceFingerprint.swift").read_text(encoding="utf-8")
+        salt = re.findall(r"decodeBytes\(\[([^\]]+)\],\s*nonce:\s*0x([0-9a-fA-F]+)\)", fingerprint)
+        assert len(salt) == 1
+        assert hashlib.sha256(decode(*salt[0])).hexdigest() == "4cab783110fe9bebd44dc89153303533c819e4ad9d148e2b26f1628cd4d3be25"
 
         # 2. Scan ALL obfuscated Swift files (stripping comments) for ZERO forbidden plaintext leaks!
         forbidden = [

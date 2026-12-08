@@ -29,11 +29,13 @@ public enum AorusBadge {
     private static let snapshotRevisionKey = "aorusgram_server_badges_revision_v1"
     private static let snapshotServerNowKey = "aorusgram_server_badges_server_now_v1"
     private static let snapshotStoredAtKey = "aorusgram_server_badges_stored_at_v1"
+    private static var snapshotGeneration: UInt64 = 0
     /// A roster this old stops being honoured. A revoke must not be defeatable by
     /// keeping the device off the network; the roster is cosmetic, so losing it while
     /// genuinely offline for a week costs nothing and it returns on the next fetch.
     private static let maximumSnapshotAge: TimeInterval = 7 * 24 * 60 * 60
     private static let registryLock = NSLock()
+    private static var assignmentsCache: (roster: [String: Any], own: [String: Any])?
 
     // Replace, never merge, the signed assignment for one account. This ensures a
     // server-side revoke disappears on the next successful license response.
@@ -71,6 +73,12 @@ public enum AorusBadge {
         return NSArray(array: [left]).isEqual(to: [right])
     }
 
+    public static func serverBadgeSnapshotGeneration() -> UInt64 {
+        registryLock.lock()
+        defer { registryLock.unlock() }
+        return snapshotGeneration
+    }
+
     // Replace the complete signed roster in one critical section. The current
     // account's /check or /bootstrap assignment lives in a separate overlay and
     // therefore remains authoritative even when a snapshot arrives concurrently.
@@ -78,7 +86,8 @@ public enum AorusBadge {
     public static func replaceServerBadgeSnapshot(
         _ badges: [Int64: [(String, Int64?)]],
         serverNow: Int64,
-        revision: Int64
+        revision: Int64,
+        generation: UInt64
     ) -> Bool {
         guard serverNow > 0, revision >= 0 else { return false }
         var snapshot: [String: Any] = [:]
@@ -91,6 +100,10 @@ public enum AorusBadge {
         }
 
         registryLock.lock()
+        guard generation == snapshotGeneration else {
+            registryLock.unlock()
+            return false
+        }
         let defaults = UserDefaults.standard
         // Ordering is by the SERVER CLOCK first, and `revision` only breaks a tie within
         // the same second.
@@ -137,6 +150,7 @@ public enum AorusBadge {
 
     public static func clearServerBadgeSnapshot() {
         registryLock.lock()
+        snapshotGeneration &+= 1
         let defaults = UserDefaults.standard
         discardSnapshot(defaults: defaults)
         defaults.removeObject(forKey: selfBadgeRegistryKey)
@@ -159,13 +173,15 @@ public enum AorusBadge {
     /// measured from the upgrade. A stamp far in the future is a clock that has been
     /// moved, and is treated as stale rather than trusted indefinitely.
     private static func expireStaleSnapshot(defaults: UserDefaults) -> Bool {
-        guard defaults.dictionary(forKey: badgeRegistryKey) != nil else { return false }
         let now = Date().timeIntervalSince1970
         guard let storedAt = defaults.object(forKey: snapshotStoredAtKey) as? NSNumber else {
+            if let assignmentsCache, assignmentsCache.roster.isEmpty { return false }
+            guard defaults.object(forKey: badgeRegistryKey) != nil else { return false }
             defaults.set(now, forKey: snapshotStoredAtKey)
             return false
         }
-        guard abs(now - storedAt.doubleValue) > maximumSnapshotAge else { return false }
+        let age = now - storedAt.doubleValue
+        guard !age.isFinite || abs(age) > maximumSnapshotAge else { return false }
         discardSnapshot(defaults: defaults)
         return true
     }
@@ -208,6 +224,7 @@ public enum AorusBadge {
     private static func rebuildVerifiedRegistry(defaults: UserDefaults) {
         let snapshot = defaults.dictionary(forKey: badgeRegistryKey) ?? [:]
         let own = defaults.dictionary(forKey: selfBadgeRegistryKey) ?? [:]
+        assignmentsCache = (snapshot, own)
         var verified: [String: Any] = [:]
 
         for (peerId, rawAssignments) in snapshot {
@@ -242,7 +259,8 @@ public enum AorusBadge {
            serverNow > 0 {
             let elapsed = wallNow - storedAt
             if elapsed >= 0 && elapsed <= maximumSnapshotAge {
-                return serverNow + Int64(elapsed)
+                let estimate = serverNow.addingReportingOverflow(Int64(elapsed))
+                return estimate.overflow ? Int64.max : estimate.partialValue
             }
             return max(serverNow, Int64(wallNow))
         }
@@ -253,19 +271,13 @@ public enum AorusBadge {
         registryLock.lock()
         let defaults = UserDefaults.standard
         let discarded = expireStaleSnapshot(defaults: defaults)
-        if discarded {
+        if discarded || assignmentsCache == nil {
             rebuildVerifiedRegistry(defaults: defaults)
         }
         let now = serverAnchoredNow(defaults: defaults)
-        let result: [String: Any]
-        if let own = defaults.dictionary(forKey: selfBadgeRegistryKey),
-           let assignments = own[String(id)] as? [String: Any] {
-            result = assignments
-        } else if let roster = defaults.dictionary(forKey: badgeRegistryKey)?[String(id)] as? [String: Any] {
-            result = roster
-        } else {
-            result = [:]
-        }
+        let key = String(id)
+        let result = (assignmentsCache?.own[key] as? [String: Any])
+            ?? (assignmentsCache?.roster[key] as? [String: Any]) ?? [:]
         registryLock.unlock()
         if discarded {
             notifyChanged()

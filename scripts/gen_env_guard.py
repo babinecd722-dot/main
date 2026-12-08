@@ -102,6 +102,16 @@ enum AorusEnvGuard {{
     private static var featureEvidenceRecorded = false
     private static var scannedImageCount: UInt32 = 0
     private static var imagesFlagged = false
+    #if canImport(AorusSecCore)
+    private static let nativeProbeLock = NSLock()
+    private static let nativeProbeQueue = DispatchQueue(label: "com.aorusgram.integrity", qos: .utility)
+    private static var nextNativeProbe: TimeInterval = 0
+    private static var nativeProbeInFlight = false
+    private static let initialNativeProbeFailed: Bool = {{
+        aorus_sec_bootstrap()
+        return aorus_sec_probe_hooks() != 0 || aorus_sec_verify_integrity() != 0
+    }}()
+    #endif
     {arr("runtimeData", RUNTIME_CLASSES)}
 
     private static func s(_ b: [UInt8]) -> String {{
@@ -131,9 +141,6 @@ enum AorusEnvGuard {{
     @inline(__always)
     static func enforceAtLaunch() -> Bool {{
         guard !isSimulator else {{ return true }}
-        #if canImport(AorusSecCore)
-        aorus_sec_bootstrap()
-        #endif
         return recordIfCompromised(probeEnvironment(full: true))
     }}
 
@@ -176,9 +183,23 @@ enum AorusEnvGuard {{
     private static func probeNativeIntegrity() -> Bool {{
         #if canImport(AorusSecCore)
         if aorus_sec_fault_latch() != 0 {{ return true }}
-        if aorus_sec_probe_runtime_env() != 0 {{ return true }}
-        if aorus_sec_probe_hooks() != 0 {{ return true }}
-        if aorus_sec_verify_integrity() != 0 {{ return true }}
+        if initialNativeProbeFailed {{ return true }}
+        let now = ProcessInfo.processInfo.systemUptime
+        nativeProbeLock.lock()
+        if nextNativeProbe == 0 {{
+            nextNativeProbe = now + 30
+        }} else if now >= nextNativeProbe && !nativeProbeInFlight {{
+            nativeProbeInFlight = true
+            nativeProbeQueue.async {{
+                let failed = aorus_sec_probe_hooks() != 0 || aorus_sec_verify_integrity() != 0
+                nativeProbeLock.lock()
+                nextNativeProbe = ProcessInfo.processInfo.systemUptime + 30
+                nativeProbeInFlight = false
+                nativeProbeLock.unlock()
+                if failed {{ _ = recordIfCompromised(true) }}
+            }}
+        }}
+        nativeProbeLock.unlock()
         #endif
         return false
     }}

@@ -63,6 +63,7 @@ final class BadgeSnapshotService {
         }
         inFlight = true
         let requestGeneration = generation
+        let snapshotGeneration = AorusBadge.serverBadgeSnapshotGeneration()
         // Also prevents a foreground notification racing the URLSession completion.
         nextAllowedUptime = now + 15
         lock.unlock()
@@ -76,7 +77,7 @@ final class BadgeSnapshotService {
                     badges.map { ($0.id.rawValue, $0.until) }
                 }
                 self.lock.lock()
-                guard requestGeneration == self.generation, AorusLicenseAccess.isAllowed else {
+                guard requestGeneration == self.generation else {
                     self.lock.unlock()
                     return
                 }
@@ -85,12 +86,14 @@ final class BadgeSnapshotService {
                 // Rapid app-switching must not turn foreground events into API spam.
                 self.nextAllowedUptime = completedAt + 5 * 60
                 self.lock.unlock()
-                // Write outside self.lock so main-thread licenseDidBecomeInactive() never stalls
-                // behind a 20,000-entry UserDefaults roster update.
+                guard AorusLicenseAccess.isAllowed else { return }
+                // The roster's generation is checked under its write lock, even if a
+                // logout or license revocation arrives after this service releases its lock.
                 _ = AorusBadge.replaceServerBadgeSnapshot(
                     assignments,
                     serverNow: snapshot.serverNow,
-                    revision: snapshot.revision
+                    revision: snapshot.revision,
+                    generation: snapshotGeneration
                 )
             case .failure:
                 self.lock.lock()

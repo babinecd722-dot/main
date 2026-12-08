@@ -211,10 +211,10 @@ final class LicenseAPIClient {
             guard let http = response as? HTTPURLResponse else {
                 completion(.failure(.network)); return
             }
-            // A refusal from a server whose clock is far from this device's is most likely
-            // the request's timestamp being refused: send it once more on the server's time
-            // without mutating global LicenseClock before an Ed25519-signed answer verifies it.
-            if !(200..<300).contains(http.statusCode), !isRetry,
+            // A request rejected during validation can be retried once with a corrected
+            // timestamp. A final version verdict, a rate limit or a server error must
+            // reach its caller without replaying the POST.
+            if [400, 401, 403].contains(http.statusCode), !isRetry,
                let date = http.value(forHTTPHeaderField: "Date").flatMap(Self.httpDate) {
                 let serverTs = date.timeIntervalSince1970
                 if serverTs.isFinite, serverTs > 0, serverTs < 32_503_680_000,

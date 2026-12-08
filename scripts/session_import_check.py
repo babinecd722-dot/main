@@ -290,6 +290,8 @@ def test_readers(repo: Path, swiftc: str) -> None:
         }
         let invalidDC = try AorusSessionFileReader.readSessionFile(url: directory.appendingPathComponent("invalidDC.session"))
         precondition(!invalidDC.isWellFormed); checks += 1
+        let wal = try AorusSessionFileReader.readSessionFile(url: directory.appendingPathComponent("read only/wal #.session"))
+        precondition(wal.isWellFormed && wal.dcId == 2 && wal.authKey == key); checks += 1
         print("Session readers: \(checks) checks passed")
     }
 }
@@ -312,13 +314,24 @@ def test_readers(repo: Path, swiftc: str) -> None:
                     fields = (2, key, 1, 5000000000) if name == "pyrogram" else (0 if name == "invalidDC" else 2, None if name == "null" else key[:12] if name == "short" else key, "149.154.167.50", 443)
                     db.execute("INSERT INTO sessions VALUES(?,?,?,?)", fields)
         (work / "corrupt.session").write_bytes(b"this is not a SQLite database")
+        read_only = work / "read only"
+        read_only.mkdir()
+        db = sqlite3.connect(read_only / "wal #.session")
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("CREATE TABLE sessions(dc_id INTEGER, auth_key BLOB)")
+        db.execute("INSERT INTO sessions VALUES(?, ?)", (2, key))
+        db.commit()
+        db.close()
         command = [swiftc, "-module-cache-path", str(work / "cache"), "-parse-as-library"]
         if sys.platform.startswith("linux"):
             # Declarations for the stable SQLite C ABI; use the installed runtime
             # even on images that do not carry the separate development headers.
             (work / "SQLite3.h").write_text("""#include <stdint.h>
 #define SQLITE_OK 0
+#define SQLITE_READONLY 8
+#define SQLITE_CANTOPEN 14
 #define SQLITE_ROW 100
+#define SQLITE_DONE 101
 #define SQLITE_OPEN_READONLY 1
 #define SQLITE_OPEN_URI 0x00000040
 typedef struct sqlite3 sqlite3;
@@ -337,7 +350,11 @@ int64_t sqlite3_column_int64(sqlite3_stmt *, int);
             (work / "module.modulemap").write_text('module SQLite3 [system] { header "SQLite3.h" export * }')
             command += ["-I", str(work), "-Xlinker", "-l:libsqlite3.so.0"]
         subprocess.run(command + [str(source), "-o", str(binary)], check=True)
-        subprocess.run([str(binary), str(work)], check=True)
+        read_only.chmod(0o500)
+        try:
+            subprocess.run([str(binary), str(work)], check=True)
+        finally:
+            read_only.chmod(0o700)
 
 
 def test_progress_controller(repo: Path, swiftc: str) -> None:

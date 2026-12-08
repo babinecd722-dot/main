@@ -1,14 +1,11 @@
 import Foundation
 import CryptoKit
 import Security
-import LocalAuthentication
 
 // Dual-PIN system: real PIN shows the normal account, decoy PIN shows a
 // preset "empty" profile. PINs are stored as salted SHA-256 digests in the device
 // Keychain (kSecClassGenericPassword), with transparent migration of legacy plaintext
 // entries and persistent exponential lockout on repeated failed attempts.
-// Integration hook is in aorus_branding.py — the passcode entry controller calls
-//   SecretPinManager.shared.evaluate(pin:) which returns the action to take.
 final class SecretPinManager {
     static let shared = SecretPinManager()
     private init() {}
@@ -37,18 +34,24 @@ final class SecretPinManager {
     // MARK: - Store / clear
 
     func setRealPin(_ pin: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
         try writeHashedPin(pin, account: "real")
         resetLockoutState()
     }
 
     func setDecoyPin(_ pin: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
         try writeHashedPin(pin, account: "decoy")
     }
 
     func clearPins() {
+        lock.lock()
         deleteEntry(account: "real")
         deleteEntry(account: "decoy")
         resetLockoutState()
+        lock.unlock()
         AorusGramConfig.setEnabled(.secretPin, false)
     }
 
@@ -78,7 +81,7 @@ final class SecretPinManager {
             return .decoyAccount
         }
 
-        let failures = state.failures + 1
+        let failures = min(state.failures + 1, 9)
         let penalty: TimeInterval
         switch failures {
         case 0...4: penalty = 0
@@ -112,7 +115,8 @@ final class SecretPinManager {
             let parts = body.split(separator: ":", maxSplits: 1)
             guard parts.count == 2,
                   let salt = dataFromHex(String(parts[0])),
-                  let expected = dataFromHex(String(parts[1])) else {
+                  let expected = dataFromHex(String(parts[1])),
+                  salt.count == 16, expected.count == 32 else {
                 return false
             }
             let actual = deriveDigest(pin: pin, salt: salt, account: account)
@@ -178,11 +182,11 @@ final class SecretPinManager {
         guard let raw = readRaw(account: lockoutAccount) else { return (0, 0) }
         let parts = raw.split(separator: ":")
         guard parts.count == 2,
-              let failures = Int(parts[0]),
-              let lockedUntil = TimeInterval(parts[1]) else {
+              let failures = Int(parts[0]), failures >= 0,
+              let lockedUntil = TimeInterval(parts[1]), lockedUntil.isFinite else {
             return (0, 0)
         }
-        return (failures, lockedUntil)
+        return (min(failures, 9), lockedUntil)
     }
 
     private func writeLockoutState(failures: Int, lockedUntil: TimeInterval) {
@@ -196,17 +200,19 @@ final class SecretPinManager {
     // MARK: - Keychain helpers
 
     private func writeRaw(_ value: String, account: String) throws {
-        let data = Data(value.utf8)
-        deleteEntry(account: account)
         let query: [String: Any] = [
             kSecClass as String:       kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
-            kSecValueData as String:   data,
-            // Not accessible when device is locked — intentional for security
+        ]
+        let attributes: [String: Any] = [
+            kSecValueData as String: Data(value.utf8),
             kSecAttrAccessible as String: kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
         ]
-        let status = SecItemAdd(query as CFDictionary, nil)
+        let update = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if update == errSecSuccess { return }
+        guard update == errSecItemNotFound else { throw SecretPinError.keychainWrite(update) }
+        let status = SecItemAdd(query.merging(attributes) { _, rhs in rhs } as CFDictionary, nil)
         if status != errSecSuccess {
             throw SecretPinError.keychainWrite(status)
         }

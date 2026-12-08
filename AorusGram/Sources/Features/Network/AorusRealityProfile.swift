@@ -223,13 +223,16 @@ enum AorusRealityEnvelopeVerifier {
         _ envelope: AorusRealityEnvelope,
         expectedDeviceHash: String
     ) -> AorusRealityProfile? {
-        guard let timestamp = Int64(envelope.timestamp),
-              abs(Int64(Date().timeIntervalSince1970) - timestamp) <= 300,
+        guard envelope.timestamp.utf8.count <= 16,
+              let timestamp = Int64(envelope.timestamp), timestamp > 0,
+              abs(Date().timeIntervalSince1970 - Double(timestamp)) <= 300,
               envelope.requestNonce.count == 32,
               envelope.requestNonce == envelope.requestNonce.lowercased(),
               envelope.requestNonce.allSatisfy({ $0.isHexDigit }),
+              envelope.payload.utf8.count <= 87_384,
               let payload = Data(aorusBase64URL: envelope.payload),
               payload.count <= 65_536,
+              envelope.signature.utf8.count == 128,
               let signature = Data(aorusHex: envelope.signature), signature.count == 64,
               let keyData = Data(aorusHex: SubscriptionConfig.responseSigningPublicKeyHex), keyData.count == 32,
               let key = try? Curve25519.Signing.PublicKey(rawRepresentation: keyData) else {
@@ -264,7 +267,7 @@ enum AorusRealityDeviceIdentity {
         }
         lock.lock()
         defer { lock.unlock() }
-        guard let privateKey = loadKey() ?? createKey(),
+        guard let privateKey = loadOrCreateKey(),
               let publicKey = SecKeyCopyPublicKey(privateKey),
               let publicData = SecKeyCopyExternalRepresentation(publicKey, nil) as Data?,
               publicData.count == 65, publicData.first == 0x04 else {
@@ -283,7 +286,7 @@ enum AorusRealityDeviceIdentity {
         return Proof(publicKey: publicData.aorusBase64URL, signature: signature.aorusBase64URL)
     }
 
-    private static func loadKey() -> SecKey? {
+    private static func loadOrCreateKey() -> SecKey? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassKey,
             kSecAttrApplicationTag as String: tag,
@@ -292,7 +295,9 @@ enum AorusRealityDeviceIdentity {
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
         var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return nil }
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound { return createKey() }
+        guard status == errSecSuccess else { return nil }
         // Checked by type id, not by `as?`: Swift rejects a conditional downcast to a
         // CoreFoundation type outright. Every other way this lookup can fail returns nil,
         // and a keychain that answered with something other than a key should not be the

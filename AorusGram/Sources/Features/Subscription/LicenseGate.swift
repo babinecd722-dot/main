@@ -44,6 +44,7 @@ final class LicenseGate {
     /// A defaults change since the lock last swept the feature flags.
     private var defaultsChangedSinceSweep = true
     private var defaultsObserver: NSObjectProtocol?
+    private var appliedFeatureAccess: Bool?
     /// Which round of licence traffic is current.
     ///
     /// `inFlight` only stopped a second `refresh()`; it did nothing about the five other
@@ -270,7 +271,7 @@ final class LicenseGate {
         let needsVerdict = enforceLocalExpiry()
         if needsVerdict || pendingRelock || lockWindow != nil
             || LicenseStore.shared.needsRecheck(interval: SubscriptionConfig.recheckInterval) {
-            refresh(automatic: !(needsVerdict || pendingRelock))
+            refresh(automatic: true)
         }
     }
 
@@ -319,7 +320,7 @@ final class LicenseGate {
         // user is scrolling.
         let timer = Timer(timeInterval: max(1.0, deadline + 1.0), repeats: false) { [weak self] _ in
             if let self, self.enforceLocalExpiry() {
-                self.refresh(automatic: false)
+                self.refresh(automatic: true)
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -689,6 +690,7 @@ final class LicenseGate {
         }
         lockKind = .none
         setFeatureAccess(active: true)   // access granted → re-enable AorusGram features
+        BadgeSnapshotService.shared.licenseDidBecomeActive()
         // The grant has an end. Arm the timer for it now, while the deadline is known.
         armExpiryTimer()
         guard let window = lockWindow else { return }
@@ -715,7 +717,10 @@ final class LicenseGate {
     private func setFeatureAccess(active: Bool) {
         let locked = !active
         let ud = UserDefaults.standard
-        ud.set(locked, forKey: "a7f3d9e1-4b82-4c60-9a15-6f8e2d7c1b04")
+        let lockKey = "a7f3d9e1-4b82-4c60-9a15-6f8e2d7c1b04"
+        guard appliedFeatureAccess != active || ud.bool(forKey: lockKey) != locked else { return }
+        appliedFeatureAccess = active
+        ud.set(locked, forKey: lockKey)
         aorusInvalidateInterfaceEntitlementCache()
 
         if locked {

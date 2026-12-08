@@ -75,9 +75,8 @@ enum LicenseResponseVerifier {
 }
 
 /// The server's clock, as last seen. Requests are stamped with it, so a device whose clock
-/// is wrong still has its requests accepted once one answer has told it the time. Only a
-/// verified response, or the transport's `Date` when none could be verified, moves it, and
-/// it only ever affects the timestamp the client sends.
+/// is wrong still has its requests accepted once one verified answer has told it the time.
+/// The transport's `Date` may supply a timestamp for a single retry.
 enum LicenseClock {
     private static let lock = NSLock()
     private static var offset: TimeInterval = 0

@@ -86,6 +86,7 @@ enum DeviceFingerprint {
         }
         let valid = values.compactMap { $0 }
         let counts = Dictionary(grouping: valid, by: { $0 }).mapValues(\.count)
+        let anythingUnreadable = reads.contains { if case .unreadable = $0 { return true } else { return false } }
 
         // Prefer the two-out-of-three value. If only one valid slot survived, it is
         // still the best continuity signal and heals the missing copies. If two valid
@@ -95,12 +96,10 @@ enum DeviceFingerprint {
         let value: String?
         if let majority = counts.first(where: { $0.value >= 2 })?.key {
             value = majority
-        } else if valid.count == 1 {
-            value = valid[0]
-        } else if valid.count >= 2, let firstValid = values.compactMap({ $0 }).first {
-            value = firstValid
         } else {
-            value = nil
+            // An unreadable slot could still decide the vote after the device unlocks.
+            guard !anythingUnreadable else { return nil }
+            value = valid.first
         }
         if let value {
             for (index, slot) in slots.enumerated() where values[index] != value {
@@ -119,14 +118,6 @@ enum DeviceFingerprint {
         // an `AfterFirstUnlockThisDeviceOnly` item cannot be fetched — looked exactly like
         // a first run. It minted a fresh identity and wrote it over all three slots, so
         // the real one was gone and with it the binding of a paid licence to this device.
-        let anythingUnreadable = reads.contains { if case .unreadable = $0 { return true } else { return false } }
-        guard !anythingUnreadable else {
-            // Leave the stored identity exactly where it is. It used to be replaced by a
-            // fresh one kept for the whole launch, so a licence check went out as another
-            // device and a paid user met the trial screen until the next launch; now the
-            // keychain is simply asked again once it can answer.
-            return nil
-        }
         // A new identity is this device's only once it is stored: one the keychain refused
         // would be a different device on the next read.
         let generated = UUID().uuidString

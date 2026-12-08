@@ -180,9 +180,7 @@ final class LicenseStore {
                 serverNow: response.serverNow
             )
         }
-        if response.status.allowsAppAccess {
-            BadgeSnapshotService.shared.licenseDidBecomeActive()
-        } else {
+        if !response.status.allowsAppAccess {
             BadgeSnapshotService.shared.licenseDidBecomeInactive()
             AorusBadge.clearServerBadgeSnapshot()
         }

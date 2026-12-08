@@ -24,8 +24,9 @@ def declaration(source, marker):
 def check_license_refresh(repo, swiftc, work):
     source = (repo / "AorusGram/Sources/Features/Subscription/LicenseGate.swift").read_text()
     methods = "\n".join(declaration(source, marker) for marker in (
-        "private func refresh(automatic:", "private func runQueuedRefresh()",
+        "private func refresh(automatic:", "private func runQueuedRefresh()", "private func didBecomeActive()",
     )).replace("private func refresh(", "func refresh(", 1)
+    methods = methods.replace("private func didBecomeActive()", "func didBecomeActive()", 1)
     methods = methods.replace("ProcessInfo.processInfo.systemUptime", "fixtureUptime")
     methods = methods.replace("DispatchQueue.main.async {", "enqueueFixtureCompletion {")
     fixture = work / "LicenseRefresh.swift"
@@ -39,6 +40,7 @@ func enqueueFixtureCompletion(_ completion: @escaping () -> Void) {
 enum SubscriptionConfig {
     static let requestDeadline: TimeInterval = 25
     static let automaticRetryInterval: TimeInterval = 60
+    static let recheckInterval: TimeInterval = 1800
 }
 enum DeviceFingerprint { static var isIdentityAvailable = true }
 struct LicenseResponse { let status = 1 }
@@ -46,6 +48,8 @@ final class LicenseStore {
     static let shared = LicenseStore()
     static func isStorableVerdict(_ response: LicenseResponse) -> Bool { true }
     func save(response: LicenseResponse, telegramUserId: Int64?) {}
+    func recordElapsedFloor() {}
+    func needsRecheck(interval: TimeInterval) -> Bool { false }
 }
 final class LicenseAPIClient {
     static let shared = LicenseAPIClient()
@@ -75,10 +79,15 @@ final class Gate {
     var refreshQueued = false
     var bootstrapInFlight = false
     var telegramUserId: Int64? = 1
+    var pendingRelock = false
+    var lockWindow: String?
+    var expired = false
     static var generation: UInt64 = 0
     static func beginLicenseGeneration() -> UInt64 { generation += 1; return generation }
     static func licenseGenerationIsCurrent(_ value: UInt64) -> Bool { value == generation }
     func enforceRuntimeIntegrity() -> Bool { !integrityEligible }
+    func reconsiderAfterUnlock() -> Bool { false }
+    func enforceLocalExpiry() -> Bool { expired }
     func applyNetworkFailure() {}
     func apply(status: Int) {}
 ''' + methods + '''
@@ -110,6 +119,19 @@ precondition(api.accounts == [1, 1, 2])
 api.finish()
 gate.refresh()
 precondition(api.accounts == [1, 1, 2, 2])
+api.finish()
+gate.expired = true
+gate.pendingRelock = true
+for _ in 0..<4 {
+    gate.didBecomeActive()
+    fixtureUptime += 10
+}
+precondition(api.accounts == [1, 1, 2, 2] && !gate.refreshQueued)
+fixtureUptime += 20
+gate.didBecomeActive()
+gate.didBecomeActive()
+precondition(api.accounts == [1, 1, 2, 2, 2] && !gate.refreshQueued)
+api.finish()
 ''')
     binary = work / "license-refresh"
     subprocess.run([swiftc, "-warnings-as-errors", "-module-cache-path", str(work / "cache"),
