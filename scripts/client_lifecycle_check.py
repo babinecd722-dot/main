@@ -182,6 +182,83 @@ precondition(gate.failure == .integrity && gate.cachedUnlocks == 1, "a local int
     print("License lifecycle passed: typed failures, offline grants, request coalescing and clock retry deadline", flush=True)
 
 
+def check_integrity_launch_evidence(repo, swiftc, work):
+    sources = repo / "AorusGram/Sources"
+    counter = (sources / "Security/AorusTamperAccumulator.swift").read_text()
+    guard = (sources / "Features/Subscription/AorusEnvGuard.swift").read_text()
+    fixture = work / "IntegrityLaunchEvidence.swift"
+    fixture.write_text('''
+import Foundation
+typealias CFDictionary = [String: Any]
+typealias CFTypeRef = Any
+let kSecClass = "class", kSecClassGenericPassword = "generic"
+let kSecAttrService = "service", kSecAttrAccount = "account"
+let kSecReturnData = "return", kSecMatchLimit = "limit", kSecMatchLimitOne = "one"
+let kSecValueData = "value", kSecAttrAccessible = "accessible"
+let kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly = "device"
+let errSecSuccess = 0, errSecItemNotFound = -1, errSecDuplicateItem = -2, unavailable = -3
+var stored: Data?
+var keychainAvailable = true
+func SecItemCopyMatching(_ query: CFDictionary, _ result: inout CFTypeRef?) -> Int {
+    guard keychainAvailable else { return unavailable }
+    guard let stored else { return errSecItemNotFound }
+    result = stored
+    return errSecSuccess
+}
+func SecItemUpdate(_ query: CFDictionary, _ update: CFDictionary) -> Int {
+    guard keychainAvailable else { return unavailable }
+    guard stored != nil else { return errSecItemNotFound }
+    stored = update[kSecValueData] as? Data
+    return errSecSuccess
+}
+func SecItemAdd(_ item: CFDictionary, _ result: UnsafeMutableRawPointer?) -> Int {
+    guard keychainAvailable else { return unavailable }
+    guard stored == nil else { return errSecDuplicateItem }
+    stored = item[kSecValueData] as? Data
+    return errSecSuccess
+}
+''' + counter.replace("import Security\n", "") + '''
+extension AorusSessionCounter {
+    static func newLaunch() -> AorusSessionCounter { AorusSessionCounter() }
+}
+let launch = AorusSessionCounter.newLaunch()
+DispatchQueue.concurrentPerform(iterations: 64) { _ in launch.increment() }
+precondition(stored == Data([1]) && !launch.isTripped)
+
+keychainAvailable = false
+let second = AorusSessionCounter.newLaunch()
+for _ in 0..<4 { second.increment() }
+precondition(stored == Data([1]) && !second.isTripped)
+keychainAvailable = true
+second.protectedDataDidBecomeAvailable()
+second.increment()
+precondition(stored == Data([2]) && !second.isTripped)
+
+let third = AorusSessionCounter.newLaunch()
+precondition(!third.isTripped)
+third.increment()
+precondition(stored == Data([3]) && third.isTripped)
+precondition(AorusSessionCounter.newLaunch().isTripped)
+
+enum Probe {
+    static let injectEnv = "AORUS_TEST_INTEGRITY_ENV"
+    static func s(_ key: String) -> String { key }
+''' + declaration(guard, "private static func probeInjectEnv()").replace("private static", "static", 1) + '''
+}
+unsetenv(Probe.injectEnv)
+precondition(!Probe.probeInjectEnv())
+setenv(Probe.injectEnv, "", 1)
+precondition(!Probe.probeInjectEnv())
+setenv(Probe.injectEnv, "value", 1)
+precondition(Probe.probeInjectEnv())
+''')
+    executable = work / "integrity-launch-evidence"
+    subprocess.run([swiftc, "-warnings-as-errors", "-module-cache-path", str(work / "cache"),
+                    str(fixture), "-o", str(executable)], check=True)
+    subprocess.run([str(executable)], check=True, timeout=10)
+    print("Integrity evidence passed: concurrent launch deduplication, Keychain retry and empty environment handling", flush=True)
+
+
 RELOAD_TEST = r'''
 import Foundation
 #if os(Linux)
@@ -518,6 +595,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="aorus-client-lifecycle-") as directory:
         work = Path(directory)
         check_license_refresh(repo, args.swiftc, work)
+        check_integrity_launch_evidence(repo, args.swiftc, work)
         launch = work / "Telegram/Telegram-iOS/Base.lproj/LaunchScreen.xib"
         launch.parent.mkdir(parents=True)
         for colour in ['<color key="backgroundColor" systemColor="systemBackgroundColor"/>', '<color key="backgroundColor" red="0.95" green="0.95" blue="0.96" alpha="1"/>']:

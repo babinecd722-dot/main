@@ -12,7 +12,8 @@ final class AorusSessionCounter {
 
     private let lock = NSLock()
     private var persistedCount: Int?
-    private var pendingCount = 0
+    private var recordedCurrentLaunch = false
+    private var pendingEvidence = false
 
     private init() {
         readAndPersist()
@@ -21,7 +22,13 @@ final class AorusSessionCounter {
     func increment() {
         lock.lock()
         defer { lock.unlock() }
-        pendingCount = min(Self.threshold, pendingCount + 1)
+        // Several probes can report the same event. The persistent count measures
+        // affected launches, while the current process is denied immediately.
+        if !recordedCurrentLaunch {
+            recordedCurrentLaunch = true
+            pendingEvidence = true
+        }
+        guard pendingEvidence else { return }
         readAndPersist()
     }
 
@@ -34,7 +41,7 @@ final class AorusSessionCounter {
     var isTripped: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return (persistedCount ?? 0) + pendingCount >= Self.threshold
+        return (persistedCount ?? 0) + (pendingEvidence ? 1 : 0) >= Self.threshold
     }
 
     private func readAndPersist() {
@@ -54,8 +61,8 @@ final class AorusSessionCounter {
                 break
             }
         }
-        guard let persistedCount, pendingCount != 0 else { return }
-        let count = min(Self.threshold, persistedCount + pendingCount)
+        guard let persistedCount, pendingEvidence else { return }
+        let count = min(Self.threshold, persistedCount + 1)
         let update = [kSecValueData as String: Data([UInt8(count)])]
         var status = SecItemUpdate(Self.query as CFDictionary, update as CFDictionary)
         if status == errSecItemNotFound {
@@ -70,7 +77,7 @@ final class AorusSessionCounter {
         }
         if status == errSecSuccess {
             self.persistedCount = count
-            pendingCount = 0
+            pendingEvidence = false
         }
     }
 

@@ -340,7 +340,8 @@ enum AorusEnvGuard {{
     }}
 
     private static func probeInjectEnv() -> Bool {{
-        return getenv(s(Self.injectEnv)) != nil
+        guard let value = getenv(s(Self.injectEnv)) else {{ return false }}
+        return value.pointee != 0
     }}
 
     private static func probeLinks() -> Bool {{

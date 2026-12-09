@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 import AppBundle
 import Display
+import os
 
 // Root-level subscription gate.
 //
@@ -19,6 +20,7 @@ import Display
 // (chat list, search, deeplink target, back/swipe) is reachable.
 final class LicenseGate {
     static let shared = LicenseGate()
+    private static let diagnosticLog = Logger(subsystem: "com.aorusgram", category: "subscription")
     private init() {}
 
     private enum LockKind: Equatable {
@@ -619,6 +621,11 @@ final class LicenseGate {
         setFeatureAccess(active: false)
         guard lockKind != .verification(failure) else { return }
         lockKind = .verification(failure)
+        if failure == .integrity {
+            let currentDetection = AorusSessionMetrics.metricFlag
+            let recordedThreshold = AorusSessionCounter.shared.isTripped
+            Self.diagnosticLog.notice("Local integrity denied (current detection: \(currentDetection, privacy: .public), recorded threshold: \(recordedThreshold, privacy: .public))")
+        }
         let vc = SubscriptionExpiredController()
         vc.titleTextOverride = failure == .connection ? SubL10n.noConnTitle : SubL10n.verificationTitle
         vc.bodyTextOverride = SubL10n.verificationMessage(failure)
