@@ -22637,6 +22637,7 @@ _AORUS_GLASS_UPDATE_WRAPPER = r'''    // AorusGram: the glass as the person chos
 
     private var aorusRequest: AorusGlassRequest?
     private var aorusAppliedStyle: AorusGlassStyle?
+    private var aorusAppliedGlassEnabled: Bool?
     private var aorusAppliedKind: TintColor.Kind?
     private var aorusObservesStyle: Bool = false
     private var aorusDecorationView: AorusGlassDecorationView?
@@ -22687,7 +22688,18 @@ _AORUS_GLASS_UPDATE_WRAPPER = r'''    // AorusGram: the glass as the person chos
     }
 
     private func aorusUpdate(_ request: AorusGlassRequest, transition: ComponentTransition, styleChanged: Bool) {
+        let glassEnabled = (UserDefaults.standard.object(forKey: "aorusgram_feature_glass_ui") as? Bool) ?? true
         if self.aorusUsesNativeAppearance {
+            if !self.aorusObservesStyle {
+                self.aorusObservesStyle = true
+                NotificationCenter.default.addObserver(self, selector: #selector(self.aorusStyleDidChange), name: AorusPluginAppearanceValues.glassDidChangeNotification, object: nil)
+                NotificationCenter.default.addObserver(self, selector: #selector(self.aorusStyleDidChange), name: Notification.Name("aorusgram_settings_changed"), object: nil)
+            }
+            self.aorusRequest = request
+            if self.aorusAppliedGlassEnabled != glassEnabled {
+                self.aorusAppliedGlassEnabled = glassEnabled
+                self.params = nil
+            }
             self.aorusTelegramUpdate(size: request.size, shape: request.shape, isDark: request.isDark, tintColor: request.tintColor, isInteractive: request.isInteractive, isVisible: request.isVisible, transition: transition)
             return
         }
@@ -22759,12 +22771,14 @@ _AORUS_GLASS_UPDATE_WRAPPER = r'''    // AorusGram: the glass as the person chos
             self.aorusObservesStyle = true
             NotificationCenter.default.addObserver(self, selector: #selector(self.aorusStyleDidChange), name: AorusPluginAppearanceValues.glassDidChangeNotification, object: nil)
             NotificationCenter.default.addObserver(self, selector: #selector(self.aorusStyleDidChange), name: AorusPluginAppearanceValues.didChangeNotification, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(self.aorusStyleDidChange), name: Notification.Name("aorusgram_settings_changed"), object: nil)
         }
         self.aorusRequest = request
         let style = AorusGlassStyle.current(dark: request.isDark)
-        if self.aorusAppliedStyle != style {
+        if self.aorusAppliedStyle != style || self.aorusAppliedGlassEnabled != glassEnabled {
             // Telegram applies its glass again only when what it is asked for changes.
             self.aorusAppliedStyle = style
+            self.aorusAppliedGlassEnabled = glassEnabled
             self.params = nil
         }
         let shape = style.shape(request.shape)
@@ -22898,7 +22912,12 @@ _AORUS_GLASS_UPDATE_WRAPPER = r'''    // AorusGram: the glass as the person chos
             guard let self, let request = self.aorusRequest else {
                 return
             }
-            if AorusGlassStyle.current(dark: request.isDark) == self.aorusAppliedStyle {
+            let glassEnabled = (UserDefaults.standard.object(forKey: "aorusgram_feature_glass_ui") as? Bool) ?? true
+            if self.aorusUsesNativeAppearance {
+                if glassEnabled == self.aorusAppliedGlassEnabled {
+                    return
+                }
+            } else if AorusGlassStyle.current(dark: request.isDark) == self.aorusAppliedStyle && glassEnabled == self.aorusAppliedGlassEnabled {
                 return
             }
             self.aorusUpdate(request, transition: .easeInOut(duration: 0.25), styleChanged: true)

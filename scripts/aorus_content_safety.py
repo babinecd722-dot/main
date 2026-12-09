@@ -329,7 +329,8 @@ def _ajpeg(source: str) -> str:
     _, anchor, suffix = rest.partition("public func chatMessageStickerResource(")
     if not anchor:
         raise RuntimeError("Content safety: missing sticker resource entry")
-    return prefix + '''// AORUS_CONTENT_SAFETY: validate both JPEG slices before reading them.
+    return prefix + '''// AORUS_CONTENT_SAFETY: validate both JPEG slices before reading them while keeping
+// UIImage(data:)'s native JPEG/grayscale CGImage representation for CGImage(maskWidth:...).
 public func imageFromAJpeg(data: Data) -> (UIImage, UIImage)? {
     guard data.count >= 8, data.count <= 8 * 1024 * 1024 else { return nil }
     guard let ranges = data.withUnsafeBytes({ bytes -> (Range<Int>, Range<Int>)? in
@@ -345,10 +346,12 @@ public func imageFromAJpeg(data: Data) -> (UIImage, UIImage)? {
     let alphaData = Data(data.dropFirst(ranges.1.lowerBound).prefix(ranges.1.count))
     guard let colorSize = untrustedImagePixelSize(colorData), colorSize.width <= 2048, colorSize.height <= 2048,
           untrustedImagePixelSize(alphaData) == colorSize,
-          let color = decodeUntrustedImage(colorData, fillingPixelSize: nil),
-          let alpha = decodeUntrustedImage(alphaData, fillingPixelSize: nil),
-          color.width == alpha.width, color.height == alpha.height else { return nil }
-    return (UIImage(cgImage: color), UIImage(cgImage: alpha))
+          let color = UIImage(data: colorData),
+          let alpha = UIImage(data: alphaData),
+          let colorCG = color.cgImage,
+          let alphaCG = alpha.cgImage,
+          colorCG.width == alphaCG.width, colorCG.height == alphaCG.height else { return nil }
+    return (color, alpha)
 }
 
 ''' + anchor + suffix
@@ -410,8 +413,13 @@ def _sticker_source(source: str) -> str:
     source = _edit(source, "            if self.offset + 4 + Int(frameLength) > dataLength {\n",
                    "            if frameLength <= 0 || Int(frameLength) > dataLength - self.offset - 4 {\n")
     source = _edit(source, """                            compression_decode_buffer(decodeBytes, decodeBufferLength, bytes.advanced(by: self.offset), Int(frameLength), UnsafeMutableRawPointer(scratchBytes), COMPRESSION_LZFSE)
-""", """                            let written = compression_decode_buffer(decodeBytes, decodeBufferLength, bytes.advanced(by: self.offset), Int(frameLength), UnsafeMutableRawPointer(scratchBytes), COMPRESSION_LZFSE)
-                            guard written == decodeBufferLength else { return }
+""", """                            guard let expectedYuvaLength = aorusStickerYUVAByteCount(width: self.width, height: self.height),
+                                  expectedYuvaLength <= decodeBufferLength else { return }
+                            let written = compression_decode_buffer(decodeBytes, decodeBufferLength, bytes.advanced(by: self.offset), Int(frameLength), UnsafeMutableRawPointer(scratchBytes), COMPRESSION_LZFSE)
+                            guard written == expectedYuvaLength || written == decodeBufferLength else { return }
+                            if written < decodeBufferLength {
+                                decodeBytes.advanced(by: written).initialize(repeating: 0, count: decodeBufferLength - written)
+                            }
 """)
     source = _edit(source, """        if Int64(offset) + Int64(length) > 200 * 1024 * 1024 {
             return .corruptedFile
@@ -801,8 +809,11 @@ def _ffmpeg_format(source: str) -> str:
     return _edit(source, signature, '''// AORUS_CONTENT_SAFETY: apply the same allocation limit during probing as playback.
 - (bool)findStreamInfoWithMaximumVideoPixels:(int32_t)maximumVideoPixels {
     const unsigned int streamCount = _impl->nb_streams;
-    if (streamCount == 0 || streamCount > 16 || maximumVideoPixels <= 0) {
+    if (streamCount > 16 || maximumVideoPixels <= 0) {
         return false;
+    }
+    if (streamCount == 0) {
+        return avformat_find_stream_info(_impl, NULL) >= 0;
     }
 
     AVDictionary *options[16] = {0};

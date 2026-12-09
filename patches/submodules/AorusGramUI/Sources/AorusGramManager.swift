@@ -227,7 +227,11 @@ public final class AorusGramManager {
         ud.set(effective(maxMediaQuality),     forKey: "aorusgram_feature_max_media_quality")
         ud.set(effective(antiSpamEnabled),     forKey: "aorusgram_feature_anti_spam")
         ud.set(effective(downloadAccel),       forKey: "aorusgram_feature_download_accel")
-        ud.set(effective(glassUI),             forKey: "aorusgram_feature_glass_ui")
+        let glassChanged = (ud.object(forKey: "aorusgram_feature_glass_ui") as? Bool ?? true) != glassUI
+        ud.set(glassUI,                        forKey: "aorusgram_feature_glass_ui")
+        if glassChanged {
+            NotificationCenter.default.post(name: AorusPluginAppearanceValues.glassDidChangeNotification, object: nil)
+        }
         ud.set(effective(amoledMode),          forKey: "aorusgram_amoled")
         ud.set(effective(profileReportButton), forKey: "aorusgram_profile_report_button")
         ud.set(effective(hideCallsTab),        forKey: "aorusgram_hide_calls_tab")

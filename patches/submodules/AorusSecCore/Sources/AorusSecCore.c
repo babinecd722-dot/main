@@ -374,8 +374,8 @@ static inline long sec_syscall4(long num, long a0, long a1, long a2, long a3) {
     __asm__ volatile(
         "svc #0x80\n"
         "cset %[c], cs\n"
-        : "+r"(x0), [c] "=r"(carry)
-        : "r"(x1), "r"(x2), "r"(x3), "r"(x16)
+        : "+r"(x0), "+r"(x1), [c] "=&r"(carry)
+        : "r"(x2), "r"(x3), "r"(x16)
         : "memory", "cc");
     return carry ? -1L : x0;
 }
@@ -392,8 +392,8 @@ static inline long sec_syscall6(long num, long a0, long a1, long a2, long a3, lo
     __asm__ volatile(
         "svc #0x80\n"
         "cset %[c], cs\n"
-        : "+r"(x0), [c] "=r"(carry)
-        : "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5), "r"(x16)
+        : "+r"(x0), "+r"(x1), [c] "=&r"(carry)
+        : "r"(x2), "r"(x3), "r"(x4), "r"(x5), "r"(x16)
         : "memory", "cc");
     return carry ? -1L : x0;
 }
@@ -584,7 +584,7 @@ typedef struct {
 
 /* Dylib suspect substrings (lowercase) */
 static const uint8_t kSus0[]  = {0x3A, 0x4D, 0x73, 0x81, 0xA1}; /* frida */
-static const uint8_t kSus1[]  = {0x3B, 0x5E, 0x7E, 0x82, 0xA5, 0xD7}; /* gadget */
+static const uint8_t kSus1[]  = {0x3A, 0x4D, 0x73, 0x81, 0xA1, 0x8E, 0xE9, 0x08, 0x10, 0x30, 0x57, 0x69}; /* frida-gadget */
 static const uint8_t kSus2[]  = {0x3F, 0x46, 0x74, 0x8F, 0xA5, 0xC0, 0xFA}; /* cynject */
 static const uint8_t kSus3[]  = {0x2F, 0x4A, 0x78, 0x96, 0xB4, 0xD1, 0xEF, 0x1D, 0x11}; /* substrate */
 static const uint8_t kSus4[]  = {0x2F, 0x4A, 0x78, 0x96, 0xB4, 0xCA, 0xFA, 0x1C, 0x00, 0x32}; /* substitute */
@@ -632,9 +632,10 @@ static const sec_enc_str kDyldEnvVars[] = {
 static const uint8_t kSys0[] = {0x73, 0x6C, 0x63, 0x96, 0xB4, 0xC6, 0xE3, 0x46}; /* /System/ */
 static const uint8_t kSys1[] = {0x73, 0x4A, 0x69, 0x97, 0xEF, 0xCF, 0xE7, 0x0B, 0x5B}; /* /usr/lib/ */
 static const uint8_t kSys2[] = {0x73, 0x4F, 0x68, 0x8C, 0xB6, 0xC2, 0xFA, 0x0C, 0x5B, 0x27, 0x40, 0x78, 0x9A, 0xB4, 0xC9, 0xF5, 0x43}; /* /private/preboot/ */
+static const uint8_t kSys3[] = {0x73, 0x7B, 0x7F, 0x93, 0xA5, 0xCF, 0xE1, 0x19, 0x11, 0x25, 0x1D}; /* /Developer/ */
 
 static const sec_enc_str kSysPrefixes[] = {
-    {kSys0, sizeof(kSys0)}, {kSys1, sizeof(kSys1)}, {kSys2, sizeof(kSys2)},
+    {kSys0, sizeof(kSys0)}, {kSys1, sizeof(kSys1)}, {kSys2, sizeof(kSys2)}, {kSys3, sizeof(kSys3)},
 };
 
 static int sec_is_system_path(const char *path) {
@@ -758,13 +759,34 @@ uint32_t aorus_sec_probe_runtime_env(void) {
 
 #if defined(__APPLE__) && (!defined(TARGET_OS_SIMULATOR) || !TARGET_OS_SIMULATOR)
 static const void *sec_strip_ptr(const void *p) {
+    if (!p) {
+        return NULL;
+    }
 #if defined(__has_feature)
 #if __has_feature(ptrauth_calls)
-    return ptrauth_strip((void *)p, ptrauth_key_function_pointer);
+    p = ptrauth_strip((void *)p, ptrauth_key_function_pointer);
 #endif
+#endif
+#if defined(__aarch64__)
+    /* Strip upper 16 PAC/TBI tag bits even when compiled as plain arm64 */
+    p = (const void *)((uintptr_t)p & (uintptr_t)0x0000FFFFFFFFFFFFULL);
 #endif
     return p;
 }
+
+#if defined(__aarch64__)
+static int sec_target_is_external_hook(const void *target_raw) {
+    const void *target = sec_strip_ptr(target_raw);
+    if (!target) {
+        return 0;
+    }
+    Dl_info dst_info;
+    if (dladdr(target, &dst_info) == 0 || !dst_info.dli_fname) {
+        return 1;
+    }
+    return sec_is_system_path(dst_info.dli_fname) ? 0 : 1;
+}
+#endif
 
 static int sec_is_arm64_trampoline(const void *fn_raw) {
 #if defined(__aarch64__)
@@ -772,6 +794,9 @@ static int sec_is_arm64_trampoline(const void *fn_raw) {
         return 0;
     }
     const void *fn = sec_strip_ptr(fn_raw);
+    if (!fn) {
+        return 0;
+    }
     const uint32_t *ins = (const uint32_t *)fn;
     uint32_t i0 = ins[0];
     uint32_t i1 = ins[1];
@@ -781,15 +806,35 @@ static int sec_is_arm64_trampoline(const void *fn_raw) {
     if ((i0 & 0xFFE0001Fu) == 0xD4200000u) {
         return 1;
     }
-    /* LDR x16/x17, #imm ; BR x16/x17 (Frida / Substrate / ElleKit / Dobby) */
+    /* LDR x16/x17, [pc, #imm19] ; BR x16/x17 (Frida / Substrate / ElleKit / Dobby)
+     * Verify the branch target actually leaves Apple system libraries so legitimate
+     * dyld shared-cache stubs/branch islands never false-positive. */
     if (((i0 & 0xFF00001Fu) == 0x58000010u && i1 == 0xD61F0200u) ||
         ((i0 & 0xFF00001Fu) == 0x58000011u && i1 == 0xD61F0220u)) {
-        return 1;
+        int32_t imm19 = (int32_t)((i0 >> 5) & 0x7FFFFu);
+        if (imm19 & 0x40000) {
+            imm19 |= (int32_t)0xFFF80000u;
+        }
+        if (imm19 >= -4096 && imm19 <= 4096) {
+            const void *const *lit = (const void *const *)((const uint8_t *)fn + ((intptr_t)imm19 * 4));
+            return sec_target_is_external_hook(*lit);
+        }
+        return 0;
     }
-    /* ADRP x16/x17, #page ; ADD x16/x17, x16/x17, #off ; BR x16/x17 */
+    /* ADRP x16/x17, #page ; ADD x16/x17, x16/x17, #imm12 ; BR x16/x17
+     * Apple's dyld shared cache uses this exact sequence for re-export branch islands;
+     * only flag if the resolved destination leaves Apple system libraries. */
     if (((i0 & 0x9F00001Fu) == 0x90000010u && (i1 & 0xFFC003FFu) == 0x91000210u && i2 == 0xD61F0200u) ||
         ((i0 & 0x9F00001Fu) == 0x90000011u && (i1 & 0xFFC003FFu) == 0x91000231u && i2 == 0xD61F0220u)) {
-        return 1;
+        uint32_t immlo = (i0 >> 29) & 0x3u;
+        uint32_t immhi = (i0 >> 5) & 0x7FFFFu;
+        int32_t imm21 = (int32_t)((immhi << 2) | immlo);
+        if (imm21 & 0x100000) {
+            imm21 |= (int32_t)0xFFE00000u;
+        }
+        uintptr_t page = ((uintptr_t)fn & ~(uintptr_t)0xFFFULL) + (uintptr_t)((intptr_t)imm21 << 12);
+        uintptr_t off12 = (uintptr_t)((i1 >> 10) & 0xFFFu);
+        return sec_target_is_external_hook((const void *)(page + off12));
     }
     /* Unconditional immediate B #imm leaving the symbol's own library */
     if ((i0 & 0xFC000000u) == 0x14000000u) {
@@ -834,6 +879,7 @@ static int sec_check_self_got_fishhook(void) {
     if (hdr->magic != MH_MAGIC_64) {
         return 0;
     }
+    const void *main_base = (const void *)_dyld_get_image_header(0);
 
     intptr_t slide = 0;
     bool found_slide = false;
@@ -923,17 +969,19 @@ static int sec_check_self_got_fishhook(void) {
                     if (!watched) {
                         continue;
                     }
-                    const void *target = ptrs[k];
+                    const void *target = sec_strip_ptr(ptrs[k]);
                     if (!target) {
                         continue;
                     }
-                    target = sec_strip_ptr(target);
                     Dl_info tinfo;
                     if (dladdr(target, &tinfo) == 0 || !tinfo.dli_fname) {
-                        return 1;
+                        /* Unresolved lazy stub / dyld chained fixup sentinel — do not false-positive */
+                        continue;
                     }
-                    /* Allow system shared cache or our own stub helper before lazy bind */
-                    if (!sec_is_system_path(tinfo.dli_fname) && tinfo.dli_fbase != self_info.dli_fbase) {
+                    /* Allow Apple system shared cache, Developer tools, or our own stub helper */
+                    if (!sec_is_system_path(tinfo.dli_fname) &&
+                        tinfo.dli_fbase != self_info.dli_fbase &&
+                        tinfo.dli_fbase != main_base) {
                         return 1;
                     }
                 }
@@ -1051,8 +1099,8 @@ int aorus_sec_is_sealed(void) {
     return sealed;
 }
 
-#if defined(__APPLE__)
-static int sec_hash_image_text(const struct mach_header_64 *hdr, intptr_t slide, uint8_t out[32]) {
+#if defined(__APPLE__) && (!defined(TARGET_OS_SIMULATOR) || !TARGET_OS_SIMULATOR)
+static int sec_hash_image_text(const struct mach_header_64 *hdr, uint8_t out[32]) {
     if (!hdr || hdr->magic != MH_MAGIC_64) {
         return 0;
     }
@@ -1068,7 +1116,10 @@ static int sec_hash_image_text(const struct mach_header_64 *hdr, intptr_t slide,
                 const struct section_64 *sects = (const struct section_64 *)(seg + 1);
                 for (uint32_t s = 0; s < seg->nsects; ++s) {
                     if (strncmp(sects[s].sectname, "__text", 16) == 0) {
-                        const uint8_t *start = (const uint8_t *)(uintptr_t)(sects[s].addr + (uint64_t)slide);
+                        if (sects[s].addr < seg->vmaddr || sects[s].size == 0) {
+                            return 0;
+                        }
+                        const uint8_t *start = (const uint8_t *)hdr + (uintptr_t)(sects[s].addr - seg->vmaddr);
                         aorus_sec_sha256(start, (size_t)sects[s].size, out);
                         return 1;
                     }
@@ -1122,15 +1173,49 @@ static int sec_hash_image_dylibs(const struct mach_header_64 *hdr, uint8_t out[3
     return 1;
 }
 
-static int sec_find_image_slide(const void *base, intptr_t *out_slide) {
-    uint32_t n = _dyld_image_count();
-    for (uint32_t i = 0; i < n; ++i) {
-        if ((const void *)_dyld_get_image_header(i) == base) {
-            *out_slide = _dyld_get_image_vmaddr_slide(i);
-            return 1;
-        }
+static int sec_is_aorus_main_executable(const struct mach_header_64 *main_hdr, const struct mach_header_64 *self_hdr) {
+    if (!main_hdr || main_hdr->magic != MH_MAGIC_64) {
+        return 0;
     }
-    return 0;
+    if (main_hdr == self_hdr) {
+        return 1;
+    }
+    if (main_hdr->filetype != MH_EXECUTE) {
+        return 0;
+    }
+    /* Encoded "/TelegramUIFramework" with key 0x6B */
+    static const uint8_t kMainDylibSuffix[] = {
+        0x73, 0x6B, 0x7F, 0x89, 0xA5, 0xC4, 0xFC, 0x08, 0x19, 0x02,
+        0x7B, 0x5B, 0x8A, 0xBA, 0xCB, 0xE4, 0x1B, 0x20, 0x58, 0x5E
+    };
+    char suffix[32];
+    sec_decode_cstr(kMainDylibSuffix, sizeof(kMainDylibSuffix), 0x6Bu, suffix, sizeof(suffix));
+    size_t slen = strlen(suffix);
+    int matched = 0;
+
+    const uint8_t *cursor = (const uint8_t *)(main_hdr + 1);
+    for (uint32_t i = 0; i < main_hdr->ncmds; ++i) {
+        const struct load_command *lc = (const struct load_command *)cursor;
+        if (lc->cmdsize < sizeof(struct load_command)) {
+            break;
+        }
+        if (lc->cmd == LC_LOAD_DYLIB || lc->cmd == LC_LOAD_WEAK_DYLIB ||
+            lc->cmd == LC_REEXPORT_DYLIB || lc->cmd == LC_LOAD_UPWARD_DYLIB) {
+            const struct dylib_command *dc = (const struct dylib_command *)lc;
+            uint32_t off = dc->dylib.name.offset;
+            if (off < lc->cmdsize) {
+                const char *dname = (const char *)(cursor + off);
+                size_t dlen = strnlen(dname, lc->cmdsize - off);
+                if (dlen >= slen && memcmp(dname + (dlen - slen), suffix, slen) == 0) {
+                    matched = 1;
+                    break;
+                }
+            }
+        }
+        cursor += lc->cmdsize;
+    }
+    aorus_sec_zero(suffix, sizeof(suffix));
+    return matched;
 }
 #endif
 
@@ -1169,21 +1254,19 @@ uint32_t aorus_sec_verify_integrity(void) {
     uint32_t mask_seed = sec_read_u32_le(snap + 12);
 
     Dl_info self_info;
-    intptr_t self_slide = 0;
     const struct mach_header_64 *self_hdr = NULL;
-    if (dladdr((const void *)&aorus_sec_verify_integrity, &self_info) != 0 && self_info.dli_fbase &&
-        sec_find_image_slide(self_info.dli_fbase, &self_slide)) {
+    if (dladdr((const void *)&aorus_sec_verify_integrity, &self_info) != 0 && self_info.dli_fbase) {
         self_hdr = (const struct mach_header_64 *)self_info.dli_fbase;
     }
 
-    uint8_t expected[32], actual[32], mask[32];
+    uint8_t expected[32] = {0}, actual[32] = {0}, mask[32] = {0};
 
     if (sflags & 0x01u) {
         sec_meta_mask_digest('0', mask_seed, mask);
         for (size_t i = 0; i < 32; ++i) {
             expected[i] = (uint8_t)(snap[16 + i] ^ mask[i]);
         }
-        if (!self_hdr || !sec_hash_image_text(self_hdr, self_slide, actual) || !sec_ct_equal(expected, actual, 32)) {
+        if (!self_hdr || !sec_hash_image_text(self_hdr, actual) || !sec_ct_equal(expected, actual, 32)) {
             errs |= AORUS_INT_SELF_TEXT;
         }
     }
@@ -1199,14 +1282,15 @@ uint32_t aorus_sec_verify_integrity(void) {
     }
 
     if (sflags & 0x04u) {
-        sec_meta_mask_digest('2', mask_seed, mask);
-        for (size_t i = 0; i < 32; ++i) {
-            expected[i] = (uint8_t)(snap[80 + i] ^ mask[i]);
-        }
         const struct mach_header_64 *main_hdr = (const struct mach_header_64 *)_dyld_get_image_header(0);
-        intptr_t main_slide = _dyld_get_image_vmaddr_slide(0);
-        if (!main_hdr || !sec_hash_image_text(main_hdr, main_slide, actual) || !sec_ct_equal(expected, actual, 32)) {
-            errs |= AORUS_INT_MAIN_TEXT;
+        if (sec_is_aorus_main_executable(main_hdr, self_hdr)) {
+            sec_meta_mask_digest('2', mask_seed, mask);
+            for (size_t i = 0; i < 32; ++i) {
+                expected[i] = (uint8_t)(snap[80 + i] ^ mask[i]);
+            }
+            if (!sec_hash_image_text(main_hdr, actual) || !sec_ct_equal(expected, actual, 32)) {
+                errs |= AORUS_INT_MAIN_TEXT;
+            }
         }
     }
 

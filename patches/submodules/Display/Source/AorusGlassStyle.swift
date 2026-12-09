@@ -1148,6 +1148,7 @@ public final class AorusGlassSurface: NSObject {
     private var morphToken = 0
     private var isMorphing = false
     private var observes = false
+    private var appliedGlassEnabled: Bool = (UserDefaults.standard.object(forKey: "aorusgram_feature_glass_ui") as? Bool) ?? true
 
     public override init() {
         super.init()
@@ -1165,8 +1166,10 @@ public final class AorusGlassSurface: NSObject {
             self.observes = true
             NotificationCenter.default.addObserver(self, selector: #selector(self.styleDidChange), name: AorusPluginAppearanceValues.glassDidChangeNotification, object: nil)
             NotificationCenter.default.addObserver(self, selector: #selector(self.styleDidChange), name: AorusPluginAppearanceValues.didChangeNotification, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(self.styleDidChange), name: Notification.Name("aorusgram_settings_changed"), object: nil)
         }
         self.style = self.resolvedStyle()
+        self.appliedGlassEnabled = (UserDefaults.standard.object(forKey: "aorusgram_feature_glass_ui") as? Bool) ?? true
     }
 
     /// The style this pane is drawn with.
@@ -1453,10 +1456,12 @@ public final class AorusGlassSurface: NSObject {
                 return
             }
             let style = self.resolvedStyle()
-            if style == self.style {
+            let glassEnabled = (UserDefaults.standard.object(forKey: "aorusgram_feature_glass_ui") as? Bool) ?? true
+            if style == self.style && glassEnabled == self.appliedGlassEnabled {
                 return
             }
             self.style = style
+            self.appliedGlassEnabled = glassEnabled
             self.draw(transition: .animated(duration: 0.25, curve: .easeInOut), styleChanged: true)
             self.styleUpdated?(style)
         }

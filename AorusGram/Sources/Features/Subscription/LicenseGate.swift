@@ -823,6 +823,7 @@ final class LicenseGate {
             guard key.hasPrefix("aorusgram_"),
                   key != "a7f3d9e1-4b82-4c60-9a15-6f8e2d7c1b04",
                   key != LicenseGate.lockBackupKey,
+                  key != "aorusgram_feature_glass_ui",
                   !key.hasPrefix("aorusgram_lic") else {
                 return false
             }

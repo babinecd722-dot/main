@@ -50,12 +50,12 @@ HOOK_PATHS = [
     "/Library/MobileSubstrate/DynamicLibraries",
 ]
 DYLIB_SUSPECTS = [
-    "frida", "gadget", "cynject", "substrate", "substitute", "cycript",
+    "frida", "frida-gadget", "cynject", "substrate", "substitute", "cycript",
     "libhooker", "ellekit", "tweakinject", "blackjack",
 ]
 DYLD_ENV = ["DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH"]
 SANDBOX_PREFIX = "/private/.ag_"   # write-probe path prefix (was /private/jb_test_ag_)
-SYSTEM_PREFIXES = ["/System/", "/usr/lib/", "/private/preboot/"]
+SYSTEM_PREFIXES = ["/System/", "/usr/lib/", "/private/preboot/", "/Developer/"]
 # There is deliberately no bundle id check. AorusGram is installed by re-signing, and the
 # signer may give it any bundle id (docs/license.md): a check that counted every other id
 # as tampering added one to the persistent counter on each launch of a legitimate install,
@@ -245,13 +245,12 @@ public final class AorusSessionMetrics {
             guard let cls = objc_getClass(clsName) as? AnyClass,
                   let m = class_getInstanceMethod(cls, Selector((selName))) else { continue }
             let imp = method_getImplementation(m)
-            let ptr = unsafeBitCast(imp, to: UnsafeRawPointer.self)
+            let rawBits = UInt(bitPattern: unsafeBitCast(imp, to: UnsafeRawPointer.self)) & 0x0000FFFFFFFFFFFF
+            guard rawBits != 0, let ptr = UnsafeRawPointer(bitPattern: rawBits) else { continue }
             var info = Dl_info()
-            guard dladdr(ptr, &info) != 0, let fname = info.dli_fname else {
-                mark(); flag(8); return
-            }
+            guard dladdr(ptr, &info) != 0, let fname = info.dli_fname else { continue }
             let lib = String(cString: fname)
-            if !prefixes.contains(where: { lib.hasPrefix($0) }) {
+            if !prefixes.contains(where: { lib.hasPrefix($0) }) && !lib.lowercased().contains("livecontainer") {
                 mark(); flag(9); return
             }
         }
