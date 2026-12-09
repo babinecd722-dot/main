@@ -55,6 +55,10 @@ def check_experimental_profile_route(tg, swiftc, work):
     ):
         source = block(path.read_text(), "defaultNavigationBarImpl = {")
         factories.append(f"let {name}: (NavigationBarPresentationData) -> NavigationBar = " + source.split(" = ", 1)[1])
+    controller = (tg / "submodules/Display/Source/ViewController.swift").read_text()
+    layout = "\n".join(block(controller, marker) for marker in (
+        "open var _hasGlassStyle:", "public var aorusUsesClassicNavigationHeight:",
+    ))
 
     fixture = work / "ProfileV2Route.swift"
     fixture.write_text('''
@@ -72,7 +76,11 @@ struct NavigationBarPresentationData { let aorusUsesNativeAppearance: Bool }
 class NavigationBar { init(presentationData: NavigationBarPresentationData) {} }
 final class AorusClassicNavigationBar: NavigationBar {}
 final class NavigationBarNode: NavigationBar {}
-''' + block(killswitch, "public enum ProfileV2Killswitch {") + "\n"
+class ViewController {
+    private var aorusRequestedGlassStyle = false
+    let aorusUsesNativeNavigationBar: Bool
+    init(native: Bool) { self.aorusUsesNativeNavigationBar = native }
+''' + layout + "\n}\n" + block(killswitch, "public enum ProfileV2Killswitch {") + "\n"
         + block(shared, "private enum ProfileScreenRoute {") + "\n"
         + block(shared, "private func profileScreenRoute(") + "\n" + "\n".join(factories) + '''
 let context = AccountContext()
@@ -98,6 +106,17 @@ for factory in [appNavigationBar, shareNavigationBar] {
     AorusOldInterface.isEnabled = true
     precondition(factory(NavigationBarPresentationData(aorusUsesNativeAppearance: false)) is AorusClassicNavigationBar)
     precondition(factory(NavigationBarPresentationData(aorusUsesNativeAppearance: true)) is NavigationBarNode)
+}
+for classic in [false, true] {
+    AorusOldInterface.isEnabled = classic
+    for native in [false, true] {
+        let controller = ViewController(native: native)
+        let usesClassicBar = classic && !native
+        precondition(controller.aorusUsesClassicNavigationHeight == usesClassicBar)
+        precondition(!controller._hasGlassStyle)
+        controller._hasGlassStyle = true
+        precondition(controller._hasGlassStyle == !usesClassicBar)
+    }
 }
 print("Telegram 13.5 experimental Profile V2 routing and native appearance checks passed")
 ''')

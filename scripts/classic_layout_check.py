@@ -97,10 +97,10 @@ def check_classic_layout(repo: Path, tg: Path, reference: Path | None = None) ->
         checks += 1
 
     controller = (tg / "submodules/Display/Source/ViewController.swift").read_text()
-    if "get { return self.aorusRequestedGlassStyle && !AorusOldInterface.isEnabled }" not in controller:
-        raise RuntimeError("A controller can request glass while classic mode is enabled")
-    if "return AorusOldInterface.isEnabled && self.aorusClassicNavigationHeight" in controller:
-        raise RuntimeError("Classic navigation height is still limited to a screen allowlist")
+    if "get { return self.aorusRequestedGlassStyle && (self.aorusUsesNativeNavigationBar || !AorusOldInterface.isEnabled) }" not in controller:
+        raise RuntimeError("Classic controllers must keep glass disabled unless they opt into native navigation")
+    if "return !self.aorusUsesNativeNavigationBar && AorusOldInterface.isEnabled" not in controller:
+        raise RuntimeError("Classic navigation height must respect the per-screen native appearance")
     panel = (tg / "submodules/AttachmentUI/Sources/AttachmentPanel.swift").read_text()
     start = panel.index("    func updateViews(transition: ComponentTransition) {")
     end = panel.index("\n        var buttons = self.buttons", start)

@@ -122,7 +122,7 @@ _CLASSIC_THEME_INIT_NEW = (
     "        let theme = rootControllerTheme.rootController.navigationBar\n"
     "        // " + MARK + ": the classic bar's buttons take the accent colour, as 12.0's did, where\n"
     "        // the glass capsules hold the panel control grey; its badge is the theme's.\n"
-    "        let aorusClassic = AorusOldInterface.isEnabled\n"
+    "        let aorusClassic = AorusOldInterface.isEnabled && !aorusUsesNativeAppearance\n"
     "        let buttonColor = aorusClassic ? theme.buttonColor : rootControllerTheme.chat.inputPanel.panelControlColor\n"
     "        let badgeTextColor: UIColor = aorusClassic ? theme.badgeTextColor : (rootControllerTheme.overallDarkAppearance ? .black : rootControllerTheme.list.itemCheckColors.foregroundColor)\n"
     "        self.init(overallDarkAppearance: rootControllerTheme.overallDarkAppearance, buttonColor: buttonColor, disabledButtonColor: aorusClassic ? theme.disabledButtonColor : buttonColor.withMultipliedAlpha(0.5), primaryTextColor: theme.primaryTextColor, badgeBackgroundColor: hideBadge ? .clear : (aorusClassic ? theme.badgeBackgroundColor : buttonColor), badgeTextColor: hideBadge ? .clear : badgeTextColor, "
@@ -160,7 +160,7 @@ _CLASSIC_BAR_SITES = (
 
 
 def _patch_navigation_bars(tg: Path) -> None:
-    """The old interface's bar: AorusClassicNavigationBar, for every screen of the run.
+    """Use the classic bar by default in the old interface.
 
     Telegram 13.1.1 has one bar, NavigationBarNode's glass capsules; the classic one 12.0 drew went
     with 13.0's NavigationBarImpl. AorusClassicNavigationBar (Display) is that bar carried over, and
@@ -180,10 +180,26 @@ def _patch_navigation_bars(tg: Path) -> None:
         "    public var aorusClassicEnableBlur: Bool = true\n",
         "classic bar colours",
     )
+    text = _edit(
+        text,
+        "    public init(theme: NavigationBarTheme, strings: NavigationBarStrings) {\n"
+        "        self.theme = theme\n        self.strings = strings\n",
+        "    public let aorusUsesNativeAppearance: Bool\n\n"
+        "    public init(theme: NavigationBarTheme, strings: NavigationBarStrings, aorusUsesNativeAppearance: Bool = false) {\n"
+        "        self.theme = theme\n        self.strings = strings\n"
+        "        self.aorusUsesNativeAppearance = aorusUsesNativeAppearance\n",
+        "per-screen navigation appearance",
+    )
     bar.write_text(text, encoding="utf-8")
 
     themes = tg / "submodules/TelegramPresentationData/Sources/ComponentsThemes.swift"
     text = _read(themes)
+    text = _edit(
+        text,
+        "convenience init(rootControllerTheme: PresentationTheme, hideBadge: Bool = false, edgeEffectColor: UIColor? = nil, glassStyle: NavigationBar.GlassStyle = .default)",
+        "convenience init(rootControllerTheme: PresentationTheme, hideBadge: Bool = false, edgeEffectColor: UIColor? = nil, glassStyle: NavigationBar.GlassStyle = .default, aorusUsesNativeAppearance: Bool = false)",
+        "per-screen navigation theme",
+    )
     text = _edit(text, _CLASSIC_THEME_INIT, _CLASSIC_THEME_INIT_NEW, "navigation bar theme")
     text = _edit(
         text,
@@ -194,12 +210,21 @@ def _patch_navigation_bars(tg: Path) -> None:
         "    }\n}\n",
         "navigation bar classic panel",
     )
-    text = _edit(
-        text,
-        "edgeEffectColor: hideBackground ? .clear : edgeEffectColor, glassStyle: glassStyle), strings:",
-        "edgeEffectColor: hideBackground ? .clear : edgeEffectColor, glassStyle: glassStyle).aorusClassic(hidesBackground: hideBackground), strings:",
-        "navigation bar hidden panel",
-    )
+    for signature, arguments, ending in (
+        ("presentationData: PresentationData, glassStyle: NavigationBar.GlassStyle = .default", "glassStyle: glassStyle", ""),
+        ("presentationData: PresentationData, hideBackground: Bool, hideBadge: Bool, glassStyle: NavigationBar.GlassStyle = .default, edgeEffectColor: UIColor? = nil",
+         "hideBadge: hideBadge, edgeEffectColor: hideBackground ? .clear : edgeEffectColor, glassStyle: glassStyle", ".aorusClassic(hidesBackground: hideBackground)"),
+    ):
+        body = f"\n        self.init(theme: NavigationBarTheme(rootControllerTheme: presentationData.theme, {arguments}"
+        strings = ", strings: NavigationBarStrings(presentationStrings: presentationData.strings)"
+        text = _edit(
+            text,
+            f"    convenience init({signature}) {{" + body + ")" + strings + ")\n",
+            f"    convenience init({signature}, aorusUsesNativeAppearance: Bool = false) {{" + body
+            + ", aorusUsesNativeAppearance: aorusUsesNativeAppearance)" + ending + strings
+            + ", aorusUsesNativeAppearance: aorusUsesNativeAppearance)\n",
+            "navigation presentation preserves the screen appearance",
+        )
     themes.write_text(text, encoding="utf-8")
 
     for rel in ("submodules/TelegramUI/Sources/AppDelegate.swift", "submodules/TelegramUI/Components/ShareExtensionContext/Sources/ShareExtensionContext.swift"):
@@ -211,8 +236,8 @@ def _patch_navigation_bars(tg: Path) -> None:
             "            return NavigationBarNode(presentationData: presentationData)\n"
             "        }\n",
             "        defaultNavigationBarImpl = { presentationData in\n"
-            "            // " + MARK + ": the classic bar for the whole run of the old interface.\n"
-            "            if AorusOldInterface.isEnabled {\n"
+            "            // " + MARK + ": use a classic bar unless the screen requests its native appearance.\n"
+            "            if AorusOldInterface.isEnabled && !presentationData.aorusUsesNativeAppearance {\n"
             "                return AorusClassicNavigationBar(presentationData: presentationData)\n"
             "            }\n"
             "            return NavigationBarNode(presentationData: presentationData)\n"
@@ -2327,12 +2352,27 @@ def _patch_classic_heights(tg: Path) -> None:
             "    open var _hasGlassStyle: Bool = false\n"
             "    public var aorusClassicNavigationHeight: Bool = false\n"
             "    public var aorusUsesClassicNavigationHeight: Bool {\n"
-            "        return AorusOldInterface.isEnabled\n"
+            "        return !self.aorusUsesNativeNavigationBar && AorusOldInterface.isEnabled\n"
             "    }\n",
             "classic bar height field",
         )
-    text = text.replace("return AorusOldInterface.isEnabled && self.aorusClassicNavigationHeight", "return AorusOldInterface.isEnabled")
-    text = _edit(text, "    open var _hasGlassStyle: Bool = false\n", "    private var aorusRequestedGlassStyle: Bool = false\n    open var _hasGlassStyle: Bool {\n        get { return self.aorusRequestedGlassStyle && !AorusOldInterface.isEnabled }\n        set { self.aorusRequestedGlassStyle = newValue }\n    }\n", "controller rendering style")
+    text = _edit(
+        text,
+        "    open var _hasGlassStyle: Bool = false\n",
+        "    private var aorusRequestedGlassStyle: Bool = false\n"
+        "    public let aorusUsesNativeNavigationBar: Bool\n"
+        "    open var _hasGlassStyle: Bool {\n"
+        "        get { return self.aorusRequestedGlassStyle && (self.aorusUsesNativeNavigationBar || !AorusOldInterface.isEnabled) }\n"
+        "        set { self.aorusRequestedGlassStyle = newValue }\n"
+        "    }\n", "controller rendering style",
+    )
+    text = _edit(
+        text,
+        "    public init(navigationBarPresentationData: NavigationBarPresentationData?) {\n",
+        "    public init(navigationBarPresentationData: NavigationBarPresentationData?) {\n"
+        "        self.aorusUsesNativeNavigationBar = navigationBarPresentationData?.aorusUsesNativeAppearance ?? false\n",
+        "read the navigation appearance before constructing the bar",
+    )
     text = _edit(
         text,
         "if self._presentedInModal && self._hasGlassStyle {\n",
