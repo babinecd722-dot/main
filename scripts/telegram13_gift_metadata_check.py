@@ -283,3 +283,86 @@ def check_gift_metadata(tg, swiftc):
         source.write_text(gift_source(tg))
         subprocess.run([swiftc, '-warnings-as-errors', '-module-cache-path', str(work / 'cache'), str(source), '-o', str(work / 'gifts')], check=True)
         subprocess.run([str(work / 'gifts')], check=True)
+        check_collection_editing(tg, swiftc, work)
+
+
+def check_collection_editing(tg, swiftc, work):
+    pane = (tg / 'submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift').read_text()
+    engine = (tg / 'submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGiftsCollections.swift').read_text()
+    switch_collection = block(pane, 'func setCurrentCollection(collection:')
+    if 'guard !self.isReordering, self.currentCollection != collection' not in switch_collection:
+        raise RuntimeError('Switching collections must not replace the gift grid during editing')
+    deletion = block(engine, 'public func deleteCollection(')
+    if deletion.index('guard let self, didDelete') > deletion.index('AorusFakeGiftsStore.purgeCollection'):
+        raise RuntimeError('Local collection membership must survive a failed deletion')
+    replacement = block(pane, 'private func displayUnpinScreen(')
+    if 'let currentGifts = self.profileGifts.currentState?.gifts' not in replacement:
+        raise RuntimeError('Pin replacement must use the current gift state when confirming')
+    methods = '\n'.join(block(pane, marker) for marker in (
+        'public func updateIsReordering(', 'private func aorusSubmitCollectionOrder()',
+    ))
+    ordering = block(pane, 'private func aorusOrderedGiftCollections(')
+    source = work / 'CollectionOrder.swift'
+    source.write_text(r'''
+struct StarGiftCollection { let id: Int32 }
+enum Transition { case easeInOut(duration: Double) }
+final class GiftsListView {
+    func updateIsReordering(isReordering: Bool, animated: Bool) {}
+}
+final class CollectionsContext {
+    struct Signal {
+        let onStart: (@escaping (Bool) -> Void) -> Void
+        func startStandalone(next: @escaping (Bool) -> Void) { onStart(next) }
+    }
+    var requests: [[Int32]] = []
+    var pending: [(Bool) -> Void] = []
+    func reorderCollections(order: [Int32]) -> Signal {
+        Signal { callback in
+            self.requests.append(order)
+            self.pending.append(callback)
+        }
+    }
+}
+final class Pane {
+    var isReordering = false
+    var collections: [StarGiftCollection]? = nil
+    var reorderedCollectionIds: [Int32]?
+    var aorusStartingCollectionOrder: [Int32]?
+    var aorusPendingCollectionOrder: [Int32]?
+    var aorusCollectionOrderInFlight = false
+    let giftsListView = GiftsListView()
+    let profileGiftsCollections = CollectionsContext()
+    func updateScrolling(transition: Transition) {}
+''' + methods + '\n}\n' + ordering + r'''
+
+let pane = Pane()
+let context = pane.profileGiftsCollections
+pane.collections = [1, 2, 3].map(StarGiftCollection.init)
+pane.updateIsReordering(isReordering: true, animated: false)
+pane.updateIsReordering(isReordering: false, animated: false)
+precondition(context.requests.isEmpty, "opening and closing reordering does not save collections")
+pane.updateIsReordering(isReordering: true, animated: false)
+pane.reorderedCollectionIds = [2, 1, 3]
+pane.collections = [1, 2, 4].map(StarGiftCollection.init)
+pane.updateIsReordering(isReordering: false, animated: false)
+precondition(context.requests == [[2, 1, 4]], "new and deleted collections are reconciled on save")
+pane.updateIsReordering(isReordering: true, animated: false)
+precondition(pane.reorderedCollectionIds == [2, 1, 4], "editing again begins from the visible pending order")
+pane.reorderedCollectionIds = [4, 2, 1]
+pane.updateIsReordering(isReordering: false, animated: false)
+precondition(context.requests.count == 1, "a newer edit waits for the current request")
+pane.updateIsReordering(isReordering: true, animated: false)
+pane.reorderedCollectionIds = [1, 4, 2]
+pane.collections = [2, 1, 4].map(StarGiftCollection.init)
+context.pending.removeFirst()(true)
+precondition(pane.reorderedCollectionIds == [1, 4, 2], "completion of an old save never erases a live draft")
+precondition(context.requests == [[2, 1, 4], [4, 2, 1]])
+context.pending.removeFirst()(false)
+precondition(pane.reorderedCollectionIds == [1, 4, 2] && pane.aorusPendingCollectionOrder == nil)
+pane.updateIsReordering(isReordering: false, animated: false)
+precondition(context.requests.last == [1, 4, 2], "a failed save leaves the newer editor usable")
+print("Gift collection edits passed: no-op, membership reconciliation, ordered saves and surviving drafts")
+''')
+    binary = work / 'collection-order'
+    subprocess.run([swiftc, '-warnings-as-errors', '-module-cache-path', str(work / 'cache'), str(source), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)

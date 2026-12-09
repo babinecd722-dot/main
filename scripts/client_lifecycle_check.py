@@ -48,8 +48,9 @@ enum DeviceFingerprint { static var isIdentityAvailable = true }
 final class LicenseStore {
     static let shared = LicenseStore()
     var status: LicenseStatus = .notStarted
+    var savedAccount: Int64?
     static func isStorableVerdict(_ response: LicenseResponse) -> Bool { true }
-    func save(response: LicenseResponse, telegramUserId: Int64?) {}
+    func save(response: LicenseResponse, telegramUserId: Int64?) { savedAccount = telegramUserId }
     func recordElapsedFloor() {}
     func needsRecheck(interval: TimeInterval) -> Bool { false }
     func effectiveOfflineStatus() -> LicenseStatus { status }
@@ -62,15 +63,16 @@ final class LicenseAPIClient {
         accounts.append(telegramUserId)
         self.completion = completion
     }
-    func finish(_ error: LicenseError = .network) {
+    func complete(_ result: Result<LicenseResponse, LicenseError>) {
         let callback = completion
         completion = nil
-        callback?(.failure(error))
+        callback?(result)
         while !fixtureCompletions.isEmpty {
             let completion = fixtureCompletions.removeFirst()
             completion()
         }
     }
+    func finish(_ error: LicenseError = .network) { complete(.failure(error)) }
 }
 final class Gate {
     var started = true
@@ -130,7 +132,8 @@ precondition(api.accounts == [1, 1])
 gate.telegramUserId = 2
 gate.refresh()
 precondition(gate.refreshQueued && api.accounts == [1, 1])
-api.finish()
+api.complete(.success(LicenseResponse(json: ["status": "not_started"])))
+precondition(LicenseStore.shared.savedAccount == 2, "an older successful check retains the selected account")
 precondition(api.accounts == [1, 1, 2])
 api.finish()
 gate.refresh()
@@ -155,9 +158,15 @@ fixtureUptime += 45
 gate.refresh()
 precondition(api.accounts.count == lastCount + 1, "a clock-corrected request is not superseded halfway through")
 fixtureUptime += 11
-gate.refresh()
-precondition(api.accounts.count == lastCount + 2, "an abandoned check can be replaced after the full deadline")
-originalCallback(.failure(.responseAuthentication))
+gate.refresh(automatic: true)
+precondition(api.accounts.count == lastCount + 1, "automatic throttle still applies after timing out a request")
+LicenseStore.shared.savedAccount = nil
+originalCallback(.success(LicenseResponse(json: ["status": "not_started"])))
+api.finish()
+precondition(LicenseStore.shared.savedAccount == nil, "the expired answer cannot apply during the throttle interval")
+fixtureUptime += 4
+gate.refresh(automatic: true)
+precondition(api.accounts.count == lastCount + 2, "an abandoned check can be replaced after the full deadline and throttle")
 LicenseStore.shared.status = .paidActive
 api.finish(.responseAuthentication)
 precondition(gate.cachedUnlocks == 1, "a rejected online proof cannot discard a valid offline grant")

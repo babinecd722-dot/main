@@ -257,6 +257,8 @@ final class LicenseGate {
         let status = LicenseStore.shared.effectiveOfflineStatus()
         if status.allowsAppAccess {
             hideLock()
+        } else if status.isLocked {
+            _ = enforceLocalExpiry()
         }
         refresh(automatic: true)
         return true
@@ -354,6 +356,9 @@ final class LicenseGate {
         // on: its generation is passed below, so a late answer is dropped.
         if inFlight, now - inFlightSince > SubscriptionConfig.requestWatchdog {
             inFlight = false
+            if Self.licenseGenerationIsCurrent(inFlightGeneration) {
+                _ = Self.beginLicenseGeneration()
+            }
         }
         if automatic {
             guard !inFlight, !bootstrapInFlight else { return }
@@ -402,7 +407,7 @@ final class LicenseGate {
                         self.applyCheckFailure(.service)
                         return
                     }
-                    LicenseStore.shared.save(response: response, telegramUserId: uid)
+                    LicenseStore.shared.save(response: response, telegramUserId: self.telegramUserId ?? uid)
                     self.apply(status: response.status)
                 case .failure(let error):
                     self.applyCheckFailure(error.checkFailure)
@@ -429,7 +434,7 @@ final class LicenseGate {
         guard response.status.allowsAppAccess, LicenseStore.isStorableVerdict(response) else { return false }
         _ = beginLicenseGeneration()
         // Written to the keychain now, or kept in memory and written at the next chance.
-        LicenseStore.shared.save(response: response, telegramUserId: uid ?? shared.telegramUserId)
+        LicenseStore.shared.save(response: response, telegramUserId: shared.telegramUserId ?? uid)
         return AorusLicenseAccess.canUnlock
     }
 
@@ -560,7 +565,7 @@ final class LicenseGate {
                         return
                     }
                     _ = Self.beginLicenseGeneration()
-                    LicenseStore.shared.save(response: response, telegramUserId: uid)
+                    LicenseStore.shared.save(response: response, telegramUserId: self.telegramUserId ?? uid)
                     if response.status.allowsAppAccess {
                         self.bannerShownThisLaunch = true
                         self.hideLock()
