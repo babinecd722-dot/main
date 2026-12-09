@@ -67,7 +67,7 @@ def patch_theme_tab_colours(s: str) -> str:
 
 def patch_tab_settings(tg: Path) -> None:
     repo = Path(__file__).resolve().parents[1]
-    for rel in ('Display/Source/AorusTabBarLayout.swift', 'Display/Source/AorusTabBarIdentity.swift', 'TelegramPresentationData/Sources/AorusTabBarTheme.swift', 'TabBarUI/Sources/AorusTabBarPreviewView.swift', 'TelegramUI/Sources/AorusTabSettings.swift'):
+    for rel in ('Display/Source/AorusTabBarLayout.swift', 'Display/Source/AorusTabBarIdentity.swift', 'Display/Source/AorusPluginTabTitleView.swift', 'TelegramPresentationData/Sources/AorusTabBarTheme.swift', 'TabBarUI/Sources/AorusTabBarPreviewView.swift', 'TelegramUI/Sources/AorusTabSettings.swift'):
         target = tg / 'submodules' / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(repo / 'patches/submodules' / rel, target)

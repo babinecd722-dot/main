@@ -8,6 +8,10 @@ public extension UITabBarItem {
         get { objc_getAssociatedObject(self, &aorusTabIdentifierKey) as? String }
         set { objc_setAssociatedObject(self, &aorusTabIdentifierKey, newValue, .OBJC_ASSOCIATION_COPY_NONATOMIC) }
     }
+
+    var aorusIsPluginTab: Bool {
+        self.aorusTabIdentifier?.hasPrefix("plugin:") == true
+    }
 }
 
 /// The preview reads the current account's real items. It creates no chat, call or plugin controllers.

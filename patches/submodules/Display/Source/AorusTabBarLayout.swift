@@ -1,5 +1,20 @@
 import Foundation
 
+public enum AorusPluginTabTitleLayout {
+    public static let maximumWidth: CGFloat = 52.0
+    public static let hold: TimeInterval = 1.4
+
+    public static func width(text: CGFloat, available: CGFloat) -> CGFloat {
+        return max(0.0, min(ceil(text), floor(available), self.maximumWidth))
+    }
+
+    public static func cycle(text: CGFloat, viewport: CGFloat) -> (distance: CGFloat, duration: TimeInterval)? {
+        guard viewport > 0.0, text > viewport else { return nil }
+        let distance = ceil(text) + 14.0
+        return (distance, self.hold + TimeInterval(distance / 26.0))
+    }
+}
+
 /// Tab choices apply to both appearances; unset colours follow the current theme.
 public struct AorusTabBarLayout: Codable, Equatable {
     public struct Appearance: Codable, Equatable {

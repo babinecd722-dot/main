@@ -33846,6 +33846,8 @@ def main() -> None:
     patch_content_safety(tg)
     from aorus_max_peer_search import patch_max_peer_search
     patch_max_peer_search(tg)
+    from aorus_tab_marquee import patch_plugin_tab_titles
+    patch_plugin_tab_titles(tg)
 
 
 if __name__ == "__main__":

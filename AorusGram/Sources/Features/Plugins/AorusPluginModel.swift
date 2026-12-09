@@ -1010,8 +1010,7 @@ public struct AorusPluginTab: Codable, Equatable {
                   [item.pageId, item.url, item.screen].compactMap({ $0 }).count == 1 else { return nil }
             let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !title.isEmpty else { return nil }
-            // A tab title sits under a glyph in a bar shared with four others.
-            item.title = String(title.prefix(24))
+            item.title = title
             item.icon = AorusPluginIcon.normalized(item.icon ?? AorusPluginIcon.fallback)
             if let pageId = item.pageId,
                identifier?.firstMatch(in: pageId, range: NSRange(location: 0, length: pageId.utf16.count)) == nil { return nil }

@@ -47,6 +47,8 @@ import CoreFoundation
         expect(AorusPluginScreen.settingsSection("unknown") == nil, "unknown settings section does not silently open another screen")
         expect(tab(["url": "https://example.com"])?.screen == nil, "web tabs remain web tabs")
         expect(tab(["pageId": "main"])?.screen == nil, "custom pages remain custom pages")
+        let longTabTitle = String(repeating: "Обновления 👩🏽‍💻 世界 ", count: 4) + "конец"
+        expect(tab(["pageId": "main", "title": longTabTitle])?.title == longTabTitle, "long multilingual titles reach the renderer in full")
         expect(tab([:]) == nil, "a tab needs a destination")
         expect(AorusPluginPermission.requestedBySource("aorus.tabs.register({ id: 'native', title: 'Plugins', screen: 'plugins' });") == [.appCustomization], "native tab review does not request website access")
         expect(AorusPluginPermission.requestedBySource("aorus.tabs.register({ id: 'native', title: 'Plugins', screen: 'plugins' }); aorus.tabs.register({ id: 'site', title: 'Site', url: 'https://example.com' });").contains(.inAppBrowser), "a native tab does not hide a separate website tab during review")

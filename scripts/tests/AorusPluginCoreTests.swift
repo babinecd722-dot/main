@@ -190,13 +190,13 @@ let coloured = AorusPluginSettingsShortcut.validated(from: colouredShortcut)
 expect(coloured?.first?.color == "FF9F0A" && coloured?.last?.color == nil, "a shortcut colour is six hex digits, anything else falls back to the plugin's")
 expect(Set(AorusPluginIcon.all).count == AorusPluginIcon.all.count && AorusPluginIcon.all.count >= 200, "the icon catalogue is large and has no duplicates")
 expect(AorusPluginIcon.all.first == AorusPluginIcon.fallback, "the fallback glyph leads the catalogue")
-// Tabs in the bottom bar: two per plugin, a site or a screen and never both, a short title,
+// Tabs in the bottom bar: two per plugin, a site or a screen and never both, a display title,
 // and a badge normalised the way Telegram draws its own.
 let siteTab = Data("[{\"id\":\"mail\",\"title\":\"  Mail  \",\"icon\":\"envelope\",\"url\":\"https://mail.example.com\"}]".utf8)
 let validatedSiteTab = AorusPluginTab.validated(from: siteTab)?.first
 expect(validatedSiteTab?.title == "Mail" && validatedSiteTab?.url == "https://mail.example.com", "a site tab is accepted with its title trimmed")
 let longTitleTab = Data("[{\"id\":\"t\",\"title\":\"\(String(repeating: "x", count: 40))\",\"pageId\":\"main\"}]".utf8)
-expect(AorusPluginTab.validated(from: longTitleTab)?.first?.title.count == 24, "a tab title is cut to what fits under a glyph")
+expect(AorusPluginTab.validated(from: longTitleTab)?.first?.title == String(repeating: "x", count: 40), "the tab retains its complete display title")
 expect(AorusPluginTab.validated(from: longTitleTab)?.first?.icon == AorusPluginIcon.fallback, "a tab without a glyph gets the fallback one")
 let threeTabs = Data("[{\"id\":\"a\",\"title\":\"A\",\"pageId\":\"p\"},{\"id\":\"b\",\"title\":\"B\",\"pageId\":\"p\"},{\"id\":\"c\",\"title\":\"C\",\"pageId\":\"p\"}]".utf8)
 expect(AorusPluginTab.validated(from: threeTabs) == nil, "a plugin gets no more than two tabs")

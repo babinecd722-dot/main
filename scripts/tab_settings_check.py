@@ -2,7 +2,9 @@
 """Exercise the installed tab preference model and verify the native renderer integration."""
 import argparse
 from pathlib import Path
+import platform
 import re
+import subprocess
 import tempfile
 from client_work_check import checked
 
@@ -52,6 +54,12 @@ def main():
         flags = ['-D', 'AORUS_RUNTIME_ACCESS'] if tg else []
         checked([args.swiftc, '-swift-version', '5', *flags, '-module-cache-path', temp + '/cache', str(access), str(model), str(repo / 'scripts/tests/AorusTabBarLayoutTests.swift'), '-o', binary])
         checked([binary])
+        if platform.system() == 'Darwin':
+            sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
+            view = source / 'AorusPluginTabTitleView.swift'
+            rgb = source / 'AorusRGBColors.swift'
+            checked([args.swiftc, '-typecheck', '-warnings-as-errors', '-module-cache-path', temp + '/cache',
+                     '-sdk', sdk, '-target', 'arm64-apple-ios15.0', str(access), str(model), str(rgb), str(view)])
     key = (repo / 'AorusGram/Sources/Features/Subscription/ConcealedKeyView.swift').read_text()
     assert 'InvisibleInkDustNode(textNode: nil' in key and 'revealAtLocation' in key
     assert 'UIButton' not in key and 'UIBlurEffect' not in key and 'UIVisualEffectView' not in key
@@ -79,6 +87,9 @@ def main():
         assert 'self.isOpaque = false' in tabs
         require('TabBarUI/Sources/TabBarNode.swift', 'CGFloat(self.aorusPreviewPlace(of: container.item, at: i)) * distanceBetweenNodes', 'self.tabBarNodeContainers[self.aorusPreviewContainerIndex(at: index)]', 'node.aorusApplyInk()', 'AorusTabBarSettings.current.badge', 'AorusTabBarSettings.current.title', 'tabBarItemImage(aorusTabBarImage(item.item.selectedImage', 'tabBarItemImage(aorusTabBarImage(item.item.image')
         modern = require('TelegramUI/Components/TabBarComponent/Sources/TabBarComponent.swift')
+        assert 'lhs.aorusPluginTitle != rhs.aorusPluginTitle' in modern, 'a renamed plugin tab must be remeasured'
+        assert 'AorusPluginTabTitleView.measure(pluginTitle' in modern and 'viewport.update(text: pluginTitle' in modern
+        require('TabBarUI/Sources/TabBarNode.swift', 'node.aorusPluginTabSlotWidth != distanceBetweenNodes', 'node.aorusLayoutPluginTitle(size: nodeFrame.size)', 'aorusPluginTitleWidth.map')
         # 13.2 paints unselected tabs in UIKit's label colour and badges in system red; the
         # theme's (AorusGram's, the chosen tab colours', a plugin's) stay in charge.
         if 'tabBarUnselectedItemColor' in modern:
