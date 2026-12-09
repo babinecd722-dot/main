@@ -223,10 +223,7 @@ def patch_classic_list_item(tg: Path) -> None:
 
 
 def patch_telegram135_classic_screens(tg: Path) -> None:
-    """Keep classic ChatListControllerImpl, Settings (PeerInfoScreenImpl) and Profile
-    (PeerInfoScreenImpl) active on Telegram 13.5 so every AorusGram integration (Chat Lock,
-    MAX/Old/2.0 interfaces, Wall, Stories toggle, ConnectionStatus, AorusGram Settings entry,
-    Profile Personalization, Fake Gifts) stays on the wired code paths."""
+    """Keep the chat list and Settings on their AorusGram integration paths."""
     from swift_protocol_conformance_check import matching_brace, strip_comments
 
     path = tg / "submodules/TelegramUI/Sources/SharedAccountContext.swift"
@@ -245,12 +242,6 @@ def patch_telegram135_classic_screens(tg: Path) -> None:
             "        return self.settingsV2Latch.decide { false }\n"
             "    }",
         ),
-        (
-            "private func profileScreenRoute(context: AccountContext, peer: EnginePeer) -> ProfileScreenRoute {",
-            "    // AorusGram: keep classic profiles for Interface 2.0, personalization and local gifts.\n"
-            "    return .today\n"
-            "}",
-        ),
     )
     for header, body in routes:
         if text.count(header) != 1:
@@ -263,7 +254,172 @@ def patch_telegram135_classic_screens(tg: Path) -> None:
 
     if text != original:
         path.write_text(text, encoding="utf-8")
-        print("Telegram13.5: installed classic ChatList, Settings, and Profile routes")
+        print("Telegram13.5: installed classic ChatList and Settings routes")
+
+
+def patch_profile_v2_native_appearance(tg: Path) -> None:
+    """Give Telegram's experimental ProfileScreen its own navigation and glass policy."""
+    subs = tg / "submodules"
+    components = subs / "TelegramUI/Components"
+    profile = components / "PeerInfo/ProfileScreen/Sources"
+
+    def apply(path: Path, *edits: tuple[str, str, str]) -> None:
+        original = path.read_text(encoding="utf-8")
+        text = original
+        for anchor, replacement, label in edits:
+            text = replace(text, anchor, replacement, label)
+        if text != original:
+            path.write_text(text, encoding="utf-8")
+
+    apply(subs / "Display/Source/NavigationBar.swift", (
+        "    public init(theme: NavigationBarTheme, strings: NavigationBarStrings) {\n"
+        "        self.theme = theme\n        self.strings = strings\n",
+        "    public let aorusUsesNativeAppearance: Bool\n\n"
+        "    public init(theme: NavigationBarTheme, strings: NavigationBarStrings, aorusUsesNativeAppearance: Bool = false) {\n"
+        "        self.theme = theme\n        self.strings = strings\n"
+        "        self.aorusUsesNativeAppearance = aorusUsesNativeAppearance\n",
+        "per-screen navigation appearance",
+    ))
+    apply(subs / "Display/Source/ViewController.swift", (
+        "    private var aorusRequestedGlassStyle: Bool = false\n",
+        "    private var aorusRequestedGlassStyle: Bool = false\n"
+        "    private let aorusUsesNativeNavigationBar: Bool\n", "native navigation layout preference",
+    ), (
+        "get { return self.aorusRequestedGlassStyle && !AorusOldInterface.isEnabled }",
+        "get { return self.aorusRequestedGlassStyle && (self.aorusUsesNativeNavigationBar || !AorusOldInterface.isEnabled) }",
+        "Profile V2 keeps its glass layout",
+    ), (
+        "    public var aorusUsesClassicNavigationHeight: Bool {\n        return AorusOldInterface.isEnabled\n",
+        "    public var aorusUsesClassicNavigationHeight: Bool {\n        return !self.aorusUsesNativeNavigationBar && AorusOldInterface.isEnabled\n",
+        "Profile V2 uses the native navigation height",
+    ), (
+        "    public init(navigationBarPresentationData: NavigationBarPresentationData?) {\n",
+        "    public init(navigationBarPresentationData: NavigationBarPresentationData?) {\n"
+        "        self.aorusUsesNativeNavigationBar = navigationBarPresentationData?.aorusUsesNativeAppearance ?? false\n",
+        "read the navigation appearance before constructing the bar",
+    ))
+    apply(subs / "Components/ViewControllerComponent/Sources/ViewControllerComponent.swift", (
+        "        baseNavigationColors: BaseNavigationColors = .plain,\n    ) where",
+        "        baseNavigationColors: BaseNavigationColors = .plain,\n"
+        "        aorusUsesNativeNavigationBar: Bool = false\n    ) where", "component navigation opt-in",
+    ), (
+        "        super.init(navigationBarPresentationData: navigationBarPresentationData)\n"
+        "        self.aorusSetNativeStyle(dark: resolveTheme(baseTheme: presentationData.theme, theme: theme).overallDarkAppearance)\n        \n"
+        "        self._hasGlassStyle = true",
+        "        let barData = navigationBarPresentationData.map { data in\n"
+        "            return aorusUsesNativeNavigationBar ? NavigationBarPresentationData(theme: data.theme, strings: data.strings, aorusUsesNativeAppearance: true) : data\n"
+        "        }\n"
+        "        super.init(navigationBarPresentationData: barData)\n"
+        "        self.aorusSetNativeStyle(dark: resolveTheme(baseTheme: presentationData.theme, theme: theme).overallDarkAppearance)\n        \n"
+        "        self._hasGlassStyle = true", "pass the native navigation preference to the factory",
+    ))
+    for path in (subs / "TelegramUI/Sources/AppDelegate.swift", components / "ShareExtensionContext/Sources/ShareExtensionContext.swift"):
+        apply(path, (
+            "            if AorusOldInterface.isEnabled {\n                return AorusClassicNavigationBar(presentationData: presentationData)",
+            "            if AorusOldInterface.isEnabled && !presentationData.aorusUsesNativeAppearance {\n                return AorusClassicNavigationBar(presentationData: presentationData)",
+            "respect native navigation at the per-screen factory",
+        ))
+
+    apply(components / "NavigationBarNode/Sources/NavigationBarNode.swift", (
+        "    private var aorusNavigationIconObserver: NSObjectProtocol?\n",
+        "    private var aorusNavigationIconObserver: NSObjectProtocol?\n    private let aorusUsesNativeAppearance: Bool\n",
+        "retain native navigation through theme updates",
+    ), (
+        "        self.presentationData = presentationData\n\n        self.clippingNode",
+        "        self.presentationData = presentationData\n"
+        "        self.aorusUsesNativeAppearance = presentationData.aorusUsesNativeAppearance\n\n        self.clippingNode",
+        "configure the navigation bar before layout",
+    ), (
+        "        self.glassContainer = GlassBackgroundContainerView()\n",
+        "        self.glassContainer = GlassBackgroundContainerView(aorusUsesNativeAppearance: presentationData.aorusUsesNativeAppearance)\n",
+        "native glass for the navigation row",
+    ), (
+        "            container = GlassBackgroundContainerView()\n",
+        "            container = GlassBackgroundContainerView(aorusUsesNativeAppearance: self.aorusUsesNativeAppearance)\n",
+        "native glass for side column navigation",
+    ), (
+        "                openSideColumnOverflow: { sourceView, items in\n",
+        "                aorusUsesNativeAppearance: self.aorusUsesNativeAppearance,\n"
+        "                openSideColumnOverflow: { sourceView, items in\n", "native navigation capsules",
+    ))
+    nav = components / "NavigationBarComponent/Sources"
+    path = nav / "NavigationBarComponent.swift"
+    apply(path, (
+        "    public let hidesSideColumnButtons: Bool\n",
+        "    public let hidesSideColumnButtons: Bool\n    public let aorusUsesNativeAppearance: Bool\n", "navigation row appearance",
+    ), (
+        "        openSideColumnOverflow: ((UIView, [OverflowItem]) -> Void)? = nil\n",
+        "        aorusUsesNativeAppearance: Bool = false,\n"
+        "        openSideColumnOverflow: ((UIView, [OverflowItem]) -> Void)? = nil\n", "navigation row initializer",
+    ), (
+        "        self.openSideColumnOverflow = openSideColumnOverflow\n",
+        "        self.openSideColumnOverflow = openSideColumnOverflow\n        self.aorusUsesNativeAppearance = aorusUsesNativeAppearance\n",
+        "store the native row appearance",
+    ), (
+        "        if lhs.theme !== rhs.theme {\n",
+        "        if lhs.theme !== rhs.theme || lhs.aorusUsesNativeAppearance != rhs.aorusUsesNativeAppearance {\n",
+        "compare the navigation row appearance",
+    ), (
+        "        private var component: NavigationBarComponent?\n",
+        "        private var component: NavigationBarComponent?\n"
+        "        var aorusUsesNativeAppearance: Bool { self.component?.aorusUsesNativeAppearance ?? false }\n",
+        "native appearance during navigation capsule animations",
+    ))
+    text = path.read_text(encoding="utf-8")
+    old = "GlassContextExtractableContainer()"
+    new = "GlassContextExtractableContainer(frame: .zero, aorusUsesNativeAppearance: component.aorusUsesNativeAppearance)"
+    if text.count(old) == 6:
+        path.write_text(text.replace(old, new), encoding="utf-8")
+    elif text.count(new) != 6:
+        raise RuntimeError("Telegram13.5: native navigation capsule constructors changed")
+    apply(nav / "NavigationBarInPlaceAnimation.swift", (
+        "            mergeContainer = GlassBackgroundContainerView()\n",
+        "            mergeContainer = GlassBackgroundContainerView(aorusUsesNativeAppearance: self.aorusUsesNativeAppearance)\n",
+        "native in-place navigation fade",
+    ), (
+        "            mergeContainer = alone ? GlassBackgroundContainerView() : GlassBackgroundContainerView(spacing: NavigationBarGlassSettings.platterSmoothness)\n",
+        "            mergeContainer = alone\n"
+        "                ? GlassBackgroundContainerView(aorusUsesNativeAppearance: self.aorusUsesNativeAppearance)\n"
+        "                : GlassBackgroundContainerView(spacing: NavigationBarGlassSettings.platterSmoothness, aorusUsesNativeAppearance: self.aorusUsesNativeAppearance)\n",
+        "native in-place navigation merge",
+    ))
+    apply(components / "GlassBackgroundComponent/Sources/GlassBackgroundComponent.swift", (
+        "    override public init(frame: CGRect) {\n        self.extractableContentView = UIView()\n        self.glassView = GlassBackgroundView()\n",
+        "    override public convenience init(frame: CGRect) {\n        self.init(frame: frame, aorusUsesNativeAppearance: false)\n    }\n\n"
+        "    public init(frame: CGRect, aorusUsesNativeAppearance: Bool) {\n"
+        "        self.extractableContentView = UIView()\n"
+        "        self.glassView = GlassBackgroundView(frame: .zero, aorusUsesNativeAppearance: aorusUsesNativeAppearance)\n",
+        "native appearance for extractable glass",
+    ), (
+        "if tintColor.kind == .panel || tintColor.kind == .clear, let aorusTint = AorusGlassStyle.current(dark: isDark).tint,",
+        "if !self.aorusUsesNativeAppearance, tintColor.kind == .panel || tintColor.kind == .clear, let aorusTint = AorusGlassStyle.current(dark: isDark).tint,",
+        "native glass retains its own tint",
+    ))
+
+    apply(components / "PeerInfo/PeerInfoPaneNode/Sources/PeerInfoNavigationButtons.swift", (
+        "public func peerInfoNavigationBarTheme(glass: PeerInfoNavigationGlass, base: NavigationBarTheme) -> NavigationBarTheme {",
+        "public func peerInfoNavigationBarTheme(glass: PeerInfoNavigationGlass, base: NavigationBarTheme, aorusUsesNativeAppearance: Bool = false) -> NavigationBarTheme {",
+        "scope Interface 2.0 navigation tint to its own profiles",
+    ), (
+        "    let aorusPlainNavGlass = AorusInterfaceV2Run.isEnabled\n",
+        "    let aorusPlainNavGlass = !aorusUsesNativeAppearance && AorusInterfaceV2Run.isEnabled\n",
+        "Profile V2 keeps native navigation tint",
+    ))
+    apply(profile / "ProfileScreen.swift", (
+        "            updatedPresentationData: (initial: initialPresentationData, signal: sharedPresentationData.get())\n",
+        "            updatedPresentationData: (initial: initialPresentationData, signal: sharedPresentationData.get()),\n"
+        "            aorusUsesNativeNavigationBar: true\n", "experimental profile uses Telegram's navigation bar",
+    ), *(
+        (f"peerInfoNavigationBarTheme(glass: {kind}, base: base.theme)",
+         f"peerInfoNavigationBarTheme(glass: {kind}, base: base.theme, aorusUsesNativeAppearance: true)",
+         f"native profile bar tint ({kind})") for kind in ("glass", "from", "target")
+    ))
+    for name in ("ProfileActionButtonsView", "ProfileHeaderPillView", "ProfileMusicIslandView", "ProfileWidgetPage"):
+        apply(profile / f"{name}.swift", (
+            "GlassBackgroundContainerView()", "GlassBackgroundContainerView(aorusUsesNativeAppearance: true)", f"native Profile V2 glass container ({name})",
+        ), (
+            "GlassBackgroundView()", "GlassBackgroundView(frame: .zero, aorusUsesNativeAppearance: true)", f"native Profile V2 glass ({name})",
+        ))
 
 
 def patch_news_feed_tabs(tg: Path) -> None:

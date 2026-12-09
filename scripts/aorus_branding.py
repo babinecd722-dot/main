@@ -33828,10 +33828,14 @@ def main() -> None:
     # Last: discovers every file the patches above left calling aorusL() and gives its
     # package the AorusGramUI dep and the import.
     patch_translation_deps(tg)
-    from aorus_telegram13 import patch_camera_selection, patch_bazel9_imports, patch_news_feed_tabs, patch_telegram135_classic_screens
+    from aorus_telegram13 import (
+        patch_bazel9_imports, patch_camera_selection, patch_news_feed_tabs,
+        patch_profile_v2_native_appearance, patch_telegram135_classic_screens,
+    )
     patch_camera_selection(tg)
     patch_bazel9_imports(tg)
     patch_telegram135_classic_screens(tg)
+    patch_profile_v2_native_appearance(tg)
     patch_news_feed_tabs(tg)
     # Last, including after copy-protection/ghost/local-edit generators: a UI
     # cover and a mutable defaults mirror are never a feature authorization.

@@ -17,13 +17,93 @@ def check_classic_screen_routes(tg):
     for name, expected in (
         ("latchChatListV2", "return self.chatListV2Latch.decide { false }"),
         ("latchSettingsV2", "return self.settingsV2Latch.decide { false }"),
-        ("profileScreenRoute", "return .today"),
     ):
         opening = code.index("{", code.index(f"func {name}("))
         end = matching_brace(code, opening)
         if code[opening + 1:end - 1].strip() != expected:
             raise RuntimeError(f"Telegram13.5: {name} must route to the classic screen without unreachable code")
-    print("Telegram 13.5 classic chat list, Settings and Profile routes passed")
+    print("Telegram 13.5 classic chat list and Settings routes passed")
+
+
+def check_experimental_profile_route(tg, swiftc, work):
+    from telegram13_list_check import block
+
+    telegram_ui = tg / "submodules/TelegramUI"
+    components = telegram_ui / "Components"
+    shared = (telegram_ui / "Sources/SharedAccountContext.swift").read_text()
+    peer_info = components / "PeerInfo"
+    killswitch = (peer_info / "PeerInfoPaneNode/Sources/ProfileV2Routing.swift").read_text()
+    for entry in ("makePeerInfoController", "pushPeerInfoController"):
+        source = block(shared, f"public func {entry}(")
+        if "profileScreenRoute(context: context, peer: peer)" not in source or "self.profileScreenAfterLoading(" not in source:
+            raise RuntimeError(f"Telegram13.5: {entry} no longer opens the experimental profile")
+    settings = (peer_info / "PeerInfoScreen/Sources/PeerInfoScreenSettingsActions.swift").read_text()
+    if not re.search(r"pushPeerInfoController\([^\n]+mode: \.myProfile", settings):
+        raise RuntimeError("Telegram13.5: My Profile no longer uses the shared profile route")
+
+    profile = (peer_info / "ProfileScreen/Sources/ProfileScreen.swift").read_text()
+    if "aorusUsesNativeNavigationBar: true" not in profile:
+        raise RuntimeError("Telegram13.5: Profile V2 did not opt in to native navigation")
+    for name in ("ProfileActionButtonsView", "ProfileHeaderPillView", "ProfileMusicIslandView", "ProfileWidgetPage"):
+        source = (peer_info / f"ProfileScreen/Sources/{name}.swift").read_text()
+        if "GlassBackgroundContainerView(aorusUsesNativeAppearance: true)" not in source or "GlassBackgroundView(frame: .zero, aorusUsesNativeAppearance: true)" not in source:
+            raise RuntimeError(f"Telegram13.5: {name} did not opt in to native glass")
+    factories = []
+    for name, path in (
+        ("appNavigationBar", telegram_ui / "Sources/AppDelegate.swift"),
+        ("shareNavigationBar", components / "ShareExtensionContext/Sources/ShareExtensionContext.swift"),
+    ):
+        source = block(path.read_text(), "defaultNavigationBarImpl = {")
+        factories.append(f"let {name}: (NavigationBarPresentationData) -> NavigationBar = " + source.split(" = ", 1)[1])
+
+    fixture = work / "ProfileV2Route.swift"
+    fixture.write_text('''
+struct ExperimentalUISettings { var profileV2 = false }
+final class SharedContext { var immediateExperimentalUISettings = ExperimentalUISettings() }
+final class AccountContext {
+    let sharedContext = SharedContext()
+    var configuration: [String: Any] = [:]
+    func getAppConfigValue(_ key: String) -> Any? { configuration[key] }
+}
+struct User { var botInfo: Bool? = nil }
+enum EnginePeer { case user(User), channel }
+enum AorusOldInterface { static var isEnabled = false }
+struct NavigationBarPresentationData { let aorusUsesNativeAppearance: Bool }
+class NavigationBar { init(presentationData: NavigationBarPresentationData) {} }
+final class AorusClassicNavigationBar: NavigationBar {}
+final class NavigationBarNode: NavigationBar {}
+''' + block(killswitch, "public enum ProfileV2Killswitch {") + "\n"
+        + block(shared, "private enum ProfileScreenRoute {") + "\n"
+        + block(shared, "private func profileScreenRoute(") + "\n" + "\n".join(factories) + '''
+let context = AccountContext()
+let user = EnginePeer.user(User())
+let bot = EnginePeer.user(User(botInfo: true))
+precondition(profileScreenRoute(context: context, peer: user) == .today)
+precondition(profileScreenRoute(context: context, peer: bot) == .v2IfBotWidgetPage)
+context.sharedContext.immediateExperimentalUISettings.profileV2 = true
+for peer in [user, bot, .channel] {
+    precondition(profileScreenRoute(context: context, peer: peer) == .v2)
+}
+context.configuration[ProfileV2Killswitch.appConfigurationKey] = false
+for peer in [user, bot, .channel] {
+    precondition(profileScreenRoute(context: context, peer: peer) == .today)
+}
+context.configuration = [:]
+precondition(profileScreenRoute(context: context, peer: user) == .v2)
+context.sharedContext.immediateExperimentalUISettings.profileV2 = false
+precondition(profileScreenRoute(context: context, peer: user) == .today)
+for factory in [appNavigationBar, shareNavigationBar] {
+    AorusOldInterface.isEnabled = false
+    precondition(factory(NavigationBarPresentationData(aorusUsesNativeAppearance: false)) is NavigationBarNode)
+    AorusOldInterface.isEnabled = true
+    precondition(factory(NavigationBarPresentationData(aorusUsesNativeAppearance: false)) is AorusClassicNavigationBar)
+    precondition(factory(NavigationBarPresentationData(aorusUsesNativeAppearance: true)) is NavigationBarNode)
+}
+print("Telegram 13.5 experimental Profile V2 routing and native appearance checks passed")
+''')
+    executable = work / "profile-v2-route"
+    subprocess.run([swiftc, "-warnings-as-errors", "-module-cache-path", str(work / "cache"), str(fixture), "-o", str(executable)], check=True)
+    subprocess.run([str(executable)], check=True)
 
 
 def check_channel_tab_selection(tg, swiftc, work):
@@ -705,6 +785,7 @@ def main():
     toolbar_source = toolbar_test_source(args.telegram_source)
     with tempfile.TemporaryDirectory(prefix="aorus-telegram13-") as directory:
         work = Path(directory)
+        check_experimental_profile_route(args.telegram_source, args.swiftc, work)
         check_channel_tab_selection(args.telegram_source, args.swiftc, work)
         check_max_channel_controls(args.telegram_source, args.swiftc, work)
         check_max_tab_menu_reference(args.telegram_source)
