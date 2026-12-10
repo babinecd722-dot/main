@@ -217,6 +217,14 @@ func SecItemAdd(_ item: CFDictionary, _ result: UnsafeMutableRawPointer?) -> Int
     stored = item[kSecValueData] as? Data
     return errSecSuccess
 }
+@discardableResult
+func SecItemDelete(_ query: CFDictionary) -> Int {
+    guard keychainAvailable else { return unavailable }
+    if (query[kSecAttrAccount] as? String) == "v2" {
+        stored = nil
+    }
+    return errSecSuccess
+}
 ''' + counter.replace("import Security\n", "") + '''
 extension AorusSessionCounter {
     static func newLaunch() -> AorusSessionCounter { AorusSessionCounter() }

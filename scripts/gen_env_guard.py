@@ -48,6 +48,10 @@ SYMLINKS = ["/Applications", "/Library/Ringtones", "/Library/Wallpaper", "/usr/s
 SANDBOX_PREFIXES = ["/private/.age_", "/.age_"]
 PTRACE = "ptrace"
 INJECT_ENV = "DYLD_INSERT_LIBRARIES"
+LC_ENV = "LC_HOME_PATH"
+LC_SHARED = "/frameworks/livecontainershared.framework/"
+LC_APPEX = "/plugins/liveprocess.appex/"
+LC_HOST_SUBSTRATE = "/frameworks/cydiasubstrate.framework/"
 
 
 def obf(s: str) -> str:
@@ -134,6 +138,10 @@ enum AorusEnvGuard {{
 
     private static let ptraceSym: [UInt8] = {obf(PTRACE)}
     private static let injectEnv: [UInt8] = {obf(INJECT_ENV)}
+    private static let lcEnvKey: [UInt8] = {obf(LC_ENV)}
+    private static let lcSharedMarker: [UInt8] = {obf(LC_SHARED)}
+    private static let lcAppexMarker: [UInt8] = {obf(LC_APPEX)}
+    private static let lcHostSubstrate: [UInt8] = {obf(LC_HOST_SUBSTRATE)}
 
     // MARK: - Public enforcement
 
@@ -328,10 +336,39 @@ enum AorusEnvGuard {{
         if aorus_sec_probe_runtime_env() != 0 {{ return true }}
         #endif
         let count = _dyld_image_count()
+        var hostAllowedPrefix: String?
+        if let lcVal = getenv(s(Self.lcEnvKey)), lcVal.pointee != 0 {{
+            let sharedMark = s(Self.lcSharedMarker)
+            let appexMark = s(Self.lcAppexMarker)
+            var idx: UInt32 = 0
+            while idx < count {{
+                if let cName = _dyld_get_image_name(idx) {{
+                    let lower = String(cString: cName).lowercased()
+                    if let r = lower.range(of: sharedMark) ?? lower.range(of: appexMark) {{
+                        hostAllowedPrefix = String(lower[..<r.lowerBound]) + s(Self.lcHostSubstrate)
+                        break
+                    }}
+                }}
+                idx += 1
+            }}
+            if hostAllowedPrefix == nil, let c0 = _dyld_get_image_name(0) {{
+                let lower0 = String(cString: c0).lowercased()
+                if let slash = lower0.lastIndex(of: "/") {{
+                    let dir = String(lower0[..<slash])
+                    if dir.hasSuffix(".app") {{
+                        hostAllowedPrefix = dir + s(Self.lcHostSubstrate)
+                    }}
+                }}
+            }}
+        }}
         var i: UInt32 = 0
         while i < count {{
             if let cName = _dyld_get_image_name(i) {{
                 let name = String(cString: cName).lowercased()
+                if let allowed = hostAllowedPrefix, name.hasPrefix(allowed) {{
+                    i += 1
+                    continue
+                }}
                 if imageMarkers.contains(where: {{ name.contains($0) }}) {{ return true }}
             }}
             i += 1

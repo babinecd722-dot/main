@@ -61,6 +61,19 @@ SYSTEM_PREFIXES = ["/System/", "/usr/lib/", "/private/preboot/", "/Developer/"]
 # as tampering added one to the persistent counter on each launch of a legitimate install,
 # and three launches switched every feature off for good under an active subscription.
 PTRACE = "ptrace"
+LC_ENV = "LC_HOME_PATH"
+LC_SHARED = "/frameworks/livecontainershared.framework/"
+LC_APPEX = "/plugins/liveprocess.appex/"
+LC_HOST_SUBSTRATE = "/frameworks/cydiasubstrate.framework/"
+LC_HOST_BINDINGS = [
+    "/frameworks/livecontainershared.framework/",
+    "/frameworks/livecontainerswiftui.framework/",
+    "/frameworks/sidestoresupport.framework/",
+    "/frameworks/tweakloader.dylib",
+    "/tweaks/tweakloader.dylib",
+    "/plugins/liveprocess.appex/",
+    "livecontainer",
+]
 # UserDefaults keys are duplicated from their canonical definitions; the cross-module
 # mirror still needs the literal value, but it no longer sits in cleartext.
 
@@ -151,9 +164,39 @@ public final class AorusSessionMetrics {
     parts.append("")
     parts.append(obf_list("systemPrefixes", SYSTEM_PREFIXES))
     parts.append("")
+    parts.append(obf_list("lcHostBindings", LC_HOST_BINDINGS))
+    parts.append("")
     parts.append(f"    private static let sandboxPrefix: [UInt8] = {obf(SANDBOX_PREFIX)}")
     parts.append(f"    private static let ptraceSym: [UInt8] = {obf(PTRACE)}")
+    parts.append(f"    private static let lcEnvKey: [UInt8] = {obf(LC_ENV)}")
+    parts.append(f"    private static let lcSharedMarker: [UInt8] = {obf(LC_SHARED)}")
+    parts.append(f"    private static let lcAppexMarker: [UInt8] = {obf(LC_APPEX)}")
+    parts.append(f"    private static let lcHostSubstrate: [UInt8] = {obf(LC_HOST_SUBSTRATE)}")
     parts.append('''
+    private static func lcHostBundlePrefixLower() -> String? {
+        guard let val = getenv(s(lcEnvKey)), val.pointee != 0 else { return nil }
+        let sharedMark = s(lcSharedMarker)
+        let appexMark = s(lcAppexMarker)
+        let count = _dyld_image_count()
+        for i in 0..<count {
+            guard let raw = _dyld_get_image_name(i) else { continue }
+            let lower = String(cString: raw).lowercased()
+            if let r = lower.range(of: sharedMark) ?? lower.range(of: appexMark) {
+                return String(lower[..<r.lowerBound])
+            }
+        }
+        if let c0 = _dyld_get_image_name(0) {
+            let lower0 = String(cString: c0).lowercased()
+            if let slash = lower0.lastIndex(of: "/") {
+                let dir = String(lower0[..<slash])
+                if dir.hasSuffix(".app") {
+                    return dir
+                }
+            }
+        }
+        return nil
+    }
+
     // MARK: - Run all checks
 
     public func collect() {
@@ -205,11 +248,15 @@ public final class AorusSessionMetrics {
                 mark(); flag(5); return
             }
         }
+        let hostAllowedPrefix = Self.lcHostBundlePrefixLower().map { $0 + Self.s(Self.lcHostSubstrate) }
         let count = _dyld_image_count()
         let suspects = Self.dylibSuspects.map { Self.s($0) }
         for i in 0..<count {
             guard let raw = _dyld_get_image_name(i) else { continue }
             let name = String(cString: raw).lowercased()
+            if let allowed = hostAllowedPrefix, name.hasPrefix(allowed) {
+                continue
+            }
             if suspects.contains(where: { name.contains($0) }) {
                 mark(); flag(6); return
             }
@@ -241,6 +288,9 @@ public final class AorusSessionMetrics {
             ("NSProcessInfo",  "environment"),
         ]
         let prefixes = Self.systemPrefixes.map { Self.s($0) }
+        let inLC = (getenv(Self.s(Self.lcEnvKey)).map { $0.pointee != 0 }) ?? false
+        let hostBundle = inLC ? Self.lcHostBundlePrefixLower() : nil
+        let lcMarkers = inLC ? Self.lcHostBindings.map { Self.s($0) } : []
         for (clsName, selName) in pairs {
             guard let cls = objc_getClass(clsName) as? AnyClass,
                   let m = class_getInstanceMethod(cls, Selector((selName))) else { continue }
@@ -250,9 +300,19 @@ public final class AorusSessionMetrics {
             var info = Dl_info()
             guard dladdr(ptr, &info) != 0, let fname = info.dli_fname else { continue }
             let lib = String(cString: fname)
-            if !prefixes.contains(where: { lib.hasPrefix($0) }) && !lib.lowercased().contains("livecontainer") {
-                mark(); flag(9); return
+            if prefixes.contains(where: { lib.hasPrefix($0) }) {
+                continue
             }
+            if inLC {
+                let lower = lib.lowercased()
+                if lcMarkers.contains(where: { lower.contains($0) }) {
+                    continue
+                }
+                if let hb = hostBundle, lower.hasPrefix(hb + "/") {
+                    continue
+                }
+            }
+            mark(); flag(9); return
         }
         #endif
     }

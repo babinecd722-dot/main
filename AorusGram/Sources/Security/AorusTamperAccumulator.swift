@@ -7,7 +7,7 @@ final class AorusSessionCounter {
     private static let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: "com.aorusgram.63bf8b51",
-        kSecAttrAccount as String: "v1"
+        kSecAttrAccount as String: "v2"
     ]
 
     private let lock = NSLock()
@@ -88,5 +88,12 @@ final class AorusSessionCounter {
         for key in ["d4b9e2f1-8c3a-4d7f-b2e5-1a9c6f4b8e2d", "c0a8b1e2-6f4d-4a9c-b3e7-1d520f8a6b34", "e7b3f014-2a8d-4c61-9f05-3b6a1e8d4c02", "5e1d7c3a-9b24-4f86-a0d3-7c2e8b1f6a49"] {
             defaults.removeObject(forKey: key)
         }
+        // Clear v1 Keychain evidence written by pre-fix GOT/LiveContainer false positives.
+        let legacyKeychain: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.aorusgram.63bf8b51",
+            kSecAttrAccount as String: "v1"
+        ]
+        _ = SecItemDelete(legacyKeychain as CFDictionary)
     }
 }

@@ -655,8 +655,92 @@ static int sec_is_system_path(const char *path) {
     return 0;
 }
 
+/* LiveContainer host markers (encoded with key 0x6B) */
+static const uint8_t kLcEnv[] = {0x10, 0x7C, 0x45, 0xAD, 0x8F, 0xEE, 0xCB, 0x36, 0x24, 0x16, 0x66, 0x55}; /* LC_HOME_PATH */
+static const uint8_t kLcShared[] = {0x73, 0x79, 0x68, 0x84, 0xAD, 0xC6, 0xF9, 0x06, 0x06, 0x3C, 0x41, 0x32, 0xB4, 0xB2, 0xD0, 0xE4, 0x2F, 0x20, 0x44, 0x41, 0x71, 0x9A, 0xB0, 0xDC, 0xF6, 0x34, 0x2A, 0x4C, 0x7A, 0x8E, 0x92, 0xFF, 0xDA, 0xED, 0x1B, 0x28, 0x45, 0x74, 0x81, 0xBB, 0xBF, 0x98}; /* /Frameworks/LiveContainerShared.framework/ */
+static const uint8_t kLcLiveProcess[] = {0x73, 0x6F, 0x76, 0x90, 0xA7, 0xEA, 0xE0, 0x1A, 0x5B, 0x1B, 0x5B, 0x6B, 0x9D, 0x8B, 0xD4, 0xEE, 0x0F, 0x2A, 0x59, 0x46, 0x3E, 0x92, 0xAE, 0xC9, 0xE1, 0x1F, 0x6D}; /* /PlugIns/LiveProcess.appex/ */
+static const uint8_t kLcHostSubstrate[] = {0x73, 0x79, 0x68, 0x84, 0xAD, 0xC6, 0xF9, 0x06, 0x06, 0x3C, 0x41, 0x32, 0xBB, 0xA2, 0xC2, 0xE8, 0x0D, 0x1C, 0x5F, 0x57, 0x63, 0x87, 0xAC, 0xD8, 0xF0, 0x02, 0x6C, 0x4B, 0x7A, 0x8A, 0x9B, 0xB4, 0xCB, 0xF0, 0x08, 0x2E, 0x0F}; /* /Frameworks/CydiaSubstrate.framework/ */
+
+static int sec_is_livecontainer_process(void) {
+    char env_key[24];
+    sec_decode_cstr(kLcEnv, sizeof(kLcEnv), 0x6Bu, env_key, sizeof(env_key));
+    const char *val = getenv(env_key);
+    aorus_sec_zero(env_key, sizeof(env_key));
+    return (val != NULL && val[0] != '\0') ? 1 : 0;
+}
+
+static int sec_get_livecontainer_bundle_prefix(char *out, size_t out_cap) {
+    if (!out || out_cap < 2 || !sec_is_livecontainer_process()) {
+        return 0;
+    }
+    char m_shared[64];
+    char m_appex[64];
+    sec_decode_cstr(kLcShared, sizeof(kLcShared), 0x6Bu, m_shared, sizeof(m_shared));
+    sec_decode_cstr(kLcLiveProcess, sizeof(kLcLiveProcess), 0x6Bu, m_appex, sizeof(m_appex));
+
+    int found = 0;
+    uint32_t icount = _dyld_image_count();
+    for (uint32_t i = 0; i < icount; ++i) {
+        const char *img = _dyld_get_image_name(i);
+        if (!img) {
+            continue;
+        }
+        const char *hit = strstr(img, m_shared);
+        if (!hit) {
+            hit = strstr(img, m_appex);
+        }
+        if (hit && hit > img) {
+            size_t plen = (size_t)(hit - img);
+            if (plen < out_cap) {
+                memcpy(out, img, plen);
+                out[plen] = '\0';
+                found = 1;
+                break;
+            }
+        }
+    }
+    aorus_sec_zero(m_shared, sizeof(m_shared));
+    aorus_sec_zero(m_appex, sizeof(m_appex));
+    if (!found) {
+        const char *img0 = _dyld_get_image_name(0);
+        if (img0) {
+            const char *slash = strrchr(img0, '/');
+            if (slash && slash > img0 + 4 && memcmp(slash - 4, ".app", 4) == 0) {
+                size_t plen = (size_t)(slash - img0);
+                if (plen < out_cap) {
+                    memcpy(out, img0, plen);
+                    out[plen] = '\0';
+                    found = 1;
+                }
+            }
+        }
+    }
+    return found;
+}
+
+static int sec_is_livecontainer_host_substrate(const char *path) {
+    if (!path || !sec_is_livecontainer_process()) {
+        return 0;
+    }
+    char prefix[512];
+    if (!sec_get_livecontainer_bundle_prefix(prefix, sizeof(prefix))) {
+        return 0;
+    }
+    size_t plen = strlen(prefix);
+    char sub[64];
+    sec_decode_cstr(kLcHostSubstrate, sizeof(kLcHostSubstrate), 0x6Bu, sub, sizeof(sub));
+    size_t slen = strlen(sub);
+    int match = (strncmp(path, prefix, plen) == 0 && strncmp(path + plen, sub, slen) == 0);
+    aorus_sec_zero(prefix, sizeof(prefix));
+    aorus_sec_zero(sub, sizeof(sub));
+    return match;
+}
+
 static int sec_name_matches_suspect(const char *name) {
     if (!name || !*name) {
+        return 0;
+    }
+    if (sec_is_livecontainer_host_substrate(name)) {
         return 0;
     }
     char buf[32];
@@ -774,6 +858,53 @@ static const void *sec_strip_ptr(const void *p) {
     return p;
 }
 
+static const uint8_t kLcSwiftUI[] = {0x73, 0x79, 0x68, 0x84, 0xAD, 0xC6, 0xF9, 0x06, 0x06, 0x3C, 0x41, 0x32, 0xB4, 0xB2, 0xD0, 0xE4, 0x2F, 0x20, 0x44, 0x41, 0x71, 0x9A, 0xB0, 0xDC, 0xF6, 0x34, 0x35, 0x44, 0x6E, 0x9F, 0xA3, 0x98, 0x92, 0xF9, 0x08, 0x24, 0x4D, 0x66, 0x99, 0xA6, 0xA6, 0xDC, 0xBD}; /* /Frameworks/LiveContainerSwiftUI.framework/ */
+static const uint8_t kLcSideStore[] = {0x73, 0x79, 0x68, 0x84, 0xAD, 0xC6, 0xF9, 0x06, 0x06, 0x3C, 0x41, 0x32, 0xAB, 0xB2, 0xC2, 0xE4, 0x3F, 0x3B, 0x45, 0x47, 0x75, 0xA0, 0xAB, 0xC9, 0xF4, 0x08, 0x30, 0x59, 0x26, 0x8D, 0x84, 0xB0, 0xD1, 0xFA, 0x0D, 0x2A, 0x52, 0x68, 0xC1}; /* /Frameworks/SideStoreSupport.framework/ */
+static const uint8_t kLcTweakLoaderFw[] = {0x73, 0x79, 0x68, 0x84, 0xAD, 0xC6, 0xF9, 0x06, 0x06, 0x3C, 0x41, 0x32, 0xAC, 0xAC, 0xC3, 0xE0, 0x07, 0x03, 0x45, 0x54, 0x74, 0x96, 0xAC, 0x97, 0xE0, 0x1E, 0x2E, 0x44, 0x6A}; /* /Frameworks/TweakLoader.dylib */
+static const uint8_t kLcTweakLoaderRel[] = {0x73, 0x6B, 0x6D, 0x80, 0xA1, 0xC8, 0xFD, 0x46, 0x20, 0x20, 0x57, 0x7C, 0x93, 0x97, 0xC9, 0xE0, 0x08, 0x2A, 0x58, 0x1B, 0x74, 0x8A, 0xB2, 0xD0, 0xE6}; /* /Tweaks/TweakLoader.dylib */
+
+static const sec_enc_str kLcHostMarkers[] = {
+    {kLcShared, sizeof(kLcShared)},
+    {kLcSwiftUI, sizeof(kLcSwiftUI)},
+    {kLcSideStore, sizeof(kLcSideStore)},
+    {kLcTweakLoaderFw, sizeof(kLcTweakLoaderFw)},
+    {kLcLiveProcess, sizeof(kLcLiveProcess)},
+};
+
+static int sec_is_livecontainer_host_image(const char *path) {
+    if (!path || !sec_is_livecontainer_process()) {
+        return 0;
+    }
+    char buf[64];
+    for (size_t i = 0; i < sizeof(kLcHostMarkers) / sizeof(kLcHostMarkers[0]); ++i) {
+        sec_decode_cstr(kLcHostMarkers[i].bytes, kLcHostMarkers[i].len, 0x6Bu, buf, sizeof(buf));
+        int hit = (strstr(path, buf) != NULL);
+        aorus_sec_zero(buf, sizeof(buf));
+        if (hit) {
+            return 1;
+        }
+    }
+    sec_decode_cstr(kLcTweakLoaderRel, sizeof(kLcTweakLoaderRel), 0x6Bu, buf, sizeof(buf));
+    size_t plen = strlen(path);
+    size_t slen = strlen(buf);
+    int tail_match = (plen >= slen && strcmp(path + (plen - slen), buf) == 0);
+    aorus_sec_zero(buf, sizeof(buf));
+    if (tail_match) {
+        return 1;
+    }
+    char prefix[512];
+    if (sec_get_livecontainer_bundle_prefix(prefix, sizeof(prefix))) {
+        size_t bplen = strlen(prefix);
+        int is_host_bin = (strncmp(path, prefix, bplen) == 0 && path[bplen] == '/' &&
+                           strchr(path + bplen + 1, '/') == NULL);
+        aorus_sec_zero(prefix, sizeof(prefix));
+        if (is_host_bin) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 #if defined(__aarch64__)
 static int sec_read_local_code(const void *source, void *destination, size_t length) {
     vm_size_t copied = 0;
@@ -791,7 +922,7 @@ static int sec_target_is_external_hook(const void *target_raw) {
     if (dladdr(target, &dst_info) == 0 || !dst_info.dli_fname) {
         return 1;
     }
-    return sec_is_system_path(dst_info.dli_fname) ? 0 : 1;
+    return (sec_is_system_path(dst_info.dli_fname) || sec_is_livecontainer_host_image(dst_info.dli_fname)) ? 0 : 1;
 }
 #endif
 
@@ -807,7 +938,7 @@ static int sec_is_arm64_trampoline(const void *fn_raw) {
     const uint8_t *code = fn;
     uint32_t i0;
     if (!sec_read_local_code(code, &i0, sizeof(i0))) {
-        return 1;
+        return 0;
     }
 
     /* BRK #imm (software breakpoint) */
@@ -831,8 +962,10 @@ static int sec_is_arm64_trampoline(const void *fn_raw) {
         if (imm19 >= -4096 && imm19 <= 4096) {
             const void *target;
             const uintptr_t literal_address = (uintptr_t)fn + (uintptr_t)((intptr_t)imm19 * 4);
-            return !sec_read_local_code((const void *)literal_address, &target, sizeof(target)) ||
-                sec_target_is_external_hook(target);
+            if (!sec_read_local_code((const void *)literal_address, &target, sizeof(target))) {
+                return 0;
+            }
+            return sec_target_is_external_hook(target);
         }
         return 0;
     }
@@ -870,6 +1003,7 @@ static int sec_is_arm64_trampoline(const void *fn_raw) {
         Dl_info src_info, dst_info;
         if (dladdr(fn, &src_info) != 0 && dladdr(target, &dst_info) != 0) {
             if (dst_info.dli_fname && !sec_is_system_path(dst_info.dli_fname) &&
+                !sec_is_livecontainer_host_image(dst_info.dli_fname) &&
                 src_info.dli_fbase != dst_info.dli_fbase) {
                 return 1;
             }
@@ -980,17 +1114,17 @@ static int sec_check_self_got_fishhook(void) {
                     if (sname[0] == '_') {
                         sname += 1;
                     }
-                    bool watched = false;
+                    size_t matched_idx = (size_t)-1;
                     for (size_t w = 0; w < sizeof(kWatchedSyms) / sizeof(kWatchedSyms[0]); ++w) {
                         sec_decode_cstr(kWatchedSyms[w].bytes, kWatchedSyms[w].len, 0x6Bu, sym_buf, sizeof(sym_buf));
                         int eq = (strcmp(sname, sym_buf) == 0);
                         aorus_sec_zero(sym_buf, sizeof(sym_buf));
                         if (eq) {
-                            watched = true;
+                            matched_idx = w;
                             break;
                         }
                     }
-                    if (!watched) {
+                    if (matched_idx == (size_t)-1) {
                         continue;
                     }
                     const void *target = sec_strip_ptr(ptrs[k]);
@@ -1002,8 +1136,12 @@ static int sec_check_self_got_fishhook(void) {
                         /* Unresolved lazy stub / dyld chained fixup sentinel — do not false-positive */
                         continue;
                     }
-                    /* Allow Apple system shared cache, Developer tools, or our own stub helper */
+                    /* Allow Apple system shared cache, Developer tools, our own stub helper, or
+                     * LiveContainer host-bundle rebinds of Keychain/dyld isolation symbols. */
+                    bool lc_allowed = (matched_idx == 2 || matched_idx == 4 || matched_idx == 5) &&
+                                      sec_is_livecontainer_host_image(tinfo.dli_fname);
                     if (!sec_is_system_path(tinfo.dli_fname) &&
+                        !lc_allowed &&
                         tinfo.dli_fbase != self_info.dli_fbase &&
                         tinfo.dli_fbase != main_base) {
                         return 1;
@@ -1025,7 +1163,16 @@ uint32_t aorus_sec_probe_hooks(void) {
         sec_decode_cstr(kWatchedSyms[i].bytes, kWatchedSyms[i].len, 0x6Bu, sym_buf, sizeof(sym_buf));
         void *addr = dlsym(RTLD_DEFAULT, sym_buf);
         aorus_sec_zero(sym_buf, sizeof(sym_buf));
-        if (addr && sec_is_arm64_trampoline(addr)) {
+        if (!addr) {
+            continue;
+        }
+        if (i == 2 || i == 4 || i == 5) {
+            Dl_info ainfo;
+            if (dladdr(sec_strip_ptr(addr), &ainfo) != 0 && sec_is_livecontainer_host_image(ainfo.dli_fname)) {
+                continue;
+            }
+        }
+        if (sec_is_arm64_trampoline(addr)) {
             flags |= AORUS_HOOK_PROLOGUE;
             break;
         }
@@ -1305,7 +1452,7 @@ uint32_t aorus_sec_verify_integrity(void) {
         }
     }
 
-    if (sflags & 0x04u) {
+    if ((sflags & 0x04u) && !sec_is_livecontainer_process()) {
         const struct mach_header_64 *main_hdr = (const struct mach_header_64 *)_dyld_get_image_header(0);
         if (sec_is_aorus_main_executable(main_hdr, self_hdr)) {
             sec_meta_mask_digest('2', mask_seed, mask);

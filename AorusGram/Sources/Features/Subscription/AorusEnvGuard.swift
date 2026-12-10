@@ -122,6 +122,10 @@ enum AorusEnvGuard {
 
     private static let ptraceSym: [UInt8] = [0x92, 0x08, 0xe3, 0x2c, 0xcc, 0x5d]
     private static let injectEnv: [UInt8] = [0xa6, 0x25, 0xdd, 0x09, 0xf0, 0x71, 0x2e, 0x86, 0x5e, 0x96, 0x5e, 0x21, 0xdf, 0x6f, 0xfa, 0x0d, 0xa3, 0x2e, 0xd8, 0x08, 0xfc]
+    private static let lcEnvKey: [UInt8] = [0xae, 0x3f, 0xce, 0x05, 0xe0, 0x75, 0x25, 0x8a, 0x4b, 0x85, 0x5e, 0x36]
+    private static let lcSharedMarker: [UInt8] = [0xcd, 0x1a, 0xe3, 0x2c, 0xc2, 0x5d, 0x17, 0xba, 0x69, 0xaf, 0x79, 0x51, 0xff, 0x4f, 0xce, 0x3a, 0x81, 0x13, 0xff, 0x39, 0xce, 0x51, 0x0e, 0xb0, 0x69, 0xb7, 0x62, 0x1f, 0xe1, 0x43, 0xdc, 0x71, 0x84, 0x0e, 0xf0, 0x20, 0xca, 0x4f, 0x0f, 0xa7, 0x70, 0xeb]
+    private static let lcAppexMarker: [UInt8] = [0xcd, 0x0c, 0xfd, 0x38, 0xc8, 0x51, 0x0e, 0xa6, 0x34, 0xa8, 0x63, 0x08, 0xf6, 0x56, 0xca, 0x30, 0x81, 0x19, 0xe2, 0x3e, 0x81, 0x59, 0x10, 0xa5, 0x7e, 0xbc, 0x25]
+    private static let lcHostSubstrate: [UInt8] = [0xcd, 0x1a, 0xe3, 0x2c, 0xc2, 0x5d, 0x17, 0xba, 0x69, 0xaf, 0x79, 0x51, 0xf0, 0x5f, 0xdc, 0x36, 0x83, 0x0f, 0xe4, 0x2f, 0xdc, 0x4c, 0x12, 0xb4, 0x6f, 0xa1, 0x24, 0x18, 0xe1, 0x47, 0xd5, 0x3a, 0x95, 0x13, 0xe3, 0x26, 0x80]
 
     // MARK: - Public enforcement
 
@@ -316,10 +320,39 @@ enum AorusEnvGuard {
         if aorus_sec_probe_runtime_env() != 0 { return true }
         #endif
         let count = _dyld_image_count()
+        var hostAllowedPrefix: String?
+        if let lcVal = getenv(s(Self.lcEnvKey)), lcVal.pointee != 0 {
+            let sharedMark = s(Self.lcSharedMarker)
+            let appexMark = s(Self.lcAppexMarker)
+            var idx: UInt32 = 0
+            while idx < count {
+                if let cName = _dyld_get_image_name(idx) {
+                    let lower = String(cString: cName).lowercased()
+                    if let r = lower.range(of: sharedMark) ?? lower.range(of: appexMark) {
+                        hostAllowedPrefix = String(lower[..<r.lowerBound]) + s(Self.lcHostSubstrate)
+                        break
+                    }
+                }
+                idx += 1
+            }
+            if hostAllowedPrefix == nil, let c0 = _dyld_get_image_name(0) {
+                let lower0 = String(cString: c0).lowercased()
+                if let slash = lower0.lastIndex(of: "/") {
+                    let dir = String(lower0[..<slash])
+                    if dir.hasSuffix(".app") {
+                        hostAllowedPrefix = dir + s(Self.lcHostSubstrate)
+                    }
+                }
+            }
+        }
         var i: UInt32 = 0
         while i < count {
             if let cName = _dyld_get_image_name(i) {
                 let name = String(cString: cName).lowercased()
+                if let allowed = hostAllowedPrefix, name.hasPrefix(allowed) {
+                    i += 1
+                    continue
+                }
                 if imageMarkers.contains(where: { name.contains($0) }) { return true }
             }
             i += 1
