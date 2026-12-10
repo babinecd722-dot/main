@@ -8,6 +8,7 @@ public final class AorusPluginTabTitleView: UIView {
     private var line: CTLine?
     private var font: UIFont?
     private var text: String?
+    private var motionEpoch: CFTimeInterval?
     private var textWidth: CGFloat = 0.0
     private var color: UIColor?
     private var renderedSize: CGSize = .zero
@@ -41,13 +42,18 @@ public final class AorusPluginTabTitleView: UIView {
         return AorusPluginTabTitleLayout.width(text: width, available: available)
     }
 
-    public func update(text: String, font: UIFont, color: UIColor, available: CGFloat) -> CGSize {
+    public func update(text: String, font: UIFont, color: UIColor, available: CGFloat, motionEpoch: CFTimeInterval? = nil) -> CGSize {
         if self.text != text || self.font != font {
             let line = Self.makeLine(text, font: font)
             self.line = line
             self.textWidth = ceil(CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
             self.text = text
             self.font = font
+            self.lineChanged = true
+            self.setNeedsLayout()
+        }
+        if self.motionEpoch != motionEpoch {
+            self.motionEpoch = motionEpoch
             self.lineChanged = true
             self.setNeedsLayout()
         }
@@ -122,6 +128,11 @@ public final class AorusPluginTabTitleView: UIView {
             scroll.calculationMode = .linear
             scroll.duration = cycle.duration
             scroll.repeatCount = .infinity
+            if let motionEpoch = self.motionEpoch {
+                let now = CACurrentMediaTime()
+                let phase = AorusPluginTabTitleLayout.phase(elapsed: now - motionEpoch, duration: cycle.duration)
+                scroll.beginTime = self.track.convertTime(now, from: nil) - phase
+            }
             self.track.add(scroll, forKey: "aorusTabTitleScroll")
         }
     }

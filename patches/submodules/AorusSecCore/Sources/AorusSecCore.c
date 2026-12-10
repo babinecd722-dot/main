@@ -775,6 +775,13 @@ static const void *sec_strip_ptr(const void *p) {
 }
 
 #if defined(__aarch64__)
+static int sec_read_local_code(const void *source, void *destination, size_t length) {
+    vm_size_t copied = 0;
+    return vm_read_overwrite(mach_task_self(), (vm_address_t)(uintptr_t)source,
+                            (vm_size_t)length, (vm_address_t)(uintptr_t)destination,
+                            &copied) == KERN_SUCCESS && copied == length;
+}
+
 static int sec_target_is_external_hook(const void *target_raw) {
     const void *target = sec_strip_ptr(target_raw);
     if (!target) {
@@ -797,10 +804,11 @@ static int sec_is_arm64_trampoline(const void *fn_raw) {
     if (!fn) {
         return 0;
     }
-    const uint32_t *ins = (const uint32_t *)fn;
-    uint32_t i0 = ins[0];
-    uint32_t i1 = ins[1];
-    uint32_t i2 = ins[2];
+    const uint8_t *code = fn;
+    uint32_t i0;
+    if (!sec_read_local_code(code, &i0, sizeof(i0))) {
+        return 1;
+    }
 
     /* BRK #imm (software breakpoint) */
     if ((i0 & 0xFFE0001Fu) == 0xD4200000u) {
@@ -809,31 +817,47 @@ static int sec_is_arm64_trampoline(const void *fn_raw) {
     /* LDR x16/x17, [pc, #imm19] ; BR x16/x17 (Frida / Substrate / ElleKit / Dobby)
      * Verify the branch target actually leaves Apple system libraries so legitimate
      * dyld shared-cache stubs/branch islands never false-positive. */
-    if (((i0 & 0xFF00001Fu) == 0x58000010u && i1 == 0xD61F0200u) ||
-        ((i0 & 0xFF00001Fu) == 0x58000011u && i1 == 0xD61F0220u)) {
+    const uint32_t literal_kind = i0 & 0xFF00001Fu;
+    if (literal_kind == 0x58000010u || literal_kind == 0x58000011u) {
+        uint32_t i1;
+        if (!sec_read_local_code(code + sizeof(i0), &i1, sizeof(i1)) ||
+            i1 != (literal_kind == 0x58000010u ? 0xD61F0200u : 0xD61F0220u)) {
+            return 0;
+        }
         int32_t imm19 = (int32_t)((i0 >> 5) & 0x7FFFFu);
         if (imm19 & 0x40000) {
             imm19 |= (int32_t)0xFFF80000u;
         }
         if (imm19 >= -4096 && imm19 <= 4096) {
-            const void *const *lit = (const void *const *)((const uint8_t *)fn + ((intptr_t)imm19 * 4));
-            return sec_target_is_external_hook(*lit);
+            const void *target;
+            const uintptr_t literal_address = (uintptr_t)fn + (uintptr_t)((intptr_t)imm19 * 4);
+            return !sec_read_local_code((const void *)literal_address, &target, sizeof(target)) ||
+                sec_target_is_external_hook(target);
         }
         return 0;
     }
     /* ADRP x16/x17, #page ; ADD x16/x17, x16/x17, #imm12 ; BR x16/x17
      * Apple's dyld shared cache uses this exact sequence for re-export branch islands;
      * only flag if the resolved destination leaves Apple system libraries. */
-    if (((i0 & 0x9F00001Fu) == 0x90000010u && (i1 & 0xFFC003FFu) == 0x91000210u && i2 == 0xD61F0200u) ||
-        ((i0 & 0x9F00001Fu) == 0x90000011u && (i1 & 0xFFC003FFu) == 0x91000231u && i2 == 0xD61F0220u)) {
+    const uint32_t page_kind = i0 & 0x9F00001Fu;
+    if (page_kind == 0x90000010u || page_kind == 0x90000011u) {
+        uint32_t tail[2];
+        if (!sec_read_local_code(code + sizeof(i0), tail, sizeof(tail))) {
+            return 0;
+        }
+        const uint32_t add = page_kind == 0x90000010u ? 0x91000210u : 0x91000231u;
+        const uint32_t branch = page_kind == 0x90000010u ? 0xD61F0200u : 0xD61F0220u;
+        if ((tail[0] & 0xFFC003FFu) != add || tail[1] != branch) {
+            return 0;
+        }
         uint32_t immlo = (i0 >> 29) & 0x3u;
         uint32_t immhi = (i0 >> 5) & 0x7FFFFu;
         int32_t imm21 = (int32_t)((immhi << 2) | immlo);
         if (imm21 & 0x100000) {
             imm21 |= (int32_t)0xFFE00000u;
         }
-        uintptr_t page = ((uintptr_t)fn & ~(uintptr_t)0xFFFULL) + (uintptr_t)((intptr_t)imm21 << 12);
-        uintptr_t off12 = (uintptr_t)((i1 >> 10) & 0xFFFu);
+        uintptr_t page = ((uintptr_t)fn & ~(uintptr_t)0xFFFULL) + (uintptr_t)((intptr_t)imm21 * 4096);
+        uintptr_t off12 = (uintptr_t)((tail[0] >> 10) & 0xFFFu);
         return sec_target_is_external_hook((const void *)(page + off12));
     }
     /* Unconditional immediate B #imm leaving the symbol's own library */

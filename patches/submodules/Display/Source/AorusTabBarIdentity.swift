@@ -3,6 +3,17 @@ import UIKit
 import ObjectiveC
 
 private var aorusTabIdentifierKey: UInt8 = 0
+private var aorusPluginTabTitleEpochKey: UInt8 = 0
+
+private final class AorusPluginTabTitleEpoch {
+    let title: String
+    let time = CACurrentMediaTime()
+
+    init(title: String) {
+        self.title = title
+    }
+}
+
 public extension UITabBarItem {
     var aorusTabIdentifier: String? {
         get { objc_getAssociatedObject(self, &aorusTabIdentifierKey) as? String }
@@ -11,6 +22,17 @@ public extension UITabBarItem {
 
     var aorusIsPluginTab: Bool {
         self.aorusTabIdentifier?.hasPrefix("plugin:") == true
+    }
+
+    /// Both lens layers and subsequent layouts use the same clock for a tab's current title.
+    func aorusPluginTitleEpoch(for title: String) -> CFTimeInterval {
+        if let epoch = objc_getAssociatedObject(self, &aorusPluginTabTitleEpochKey) as? AorusPluginTabTitleEpoch,
+           epoch.title == title {
+            return epoch.time
+        }
+        let epoch = AorusPluginTabTitleEpoch(title: title)
+        objc_setAssociatedObject(self, &aorusPluginTabTitleEpochKey, epoch, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        return epoch.time
     }
 }
 

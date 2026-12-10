@@ -1278,6 +1278,7 @@ public final class AorusGlassSurface: NSObject {
     /// place, and otherwise the regular or clear glass the style asks for, tinted.
     @available(iOS 26.0, *)
     public func glassEffect(defaultClear: Bool, defaultTint: UIColor?) -> UIGlassEffect? {
+        guard self.appliedGlassEnabled else { return nil }
         let style = self.style
         if style.replacesGlass && self.drawnPlainly {
             return nil

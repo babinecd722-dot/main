@@ -13,6 +13,10 @@ public enum AorusPluginTabTitleLayout {
         let distance = ceil(text) + 14.0
         return (distance, self.hold + TimeInterval(distance / 26.0))
     }
+
+    public static func phase(elapsed: TimeInterval, duration: TimeInterval) -> TimeInterval {
+        return max(0.0, elapsed).truncatingRemainder(dividingBy: duration)
+    }
 }
 
 /// Tab choices apply to both appearances; unset colours follow the current theme.

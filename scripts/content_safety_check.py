@@ -87,6 +87,16 @@ def main() -> None:
     patch_content_safety(root)
     if header.read_text() != before:
         raise SystemExit("Replaying the content safety patch changed the profile")
+    ajpeg = (sources / "StickerResources/Sources/StickerResources.swift").read_text()
+    if ajpeg.count("if let maskedImage = aorusMaskedAJpeg(") != 5 or "masking(mask!)!" in ajpeg:
+        raise SystemExit("Every sticker mask consumer must handle decoding failure")
+    bridge = (sources / "FFMpegBinding/Sources/FFMpegAVFormatContext.m").read_text()
+    (format_library,) = sorted(sources.glob("ffmpeg/Sources/FFMpeg/ffmpeg-*/libavformat"))
+    probe = (format_library / "demux.c").read_text()
+    if ("avformat_find_stream_info_with_max_video_pixels(_impl, maximumVideoPixels)" not in bridge
+            or "_impl->max_streams = MIN(_impl->max_streams, 16)" not in bridge
+            or probe.count("avctx->max_pixels = FFMIN(avctx->max_pixels, maximum_video_pixels);") != 3):
+        raise SystemExit("FFmpeg must limit probing before opening codecs for both known and newly discovered streams")
     if "navigationItem.titleView = modeSwitch" not in plugin_controller.read_text():
         raise SystemExit("The plugin switcher must live in the navigation title")
     for search in (chat_search, contacts_search):

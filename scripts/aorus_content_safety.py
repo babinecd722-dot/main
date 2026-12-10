@@ -329,6 +329,15 @@ def _ajpeg(source: str) -> str:
     _, anchor, suffix = rest.partition("public func chatMessageStickerResource(")
     if not anchor:
         raise RuntimeError("Content safety: missing sticker resource entry")
+    masks = re.compile(r"(?m)^([ \t]*)let mask = CGImage\(maskWidth: cgImageAlpha\.width, [^\n]+\)\n"
+                       r"[ \t]*\n[ \t]*c\.draw\(cgImage\.masking\(mask!\)!, in: ([^\n]+)\)$")
+    suffix, count = masks.subn(lambda m: (
+        f"{m[1]}if let maskedImage = aorusMaskedAJpeg(cgImage, alpha: cgImageAlpha) {{\n"
+        f"{m[1]}    c.draw(maskedImage, in: {m[2]})\n"
+        f"{m[1]}}}"
+    ), suffix)
+    if count != 5:
+        raise RuntimeError(f"Content safety: expected 5 protected sticker mask consumers, got {count}")
     return prefix + '''// AORUS_CONTENT_SAFETY: validate both JPEG slices before reading them while keeping
 // UIImage(data:)'s native JPEG/grayscale CGImage representation for CGImage(maskWidth:...).
 public func imageFromAJpeg(data: Data) -> (UIImage, UIImage)? {
@@ -350,8 +359,17 @@ public func imageFromAJpeg(data: Data) -> (UIImage, UIImage)? {
           let alpha = UIImage(data: alphaData),
           let colorCG = color.cgImage,
           let alphaCG = alpha.cgImage,
+          colorCG.width == Int(colorSize.width), colorCG.height == Int(colorSize.height),
           colorCG.width == alphaCG.width, colorCG.height == alphaCG.height else { return nil }
     return (color, alpha)
+}
+
+private func aorusMaskedAJpeg(_ color: CGImage, alpha: CGImage) -> CGImage? {
+    guard let provider = alpha.dataProvider,
+          let mask = CGImage(maskWidth: alpha.width, height: alpha.height, bitsPerComponent: alpha.bitsPerComponent,
+                             bitsPerPixel: alpha.bitsPerPixel, bytesPerRow: alpha.bytesPerRow, provider: provider,
+                             decode: nil, shouldInterpolate: true) else { return nil }
+    return color.masking(mask)
 }
 
 ''' + anchor + suffix
@@ -808,31 +826,61 @@ def _ffmpeg_format(source: str) -> str:
     signature = "- (void)discardStreamsNotOfType:(FFMpegAVFormatStreamType)type {\n"
     return _edit(source, signature, '''// AORUS_CONTENT_SAFETY: apply the same allocation limit during probing as playback.
 - (bool)findStreamInfoWithMaximumVideoPixels:(int32_t)maximumVideoPixels {
-    const unsigned int streamCount = _impl->nb_streams;
-    if (streamCount > 16 || maximumVideoPixels <= 0) {
+    if (_impl->nb_streams > 16 || maximumVideoPixels <= 0) {
         return false;
     }
-    if (streamCount == 0) {
-        return avformat_find_stream_info(_impl, NULL) >= 0;
-    }
-
-    AVDictionary *options[16] = {0};
-    bool configured = true;
-    for (unsigned int index = 0; index < streamCount; index++) {
-        if (_impl->streams[index]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO &&
-            av_dict_set_int(&options[index], "max_pixels", maximumVideoPixels, 0) < 0) {
-            configured = false;
-            break;
-        }
-    }
-    const bool success = configured && avformat_find_stream_info(_impl, options) >= 0;
-    for (unsigned int index = 0; index < streamCount; index++) {
-        av_dict_free(&options[index]);
-    }
-    return success;
+    _impl->max_streams = MIN(_impl->max_streams, 16);
+    return avformat_find_stream_info_with_max_video_pixels(_impl, maximumVideoPixels) >= 0;
 }
 
 ''' + signature)
+
+
+def _ffmpeg_probe_header(source: str) -> str:
+    declaration = "int avformat_find_stream_info(AVFormatContext *ic, AVDictionary **options);\n"
+    return _edit(source, declaration, declaration + "\n"
+                 "/* AORUS_CONTENT_SAFETY: limits codecs created while discovering streams. */\n"
+                 "int avformat_find_stream_info_with_max_video_pixels(AVFormatContext *ic, int64_t maximum_video_pixels);\n")
+
+
+def _ffmpeg_probe(source: str) -> str:
+    signature = "int avformat_find_stream_info(AVFormatContext *ic, AVDictionary **options)\n"
+    prefix, after = source.split(signature, 1)
+    # The upstream function opens codecs at startup, on packets, and on EOF.
+    # Streams created during probing cannot receive the caller's options array.
+    after = _edit(after, "\n        ret = avcodec_parameters_to_context(avctx, st->codecpar);\n", '''
+        if (maximum_video_pixels > 0)
+            avctx->max_pixels = FFMIN(avctx->max_pixels, maximum_video_pixels);
+
+        ret = avcodec_parameters_to_context(avctx, st->codecpar);
+''')
+    after = _edit(after, "        avctx = sti->avctx;\n        if (!sti->avctx_inited) {\n", '''        avctx = sti->avctx;
+        if (maximum_video_pixels > 0)
+            avctx->max_pixels = FFMIN(avctx->max_pixels, maximum_video_pixels);
+        if (!sti->avctx_inited) {
+''')
+    after = _edit(after, "            AVCodecContext *const avctx = ffstream(st)->avctx;\n            if (!has_codec_parameters(st, NULL)) {\n", '''            AVCodecContext *const avctx = ffstream(st)->avctx;
+            if (maximum_video_pixels > 0)
+                avctx->max_pixels = FFMIN(avctx->max_pixels, maximum_video_pixels);
+            if (!has_codec_parameters(st, NULL)) {
+''')
+    anchor = "find_stream_info_err:\n"
+    end = after.index("\n}\n", after.index(anchor)) + len("\n}\n")
+    return prefix + '''/* AORUS_CONTENT_SAFETY: set a per-call budget even for streams found after the header. */
+static int find_stream_info(AVFormatContext *ic, AVDictionary **options, int64_t maximum_video_pixels)
+''' + after[:end] + '''
+int avformat_find_stream_info(AVFormatContext *ic, AVDictionary **options)
+{
+    return find_stream_info(ic, options, 0);
+}
+
+int avformat_find_stream_info_with_max_video_pixels(AVFormatContext *ic, int64_t maximum_video_pixels)
+{
+    if (maximum_video_pixels <= 0)
+        return AVERROR(EINVAL);
+    return find_stream_info(ic, NULL, maximum_video_pixels);
+}
+''' + after[end:]
 
 
 def _ffmpeg_codec_header(source: str) -> str:
@@ -856,6 +904,8 @@ def _ffmpeg_codec(source: str) -> str:
 
 def patch_content_safety(root: Path) -> None:
     ffmpeg = "submodules/FFMpegBinding/"
+    (format_library,) = sorted(root.glob("submodules/ffmpeg/Sources/FFMpeg/ffmpeg-*/libavformat"))
+    format_library = format_library.relative_to(root).as_posix() + "/"
     for path, patch in (
         (_PROFILE + "PeerInfoHeaderNode.swift", _profile_header),
         (_PROFILE + "PeerInfoProfileItems.swift", _profile_items),
@@ -881,6 +931,8 @@ def patch_content_safety(root: Path) -> None:
         ("submodules/MediaPlayer/Sources/FFMpegFileReader.swift", _ffmpeg_reader),
         (ffmpeg + "Public/FFMpegBinding/FFMpegAVFormatContext.h", _ffmpeg_format_header),
         (ffmpeg + "Sources/FFMpegAVFormatContext.m", _ffmpeg_format),
+        (format_library + "avformat.h", _ffmpeg_probe_header),
+        (format_library + "demux.c", _ffmpeg_probe),
         (ffmpeg + "Public/FFMpegBinding/FFMpegAVCodecContext.h", _ffmpeg_codec_header),
         (ffmpeg + "Sources/FFMpegAVCodecContext.m", _ffmpeg_codec),
     ):

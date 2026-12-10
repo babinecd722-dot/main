@@ -89,6 +89,9 @@ def main():
         modern = require('TelegramUI/Components/TabBarComponent/Sources/TabBarComponent.swift')
         assert 'lhs.aorusPluginTitle != rhs.aorusPluginTitle' in modern, 'a renamed plugin tab must be remeasured'
         assert 'AorusPluginTabTitleView.measure(pluginTitle' in modern and 'viewport.update(text: pluginTitle' in modern
+        assert 'let pluginTitleFont = Font.medium(10.0)' in modern and 'motionEpoch: component.item.aorusPluginTitleEpoch' in modern
+        require('Display/Source/AorusTabBarIdentity.swift', 'epoch.title == title', 'return epoch.time')
+        require('Display/Source/AorusPluginTabTitleView.swift', 'scroll.beginTime = self.track.convertTime(now, from: nil) - phase', '!UIAccessibility.isReduceMotionEnabled')
         require('TabBarUI/Sources/TabBarNode.swift', 'node.aorusPluginTabSlotWidth != distanceBetweenNodes', 'node.aorusLayoutPluginTitle(size: nodeFrame.size)', 'aorusPluginTitleWidth.map')
         # 13.2 paints unselected tabs in UIKit's label colour and badges in system red; the
         # theme's (AorusGram's, the chosen tab colours', a plugin's) stay in charge.

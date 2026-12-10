@@ -6,12 +6,15 @@ from aorus_attachment_drafts import edit
 def patch_plugin_tab_titles(tg: Path) -> None:
     modern = tg / "submodules/TelegramUI/Components/TabBarComponent/Sources/TabBarComponent.swift"
     source = modern.read_text()
-    source = edit(source, "        public let content: Content\n", "        public let content: Content\n        fileprivate let aorusPluginTitle: String?\n", "plugin title snapshot")
+    source = edit(source, "        public let content: Content\n", "        public let content: Content\n        fileprivate let aorusPluginTitle: String?\n        fileprivate let aorusPluginTitleEpoch: CFTimeInterval?\n", "plugin title snapshot")
     source = edit(source, "            self.content = content\n            self.action = action\n", '''            self.content = content
             if case let .tabBarItem(item) = content, item.aorusIsPluginTab {
-                self.aorusPluginTitle = item.title ?? ""
+                let title = item.title ?? ""
+                self.aorusPluginTitle = title
+                self.aorusPluginTitleEpoch = item.aorusPluginTitleEpoch(for: title)
             } else {
                 self.aorusPluginTitle = nil
+                self.aorusPluginTitleEpoch = nil
             }
             self.action = action
 ''', "plugin title snapshot initialization")
@@ -27,8 +30,10 @@ def patch_plugin_tab_titles(tg: Path) -> None:
             if let pluginTitle = component.item.aorusPluginTitle {
                 self.title.view?.removeFromSuperview()
                 let aorusPluginTitleLimit = max(0.0, availableSize.width - 6.0)
+                // The lens overlays two color variants. Matching metrics and phase keep the same letters under its edge.
+                let pluginTitleFont = Font.medium(10.0)
                 if component.isUnconstrained {
-                    titleSize = CGSize(width: AorusPluginTabTitleView.measure(pluginTitle, font: titleFont, available: aorusPluginTitleLimit), height: ceil(titleFont.lineHeight))
+                    titleSize = CGSize(width: AorusPluginTabTitleView.measure(pluginTitle, font: pluginTitleFont, available: aorusPluginTitleLimit), height: ceil(pluginTitleFont.lineHeight))
                 } else if component.showsTitle && !component.isSearchActive && aorusPluginTitleLimit > 0.0 && !pluginTitle.isEmpty {
                     let viewport: AorusPluginTabTitleView
                     if let current = self.aorusPluginTitleView {
@@ -39,7 +44,7 @@ def patch_plugin_tab_titles(tg: Path) -> None:
                         self.contextContainerView.contentView.addSubview(viewport)
                     }
                     let color = (component.isSelected && component.tintSelectedItem) ? component.theme.rootController.tabBar.selectedTextColor : unselectedColor
-                    titleSize = viewport.update(text: pluginTitle, font: titleFont, color: color, available: aorusPluginTitleLimit)
+                    titleSize = viewport.update(text: pluginTitle, font: pluginTitleFont, color: color, available: aorusPluginTitleLimit, motionEpoch: component.item.aorusPluginTitleEpoch)
                     let inset: CGFloat = component.isSystemLayout ? 7.0 : 8.0
                     viewport.frame = CGRect(x: floor((availableSize.width - titleSize.width) * 0.5), y: availableSize.height - inset - titleSize.height, width: titleSize.width, height: titleSize.height)
                 } else {
