@@ -30,6 +30,19 @@ def checked_compile(command, **kwargs):
     return result
 
 
+def boot_uikit_simulator(device_id: str) -> None:
+    command = ["xcrun", "simctl", "bootstatus", device_id, "-b"]
+    try:
+        checked_compile(command, timeout=240)
+    except subprocess.TimeoutExpired as failure:
+        for output in (failure.stdout, failure.stderr):
+            if output:
+                print(output.decode(errors="replace") if isinstance(output, bytes) else output, flush=True)
+        print("UIKit simulator boot timed out; restarting the owned device once", flush=True)
+        subprocess.run(["xcrun", "simctl", "shutdown", device_id], check=False, timeout=30)
+        checked_compile(command, timeout=240)
+
+
 def simulator_failure_diagnostics(device_id: str, since: float) -> None:
     """Preserve the test process's native failure before uninstalling its bundle."""
     roots = [Path.home() / "Library/Logs/DiagnosticReports",
@@ -315,8 +328,7 @@ def main():
                 subprocess.run(["xcrun", "clang", "-fobjc-arc", "-Werror", "-I", str(signal_root), "-isysroot", simulator_sdk, "-target", platform.machine() + "-apple-ios15.0-simulator", "-c", str(draft_transition), "-o", str(draft_transition_object)], check=True)
                 checked_compile(common + ["-parse-as-library", "-sdk", simulator_sdk, "-target", platform.machine() + "-apple-ios15.0-simulator", str(stub), str(renderer), str(swiftui), str(toolbar), str(navigation), str(theme), str(tabs), str(avatar_dismiss), str(profile_transition), str(share_preview), str(ai_message_layout), str(username_keyboard), str(classic_interaction), str(light_page), str(tab_model), str(tab_identity), str(rgb), str(bubbles), str(quotes), str(countdown), str(badges), str(classic), str(args.repo / "scripts/tests/AorusClassicUIKitTests.swift"), str(args.repo / "scripts/tests/AorusMediaDraftUIKitTests.swift"), str(editor_object), str(draft_transition_object), *signal_objects, str(args.repo / "scripts/tests/AorusBadgeMetricsTests.swift"), str(args.repo / "scripts/tests/AorusRoundVideoUIKitTests.swift"), str(args.repo / "scripts/tests/AorusBubbleBitmapUIKitTests.swift"), str(args.repo / "scripts/tests/AorusRGBUIKitTests.swift"), str(args.repo / "scripts/tests/AorusPluginIconsUIKitTests.swift"), str(interface_controls), str(personal_badge), str(personal_name), str(swipe_row), str(grouped_table), str(entitlement), str(args.repo / "scripts/tests/AorusInterfaceControlsUIKitTests.swift"), "-o", str(executable)], env=simulator_environment)
                 subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
-                checked_compile(["xcrun", "simctl", "boot", device["udid"]])
-                checked_compile(["xcrun", "simctl", "bootstatus", device["udid"], "-b"], timeout=240)
+                boot_uikit_simulator(device["udid"])
                 subprocess.run(["xcrun", "simctl", "install", device["udid"], str(app)], check=True)
                 data_container = subprocess.run(["xcrun", "simctl", "get_app_container", device["udid"], bundle_id, "data"], capture_output=True, text=True, check=True).stdout.strip()
                 completion_path = Path(data_container) / "Documents/uikit-tests-completed.json"
