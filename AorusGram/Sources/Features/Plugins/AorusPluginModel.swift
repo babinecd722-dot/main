@@ -8,6 +8,15 @@ import Foundation
 // call site in the UI module through `aorusL(ru, en)`, so it goes through the one table the
 // release verifier walks and is present in all 32 further languages.
 
+// Shared by page, row, shortcut, tab, context action and settings identifiers.
+// ICU's $ also matches before a final line break. Require the exact end of input.
+private let aorusPluginIdentifierPattern = try? NSRegularExpression(pattern: "^[A-Za-z0-9_.-]{1,64}\\z")
+
+private func aorusValidPluginIdentifier(_ value: String) -> Bool {
+    let range = NSRange(location: 0, length: value.utf16.count)
+    return aorusPluginIdentifierPattern?.firstMatch(in: value, range: range) != nil
+}
+
 /// The glyphs a plugin may pick for its tile. SF Symbol names; a name the running iOS does
 /// not know falls back to `fallback` at draw time, so the list can hold newer symbols.
 public enum AorusPluginIcon {
@@ -657,11 +666,10 @@ public struct AorusPluginUIPage: Codable, Equatable {
               pages.count <= 12 else {
             return nil
         }
-        let identifier = try? NSRegularExpression(pattern: "^[A-Za-z0-9_.-]{1,64}$")
         var pageIds = Set<String>()
         for pageIndex in pages.indices {
             var page = pages[pageIndex]
-            guard identifier?.firstMatch(in: page.id, range: NSRange(location: 0, length: page.id.utf16.count)) != nil,
+            guard aorusValidPluginIdentifier(page.id),
                   pageIds.insert(page.id).inserted,
                   !page.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 return nil
@@ -679,7 +687,7 @@ public struct AorusPluginUIPage: Codable, Equatable {
                 guard rowCount <= 128 else { return nil }
                 for rowIndex in section.rows.indices {
                     var row = section.rows[rowIndex]
-                    guard identifier?.firstMatch(in: row.id, range: NSRange(location: 0, length: row.id.utf16.count)) != nil,
+                    guard aorusValidPluginIdentifier(row.id),
                           rowIds.insert(row.id).inserted,
                           !row.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                         return nil
@@ -889,17 +897,16 @@ public struct AorusPluginSettingsShortcut: Codable, Equatable {
         guard data.count <= 64 * 1024,
               var items = try? JSONDecoder().decode([AorusPluginSettingsShortcut].self, from: data),
               items.count <= 24 else { return nil }
-        let identifier = try? NSRegularExpression(pattern: "^[A-Za-z0-9_.-]{1,64}$")
         var ids = Set<String>()
         for index in items.indices {
             var item = items[index]
-            guard identifier?.firstMatch(in: item.id, range: NSRange(location: 0, length: item.id.utf16.count)) != nil,
+            guard aorusValidPluginIdentifier(item.id),
                   ids.insert(item.id).inserted,
                   !item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   AorusPluginSettingsShortcut.placements.contains(item.placement),
                   (item.pageId != nil) != (item.url != nil) else { return nil }
             if let pageId = item.pageId,
-               identifier?.firstMatch(in: pageId, range: NSRange(location: 0, length: pageId.utf16.count)) == nil { return nil }
+               !aorusValidPluginIdentifier(pageId) { return nil }
             item.title = String(item.title.prefix(120))
             item.subtitle = item.subtitle.map { String($0.prefix(240)) }
             item.icon = item.icon.map { AorusPluginIcon.normalized($0) }
@@ -1001,11 +1008,10 @@ public struct AorusPluginTab: Codable, Equatable {
         guard data.count <= 16 * 1024,
               var items = try? JSONDecoder().decode([AorusPluginTab].self, from: data),
               items.count <= maximumPerPlugin else { return nil }
-        let identifier = try? NSRegularExpression(pattern: "^[A-Za-z0-9_.-]{1,64}$")
         var ids = Set<String>()
         for index in items.indices {
             var item = items[index]
-            guard identifier?.firstMatch(in: item.id, range: NSRange(location: 0, length: item.id.utf16.count)) != nil,
+            guard aorusValidPluginIdentifier(item.id),
                   ids.insert(item.id).inserted,
                   [item.pageId, item.url, item.screen].compactMap({ $0 }).count == 1 else { return nil }
             let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1013,7 +1019,7 @@ public struct AorusPluginTab: Codable, Equatable {
             item.title = title
             item.icon = AorusPluginIcon.normalized(item.icon ?? AorusPluginIcon.fallback)
             if let pageId = item.pageId,
-               identifier?.firstMatch(in: pageId, range: NSRange(location: 0, length: pageId.utf16.count)) == nil { return nil }
+               !aorusValidPluginIdentifier(pageId) { return nil }
             if let value = item.url {
                 if let target = AorusPluginScreen.fromLink(value) {
                     item.screen = target.rawValue
@@ -1093,11 +1099,10 @@ public struct AorusPluginContextAction: Codable, Equatable {
         guard data.count <= 32 * 1024,
               var items = try? JSONDecoder().decode([AorusPluginContextAction].self, from: data),
               items.count <= 8 else { return nil }
-        let identifier = try? NSRegularExpression(pattern: "^[A-Za-z0-9_.-]{1,64}$")
         var ids = Set<String>()
         for index in items.indices {
             var item = items[index]
-            guard identifier?.firstMatch(in: item.id, range: NSRange(location: 0, length: item.id.utf16.count)) != nil,
+            guard aorusValidPluginIdentifier(item.id),
                   ids.insert(item.id).inserted,
                   !item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
             item.title = String(item.title.prefix(80))
@@ -1654,10 +1659,9 @@ public struct AorusPluginSettingField: Codable, Equatable {
     public static func schema(from definitions: [Any]) -> [AorusPluginSettingField] {
         var seen = Set<String>()
         var fields: [AorusPluginSettingField] = []
-        let allowedKey = try? NSRegularExpression(pattern: "^[A-Za-z0-9_.-]{1,64}$")
         for raw in definitions.prefix(64) {
             guard let dictionary = raw as? [String: Any], var field = AorusPluginSettingField(definition: dictionary),
-                  allowedKey?.firstMatch(in: field.key, range: NSRange(location: 0, length: field.key.utf16.count)) != nil else {
+                  aorusValidPluginIdentifier(field.key) else {
                 continue
             }
             field.title = String(field.title.prefix(120))

@@ -14,7 +14,7 @@ import CoreFoundation
 /// A plugin's identity in the Market: `^[a-z][a-z0-9._-]{1,79}$`. Unlike the local UUID it is
 /// chosen by the author at the first publish and belongs to that author from then on.
 public enum AorusPluginMarketID {
-    private static let pattern = try? NSRegularExpression(pattern: "^[a-z][a-z0-9._-]{1,79}$")
+    private static let pattern = try? NSRegularExpression(pattern: "^[a-z][a-z0-9._-]{1,79}\\z")
 
     public static func isValid(_ value: String) -> Bool {
         guard let pattern else { return false }
@@ -32,7 +32,9 @@ public enum AorusPluginMarketID {
         var result = ""
         var lastWasSeparator = false
         for scalar in latin.unicodeScalars {
-            if ("a"..."z").contains(scalar) || ("0"..."9").contains(scalar) {
+            let isLetter = ("a"..."z").contains(scalar)
+            if result.isEmpty && !isLetter { continue }
+            if isLetter || ("0"..."9").contains(scalar) {
                 result.unicodeScalars.append(scalar)
                 lastWasSeparator = false
             } else if !result.isEmpty && !lastWasSeparator {
@@ -41,7 +43,6 @@ public enum AorusPluginMarketID {
             }
         }
         while result.hasSuffix("-") { result.removeLast() }
-        while let first = result.unicodeScalars.first, !("a"..."z").contains(first) { result.removeFirst() }
         if result.count < 2 { result = "plugin" + (result.isEmpty ? "" : "-" + result) }
         return String(result.prefix(80))
     }

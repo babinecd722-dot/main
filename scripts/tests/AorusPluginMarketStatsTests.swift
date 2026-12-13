@@ -98,6 +98,12 @@ final class MarketTestProtocol: URLProtocol, @unchecked Sendable {
         .init(id: id, version: "1.0.0", name: name, description: "", authorId: nil, permissions: [], status: .approved, updatedAt: Date(timeIntervalSince1970: 100), hasIcon: false, stats: stats)
     }
     static func main() {
+        for suffix in ["\n", "\r", "\r\n", "\u{2028}", "\u{2029}"] {
+            expect(!AorusPluginMarketID.isValid("example.id" + suffix), "reject trailing line breaks in Market ids")
+            let tab = AorusPluginTab(id: "tab" + suffix, title: "Test", pageId: "home")
+            let data = try! JSONEncoder().encode([tab])
+            expect(AorusPluginTab.validated(from: data) == nil, "reject trailing line breaks in tab ids")
+        }
         defer { for key in [".downloads", ".reported", ".vote.aa", ".vote.bb", ".vote.cc"] { UserDefaults.standard.removeObject(forKey: "aorusgram.market.stats." + DeviceFingerprint.deviceHash() + key) } }
         for size in [0, 1, 4095, 4096, 4097, 16_384] {
             let bytes = Data((0..<size).map { UInt8($0 % 251) })

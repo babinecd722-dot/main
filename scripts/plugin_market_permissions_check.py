@@ -22,13 +22,17 @@ def main():
         'public struct AorusPluginMarketCard:', 'public enum AorusPluginMarketLimits',
         'public enum AorusPluginMarketPermission',
     ])
-    identity = declaration(market, '    public static func isValid(')
+    identity = declaration(market, 'public enum AorusPluginMarketID {')
+    if platform.system() != 'Darwin':
+        # Only suggestion needs the Darwin NSMutableString bridge.
+        identity = identity.replace(declaration(market, '    public static func suggested('), '')
     summaries = declaration(controllers, 'func permissionTitle(') + '\n' + declaration(controllers, 'func permissionSummary(')
     # Every title and description the cards read from the Market's own text table.
     text_table = declaration(ui, 'enum AorusPluginMarketText {')
     names = re.findall(r'^    static var (\w+(?:Title|Body)): String', text_table, re.M)
     words = '\n'.join(declaration(text_table, '    static var ' + name + ':') for name in names)
     source = '''import Foundation
+import CoreFoundation
 struct UIColor {
     let name: String
     static let systemIndigo = Self(name: "indigo"), systemGray = Self(name: "gray"), systemBlue = Self(name: "blue"), systemOrange = Self(name: "orange"), systemTeal = Self(name: "teal"), systemPurple = Self(name: "purple"), systemPink = Self(name: "pink"), systemGreen = Self(name: "green")
@@ -36,9 +40,7 @@ struct UIColor {
 func aorusL(_ ru: String, _ en: String) -> String { en }
 enum AorusPluginUIString { case settings; var text: String { "Settings" } }
 enum AorusPluginStore { static func sourceDigest(_ source: String) -> String { "" } }
-enum AorusPluginMarketID {
-    private static let pattern = try! NSRegularExpression(pattern: "^[a-z][a-z0-9._-]{1,79}$") as NSRegularExpression?
-''' + identity + '\n}\n' + pure + '\n' + summaries + '\nenum AorusPluginMarketText {\n' + words + '\n}\nenum NativeMarketArt {\n' + declaration(ui, '    static func permission(_ key:') + '\n}\n'
+''' + identity + '\n' + pure + '\n' + summaries + '\nenum AorusPluginMarketText {\n' + words + '\n}\nenum NativeMarketArt {\n' + declaration(ui, '    static func permission(_ key:') + '\n}\n'
     with tempfile.TemporaryDirectory(prefix='aorus-market-permissions-') as directory:
         work = Path(directory)
         native = work / 'NativeMarket.swift'; native.write_text(source)
