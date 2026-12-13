@@ -42,17 +42,50 @@ def delete_uikit_simulator(device_id: str) -> None:
             print(f"UIKit simulator {action}: {failure}", flush=True)
 
 
-def prepare_uikit_simulator(name, device_type, runtime, app, bundle_id):
+def uikit_devices(devices, sdk_version):
+    """Prefer a standard runtime matching Xcode, then a different compatible image."""
+    sdk = tuple(map(int, sdk_version.split(".")[:2]))
+    candidates = []
+    for runtime, items in devices.items():
+        # iOS-27-2-iPhone19-4 is a device-specific image, not iOS 27.2.19.4.
+        match = re.search(r"\.iOS-(\d+)-(\d+)(?:-\d+)?(.*)$", runtime)
+        if not match:
+            continue
+        version = (int(match[1]), int(match[2]))
+        if version[0] < sdk[0]:
+            continue  # Exercise the native compositor of the target iOS generation.
+        for item in items:
+            if not item.get("isAvailable") or not item["name"].startswith("iPhone"):
+                continue
+            rank = (bool(match[3]), version != sdk, version > sdk,
+                    -version[0], -version[1], item["name"] != "iPhone 16", item["name"])
+            candidates.append((rank, dict(item, aorusRuntime=runtime)))
+    if not candidates:
+        raise RuntimeError(f"No available iPhone simulator for iOS {sdk[0]} or later")
+    ordered = [item for _, item in sorted(candidates, key=lambda pair: pair[0])]
+    first = ordered[0]
+    alternate = next((item for item in ordered
+                      if item["aorusRuntime"] != first["aorusRuntime"]
+                      and re.search(r"\.iOS-[\d-]+$", item["aorusRuntime"])), first)
+    return first, alternate
+
+
+def prepare_uikit_simulator(name, selected, app, bundle_id):
     """Retry infrastructure failures only, before any UIKit test can start."""
-    for attempt in range(2):
-        device_id = subprocess.check_output(
-            ["xcrun", "simctl", "create", name, device_type, runtime], text=True, timeout=60
-        ).strip()
-        if not device_id:
-            raise RuntimeError("simctl create returned an empty device id")
-        print("Owned UIKit simulator: " + device_id, flush=True)
+    for attempt, device in enumerate(selected):
+        runtime = device["aorusRuntime"]
+        device_type = device["deviceTypeIdentifier"]
+        print(f"UIKit regression runtime: {runtime}, {device_type}", flush=True)
+        device_id = None
         ready = False
         try:
+            device_id = subprocess.check_output(
+                ["xcrun", "simctl", "create", f"{name}-{attempt}", device_type, runtime],
+                text=True, timeout=120
+            ).strip()
+            if not device_id:
+                raise RuntimeError("simctl create returned an empty device id")
+            print("Owned UIKit simulator: " + device_id, flush=True)
             # bootstatus can exit zero even when data migration failed (run 945).
             boot = checked_compile(["xcrun", "simctl", "bootstatus", device_id, "-b"], timeout=240)
             if "Data Migration Failed" in (boot.stdout + boot.stderr):
@@ -82,7 +115,7 @@ def prepare_uikit_simulator(name, device_type, runtime, app, bundle_id):
                 raise
             print(f"UIKit simulator setup failed ({failure}). Retrying on a fresh device.", flush=True)
         finally:
-            if not ready:
+            if device_id and not ready:
                 delete_uikit_simulator(device_id)
 
 
@@ -312,20 +345,15 @@ def main():
             # Exercise Objective-C dispatch and all three UIKit initializers, rather than
             # trusting a type-check to establish that method exchange actually runs.
             devices = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"], text=True))["devices"]
-            available = [dict(device, aorusRuntime=runtime) for runtime, items in devices.items() if ".iOS-" in runtime for device in items if device.get("isAvailable") and device["name"].startswith("iPhone")]
-            if not available:
-                raise RuntimeError("An available iOS simulator is required for the UIKit icon tests")
-            # The native compositor regressions use the newest installed runtime, rather than
-            # silently running only the fallback renderer on an already booted older phone.
-            runtime_version = lambda item: tuple(int(value) for value in re.findall(r"\d+", item["aorusRuntime"]))
-            newest = max(runtime_version(item) for item in available)
-            candidates = [item for item in available if runtime_version(item) == newest]
-            device = dict(candidates[0])
-            print("UIKit regression runtime: " + device["aorusRuntime"], flush=True)
-            device_type = device.get("deviceTypeIdentifier")
-            if not device_type:
+            sdk_version = subprocess.check_output(
+                ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"], text=True
+            ).strip()
+            selected = uikit_devices(devices, sdk_version)
+            if any(not item.get("deviceTypeIdentifier") for item in selected):
                 types = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devicetypes", "--json"], text=True))["devicetypes"]
-                device_type = next(item["identifier"] for item in types if item["name"] == device["name"])
+                for item in selected:
+                    if not item.get("deviceTypeIdentifier"):
+                        item["deviceTypeIdentifier"] = next(t["identifier"] for t in types if t["name"] == item["name"])
             # Never shut down a shared simulator from the runner's device list.
             device_id = None
             try:
@@ -369,7 +397,7 @@ def main():
                 checked_compile(common + ["-parse-as-library", "-sdk", simulator_sdk, "-target", platform.machine() + "-apple-ios15.0-simulator", str(stub), str(renderer), str(swiftui), str(toolbar), str(navigation), str(theme), str(tabs), str(avatar_dismiss), str(profile_transition), str(share_preview), str(ai_message_layout), str(username_keyboard), str(classic_interaction), str(light_page), str(tab_model), str(tab_identity), str(rgb), str(bubbles), str(quotes), str(countdown), str(badges), str(classic), str(args.repo / "scripts/tests/AorusClassicUIKitTests.swift"), str(args.repo / "scripts/tests/AorusMediaDraftUIKitTests.swift"), str(editor_object), str(draft_transition_object), *signal_objects, str(args.repo / "scripts/tests/AorusBadgeMetricsTests.swift"), str(args.repo / "scripts/tests/AorusRoundVideoUIKitTests.swift"), str(args.repo / "scripts/tests/AorusBubbleBitmapUIKitTests.swift"), str(args.repo / "scripts/tests/AorusRGBUIKitTests.swift"), str(args.repo / "scripts/tests/AorusPluginIconsUIKitTests.swift"), str(interface_controls), str(personal_badge), str(personal_name), str(swipe_row), str(grouped_table), str(entitlement), str(args.repo / "scripts/tests/AorusInterfaceControlsUIKitTests.swift"), "-o", str(executable)], env=simulator_environment)
                 subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
                 device_id, data_container = prepare_uikit_simulator(
-                    "AorusUIKit-" + work.name, device_type, device["aorusRuntime"], app, bundle_id
+                    "AorusUIKit-" + work.name, selected, app, bundle_id
                 )
                 completion_path = Path(data_container) / "Documents/uikit-tests-completed.json"
                 launched_at = time.time()

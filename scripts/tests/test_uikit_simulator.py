@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from plugin_icons_check import prepare_uikit_simulator
+from plugin_icons_check import prepare_uikit_simulator, uikit_devices
 
 
 class UIKitSimulatorTests(unittest.TestCase):
@@ -45,7 +45,27 @@ class UIKitSimulatorTests(unittest.TestCase):
 
     def prepare(self):
         with patch.object(subprocess, "check_output", self.query), patch.object(subprocess, "run", self.simulate):
-            return prepare_uikit_simulator("test", "iPhone", "runtime", "Test.app", "test.bundle")
+            device = {"deviceTypeIdentifier": "iPhone", "aorusRuntime": "runtime"}
+            return prepare_uikit_simulator("test", (device, device), "Test.app", "test.bundle")
+
+    def test_prefer_sdk_over_device_specific_image(self):
+        phone = {"name": "iPhone 16", "isAvailable": True}
+        duo = {"name": "iPhone Duo", "isAvailable": True}
+        runtimes = {
+            "SimRuntime.iOS-27-2-iPhone19-4": [duo],
+            "SimRuntime.iOS-27-2": [phone],
+            "SimRuntime.iOS-27-1": [phone],
+            "SimRuntime.iOS-26-5": [phone],
+        }
+        first, retry = uikit_devices(runtimes, "27.1")
+        self.assertEqual(first["aorusRuntime"], "SimRuntime.iOS-27-1")
+        self.assertEqual(retry["aorusRuntime"], "SimRuntime.iOS-27-2")
+        del runtimes["SimRuntime.iOS-27-1"]
+        self.assertEqual(uikit_devices(runtimes, "27.1")[0]["name"], "iPhone 16")
+
+    def test_no_downgrade_to_older_compositor(self):
+        with self.assertRaises(RuntimeError):
+            uikit_devices({"SimRuntime.iOS-26-5": [{"name": "iPhone 16", "isAvailable": True}]}, "27.1")
 
     def test_migration_failed_despite_zero_exit(self):
         self.boots["owned-0"] = "Status=3, isTerminal=YES, Elapsed=01:05.\n\tData Migration Failed\n"
