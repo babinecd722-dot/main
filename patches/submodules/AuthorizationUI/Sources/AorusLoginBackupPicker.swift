@@ -179,15 +179,18 @@ final class AorusLoginBackupPickerController: UIViewController {
     // Merge the id list with the captured name/avatar metadata; fall back to an
     // ordinal name when a backup predates display capture.
     private static func resolveAccounts(meta: KeychainBackupMeta, isRu: Bool) -> [PickerAccount] {
-        let byId = Dictionary(uniqueKeysWithValues: (meta.accounts ?? []).map { ($0.id, $0) })
-        return meta.accountIds.enumerated().map { index, id in
+        // Older archives may contain multiple display snapshots of the same account.
+        var byId: [String: AccountMeta] = [:]
+        for account in meta.accounts ?? [] { byId[account.id] = account }
+        var seen = Set<String>()
+        return meta.accountIds.filter { seen.insert($0).inserted }.enumerated().map { index, id in
             let info = byId[id]
-            let name = info?.name.isEmpty == false ? info!.name : ((aorusL("Аккаунт ", "Account ")) + String(index + 1))
+            let name = info?.name ?? ""
             var avatar: UIImage? = nil
             if let b64 = info?.avatarBase64, let data = Data(base64Encoded: b64) {
                 avatar = UIImage(data: data)
             }
-            return PickerAccount(id: id, name: name, avatar: avatar)
+            return PickerAccount(id: id, name: name.isEmpty ? aorusL("Аккаунт ", "Account ") + String(index + 1) : name, avatar: avatar)
         }
     }
 

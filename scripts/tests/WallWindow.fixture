@@ -1,0 +1,96 @@
+typealias MediaResourceId = Int
+typealias MessageIndex = Int
+typealias PeerId = Int
+struct MessageId: Hashable { let peerId: Int }
+struct Resource { let id: Int }
+struct Preview { let resource: Resource }
+struct Cover { let representations: [Preview] }
+struct TelegramMediaFile {
+    let isVideo = true
+    var videoCover: Cover?
+    let previewRepresentations: [Preview]
+}
+struct Message {
+    let id: MessageId
+    let index: Int
+    let media: [Any]
+}
+enum MediaResourceUserContentType { case image, video }
+enum Location { case peer(Int) }
+struct MediaResourceReference { let resource: Resource }
+struct MessageReference { init(_ message: Message) {} }
+enum ImageMediaReference {
+    case message(message: MessageReference, media: Any)
+    func resourceReference(_ resource: Resource) -> MediaResourceReference { .init(resource: resource) }
+}
+typealias FileMediaReference = ImageMediaReference
+struct Context {
+    var account: Self { self }
+    var postbox: Self { self }
+    var mediaBox: Int { 0 }
+    func async(_ body: () -> Void) { body() }
+}
+var starts = 0
+var active = Set<Int>()
+var failures = [Int: (Int) -> Void]()
+struct Fetch {
+    let id: Int
+    func start(error: @escaping (Int) -> Void) -> Fetch {
+        starts += 1
+        precondition(active.insert(id).inserted && active.count <= 12)
+        failures[id] = error
+        return self
+    }
+}
+func fetchedMediaResource(mediaBox: Int, userLocation: Location, userContentType: MediaResourceUserContentType,
+                          reference: MediaResourceReference) -> Fetch { Fetch(id: reference.resource.id) }
+final class MetaDisposable {
+    var fetch: Fetch?
+    func set(_ fetch: Fetch) { self.fetch = fetch }
+    func dispose() { active.remove(fetch!.id) }
+}
+final class Impl {
+    let context = Context(), queue = Context()
+    var thumbnailPreloads = [MediaResourceId: MetaDisposable]()
+    var viewportMessageIds = Set<MessageId>()
+    var currentEntryPositions = [MessageId: Int]()
+    var currentMessages = [MessageId: Message]()
+    var markedInCurrentView = Set<MessageId>()
+    static let prefetchThreshold = 40, expansionThreshold = 20
+    // METHODS
+    func apply(_ messages: [Message], preserveCurrent: Bool = false) {
+        // MERGE
+        currentMessages = merged
+        currentEntryPositions.removeAll()
+        for (index, message) in messages.enumerated() { currentEntryPositions[message.id] = index }
+        preloadInitialVideoThumbnails(messages)
+    }
+    func test() {
+        let page = (0..<100).map { i in
+            Message(id: MessageId(peerId: i), index: i, media: [
+                TelegramMediaFile(previewRepresentations: [Preview(resource: Resource(id: i))])
+            ])
+        }
+        apply(page + [page[0]])
+        precondition(currentMessages.count == 100 && active == Set(88..<100))
+        for _ in 0..<100 { apply([page[0]], preserveCurrent: true) }
+        precondition(starts == 12)
+        precondition(remainingBelow(100) == 41 && remainingBelow(40) == 40)
+        markedInCurrentView.insert(page[0].id)
+        precondition(remainingBelow(20) == 19)
+        viewportMessageIds = [page[50].id]
+        apply(page)
+        precondition(active == Set(39...50))
+        active.remove(50)
+        failures[50]?(0)
+        apply(page)
+        precondition(starts == 25 && active == Set(39...50))
+        apply([Message(id: page[0].id, index: 0, media: (0..<30).map { i in
+            TelegramMediaFile(previewRepresentations: [Preview(resource: Resource(id: i / 2))])
+        })])
+        precondition(active == Set(0..<12))
+        apply([])
+        precondition(active.isEmpty)
+    }
+}
+Impl().test()

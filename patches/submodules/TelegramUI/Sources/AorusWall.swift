@@ -212,7 +212,7 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
         // bottomless.
         private var expansionDisposable: Disposable?
         private var expansionPreloadDisposable = DisposableSet()
-        private let thumbnailPreloadDisposable = DisposableSet()
+        private var thumbnailPreloads: [MediaResourceId: MetaDisposable] = [:]
         private var expandedSeeds = Set<PeerId>()
         /// Every recommendation source seen during the current settings session. This is kept
         /// separately from the active 512-source window so evicted channels cannot be discovered
@@ -317,7 +317,7 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
             self.messageUpdatesDisposable?.dispose()
             self.expansionDisposable?.dispose()
             self.expansionPreloadDisposable.dispose()
-            self.thumbnailPreloadDisposable.dispose()
+            for preload in self.thumbnailPreloads.values { preload.dispose() }
         }
 
         private func updateRecommendationsIfNeeded(forceRefresh: Bool = false) {
@@ -1083,28 +1083,18 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
         private func applyMessages(_ messages: [Message], updateType: EngineViewUpdateType, preserveCurrent: Bool) {
             // Everything this page delivered counts as placed, so pagination never offers it
             // again even if it is trimmed later.
-            self.placedIds.formUnion(messages.map(\.id))
-            // Remember what the feed put on screen so the auto-clean sweep can reclaim exactly
-            // that media later. One batch per collected page, not per scrolled row.
-            AorusWallSettingsStore.noteDisplayedMessages(messages.map(\.id), accountId: self.accountId)
+            let pageIds = messages.map(\.id)
+            self.placedIds.formUnion(pageIds)
+            AorusWallSettingsStore.noteDisplayedMessages(pageIds, accountId: self.accountId)
 
-            var messages = messages
-            if preserveCurrent {
-                var merged: [MessageId: Message] = [:]
-                merged.reserveCapacity(self.currentMessageIds.count + messages.count)
-                for id in self.currentMessageIds {
-                    if let message = self.currentMessages[id] {
-                        merged[id] = message
-                    }
-                }
-                for message in messages {
-                    // The fresh copy wins, so reactions and edits are picked up.
-                    merged[message.id] = message
-                }
-                messages = merged.values.sorted(by: { $0.index < $1.index })
-            } else {
-                messages.sort(by: { $0.index < $1.index })
+            // An initial page can also contain overlapping sources. Collapse by id before
+            // building entries and their position index. The latest copy carries edits.
+            var merged = preserveCurrent ? self.currentMessages : [:]
+            for message in messages {
+                merged[message.id] = message
             }
+            var messages = Array(merged.values)
+            messages.sort(by: { $0.index < $1.index })
 
             let removed = AorusWallSettingsStore.removedMessageIds(accountId: self.accountId)
             messages.removeAll(where: { removed.contains($0.id) })
@@ -1173,9 +1163,14 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
                 }
             }
 
-            let entries = messages.map {
-                EngineRawMessageHistoryEntry(
-                    message: $0,
+            var positions: [MessageId: Int] = [:]
+            positions.reserveCapacity(messages.count)
+            merged.removeAll(keepingCapacity: true)
+            let entries = messages.enumerated().map { index, message in
+                positions[message.id] = index
+                merged[message.id] = message
+                return EngineRawMessageHistoryEntry(
+                    message: message,
                     isRead: false,
                     location: nil,
                     monthLocation: nil,
@@ -1192,11 +1187,9 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
             )
             self.currentMessageIds = messages.map(\.id)
             AorusWallChatContents.aorusSetActiveFeedIds(Set(self.currentMessageIds), accountId: self.accountId)
-            self.currentMessages = Dictionary(uniqueKeysWithValues: messages.map { ($0.id, $0) })
+            self.currentMessages = merged
             self.currentEntries = entries
-            self.currentEntryPositions = Dictionary(
-                uniqueKeysWithValues: messages.enumerated().map { ($0.element.id, $0.offset) }
-            )
+            self.currentEntryPositions = positions
             self.visibleDurations = self.visibleDurations.filter { self.currentMessages[$0.key] != nil }
             self.markedInCurrentView = self.markedInCurrentView.intersection(self.currentMessages.keys)
             self.mergedHistoryView = view
@@ -1208,35 +1201,51 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
 
         private func preloadInitialVideoThumbnails(_ messages: [Message]) {
             let mediaBox = self.context.account.postbox.mediaBox
-            var preloaded = 0
-            for message in messages.prefix(24) {
-                guard preloaded < 12 else { break }
+            // Keep only the current window. An append must not start another fetch
+            // for each unchanged preview or retain the entire session's disposables.
+            typealias Target = (peer: PeerId, type: MediaResourceUserContentType, reference: MediaResourceReference)
+            var targets: [MediaResourceId: Target] = [:]
+            // History is stored oldest first, but the Wall opens at its newest end.
+            let anchor = self.viewportMessageIds.compactMap { self.currentEntryPositions[$0] }.min()
+            let end = anchor.map { $0 + 1 } ?? messages.count
+            window: for message in messages.prefix(end).reversed().prefix(24) {
                 for media in message.media {
+                    guard targets.count < 12 else { break window }
                     guard let file = media as? TelegramMediaFile, file.isVideo else { continue }
+                    let ref: MediaResourceReference
+                    let type: MediaResourceUserContentType
                     if let cover = file.videoCover, let rep = cover.representations.last {
-                        let ref = ImageMediaReference.message(message: MessageReference(message), media: cover).resourceReference(rep.resource)
-                        self.thumbnailPreloadDisposable.add(
-                            fetchedMediaResource(
-                                mediaBox: mediaBox,
-                                userLocation: .peer(message.id.peerId),
-                                userContentType: .image,
-                                reference: ref
-                            ).start()
-                        )
-                        preloaded += 1
+                        ref = ImageMediaReference.message(message: MessageReference(message), media: cover).resourceReference(rep.resource)
+                        type = .image
                     } else if let rep = file.previewRepresentations.last {
-                        let ref = FileMediaReference.message(message: MessageReference(message), media: file).resourceReference(rep.resource)
-                        self.thumbnailPreloadDisposable.add(
-                            fetchedMediaResource(
-                                mediaBox: mediaBox,
-                                userLocation: .peer(message.id.peerId),
-                                userContentType: .video,
-                                reference: ref
-                            ).start()
-                        )
-                        preloaded += 1
+                        ref = FileMediaReference.message(message: MessageReference(message), media: file).resourceReference(rep.resource)
+                        type = .video
+                    } else {
+                        continue
                     }
+                    let id = ref.resource.id
+                    if targets[id] == nil { targets[id] = (message.id.peerId, type, ref) }
                 }
+            }
+            for (id, preload) in self.thumbnailPreloads where targets[id] == nil {
+                self.thumbnailPreloads.removeValue(forKey: id)
+                preload.dispose()
+            }
+            for (id, target) in targets where self.thumbnailPreloads[id] == nil {
+                let preload = MetaDisposable()
+                self.thumbnailPreloads[id] = preload
+                preload.set(fetchedMediaResource(
+                    mediaBox: mediaBox,
+                    userLocation: .peer(target.peer),
+                    userContentType: target.type,
+                    reference: target.reference
+                ).start(error: { [weak self, weak preload] _ in
+                    // Allow a retry on the next page, without removing a newer request.
+                    self?.queue.async { [weak self, weak preload] in
+                        guard let self, let preload, self.thumbnailPreloads[id] === preload else { return }
+                        self.thumbnailPreloads.removeValue(forKey: id)
+                    }
+                }))
             }
         }
 
@@ -1424,24 +1433,17 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
             self.topUp(force: true)
         }
 
-        /// How many posts are still waiting BELOW the reader — the only number that says
-        /// whether the feed is about to run out under them. Counting the whole feed instead
-        /// (as this used to) counts everything they have already scrolled past, so the buffer
-        /// always looked full and nothing was ever fetched until they hit the very bottom.
-        private var remainingBelowReader: Int {
-            return self.remainingBelow(self.readerFrontier)
-        }
-
-        /// Backlog still ahead of the reader. Takes the frontier as a parameter so a caller
-        /// that needs both does not walk the feed twice to derive it.
+        /// Both gates only compare against thresholds. Stop once neither can pass.
         private func remainingBelow(_ frontier: MessageIndex?) -> Int {
             guard let frontier else {
                 return 0
             }
+            let threshold = max(Impl.prefetchThreshold, Impl.expansionThreshold)
             var count = 0
             for (id, message) in self.currentMessages {
                 if message.index < frontier && !self.markedInCurrentView.contains(id) {
                     count += 1
+                    if count > threshold { break }
                 }
             }
             return count
