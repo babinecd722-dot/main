@@ -43,7 +43,7 @@ def delete_uikit_simulator(device_id: str) -> None:
 
 
 def uikit_devices(devices, sdk_version):
-    """Prefer a standard runtime matching Xcode, then a different compatible image."""
+    """Prefer a standard iPhone on the SDK runtime, then a different compatible image."""
     sdk = tuple(map(int, sdk_version.split(".")[:2]))
     candidates = []
     for runtime, items in devices.items():
@@ -57,8 +57,12 @@ def uikit_devices(devices, sdk_version):
         for item in items:
             if not item.get("isAvailable") or not item["name"].startswith("iPhone"):
                 continue
-            rank = (bool(match[3]), version != sdk, version > sdk,
-                    -version[0], -version[1], item["name"] != "iPhone 16", item["name"])
+            # Even the generic runtime can list a Duo first. Select a standard
+            # phone for these single-window tests when one is available.
+            standard = re.fullmatch(r"iPhone [0-9]+", item["name"]) is not None
+            duo = item["name"] == "iPhone Duo" or item.get("deviceTypeIdentifier", "").endswith(".iPhone-Duo")
+            rank = (duo, bool(match[3]), version != sdk, version > sdk,
+                    -version[0], -version[1], not standard, item["name"])
             candidates.append((rank, dict(item, aorusRuntime=runtime)))
     if not candidates:
         raise RuntimeError(f"No available iPhone simulator for iOS {sdk[0]} or later")
@@ -81,25 +85,25 @@ def prepare_uikit_simulator(name, selected, app, bundle_id):
         try:
             device_id = subprocess.check_output(
                 ["xcrun", "simctl", "create", f"{name}-{attempt}", device_type, runtime],
-                text=True, timeout=120
+                text=True, timeout=240
             ).strip()
             if not device_id:
                 raise RuntimeError("simctl create returned an empty device id")
             print("Owned UIKit simulator: " + device_id, flush=True)
-            # bootstatus can exit zero even when data migration failed (run 945).
-            boot = checked_compile(["xcrun", "simctl", "bootstatus", device_id, "-b"], timeout=240)
-            if "Data Migration Failed" in (boot.stdout + boot.stderr):
-                raise RuntimeError("UIKit simulator boot: Data Migration Failed")
+            # Run 944 completed every UIKit assertion after "Data Migration Failed".
+            # Run 945 reported the same text but actually shut down. Check this
+            # device's live state, allowing CoreSimulator time to answer on cold boot.
+            checked_compile(["xcrun", "simctl", "bootstatus", device_id, "-b"], timeout=360)
             devices = json.loads(subprocess.check_output(
-                ["xcrun", "simctl", "list", "devices", "--json"], text=True, timeout=30
+                ["xcrun", "simctl", "list", "devices", "--json"], text=True, timeout=420
             ))["devices"]
             state = next((item["state"] for item in devices.get(runtime, [])
                           if item["udid"] == device_id), "missing")
             if state != "Booted":
                 raise RuntimeError(f"UIKit simulator state after boot: {state}")
-            checked_compile(["xcrun", "simctl", "install", device_id, str(app)], timeout=120)
+            checked_compile(["xcrun", "simctl", "install", device_id, str(app)], timeout=360)
             container = checked_compile(
-                ["xcrun", "simctl", "get_app_container", device_id, bundle_id, "data"], timeout=30
+                ["xcrun", "simctl", "get_app_container", device_id, bundle_id, "data"], timeout=120
             ).stdout.strip()
             if not container:
                 raise RuntimeError("UIKit test data container is missing")

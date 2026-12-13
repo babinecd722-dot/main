@@ -67,7 +67,20 @@ class UIKitSimulatorTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             uikit_devices({"SimRuntime.iOS-26-5": [{"name": "iPhone 16", "isAvailable": True}]}, "27.1")
 
-    def test_migration_failed_despite_zero_exit(self):
+    def test_only_duo_on_matching_sdk(self):
+        first, _ = uikit_devices({
+            "SimRuntime.iOS-27-1": [{"name": "iPhone Duo", "isAvailable": True}],
+            "SimRuntime.iOS-27-0": [{"name": "iPhone 17", "isAvailable": True}],
+        }, "27.1")
+        self.assertEqual(first["name"], "iPhone 17")
+
+    def test_migration_warning_on_booted_phone_run_944(self):
+        self.boots["owned-0"] = "Status=3, isTerminal=YES, Elapsed=01:36.\n\tData Migration Failed\n"
+        self.assertEqual(self.prepare(), ("owned-0", "/test/container"))
+        self.assertEqual(self.created, ["owned-0"])
+
+    def test_migration_failed_despite_zero_exit_run_945(self):
+        self.states["owned-0"] = "Shutdown"
         self.boots["owned-0"] = "Status=3, isTerminal=YES, Elapsed=01:05.\n\tData Migration Failed\n"
         self.assertEqual(self.prepare(), ("owned-1", "/test/container"))
         self.assertEqual(self.actions, [
@@ -87,7 +100,8 @@ class UIKitSimulatorTests(unittest.TestCase):
 
     def test_timeout_then_permanent_failure(self):
         self.boots = {"owned-0": None, "owned-1": "Data Migration Failed"}
-        with self.assertRaisesRegex(RuntimeError, "Data Migration Failed"):
+        self.states["owned-1"] = "Shutdown"
+        with self.assertRaisesRegex(RuntimeError, "Shutdown"):
             self.prepare()
         self.assertEqual(len(self.created), 2)
         self.assertEqual([device for action, device in self.actions if action == "delete"], self.created)
