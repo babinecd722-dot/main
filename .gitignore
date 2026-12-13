@@ -4,3 +4,6 @@ __pycache__/
 /dd.txt
 /key_DONT_READ.txt
 .DS_Store
+
+# Local Telegram source checkout prepared by scripts/setup.sh
+/telegram-ios/

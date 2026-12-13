@@ -1,75 +1,59 @@
 #!/bin/bash
-# AorusGram build setup
-# Клонирует Telegram iOS, применяет наши патчи и готовит к сборке через Bazel.
+# Prepare the same Telegram checkout and module overlay as the IPA workflow.
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TG_DIR="$REPO_ROOT/telegram-ios"
-PATCHES_DIR="$REPO_ROOT/patches"
-AORUS_SRC="$REPO_ROOT/AorusGram/Sources"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+python3 - "$root" "${1:-$root/telegram-ios}" <<'PY'
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
 
-echo "=== AorusGram Build Setup ==="
+try:
+    import yaml
+except ImportError:
+    sys.exit("Install PyYAML in the active Python environment before running setup.sh")
 
-# 1. Клонируем Telegram iOS если ещё нет
-if [ ! -d "$TG_DIR" ]; then
-  echo "[1/5] Cloning Telegram iOS..."
-  git clone --depth=1 https://github.com/TelegramMessenger/Telegram-iOS.git "$TG_DIR"
-else
-  echo "[1/5] Telegram iOS already cloned, pulling latest..."
-  git -C "$TG_DIR" pull --ff-only || true
-fi
+root = Path(sys.argv[1])
+target = Path(sys.argv[2]).absolute()
+if target.exists() or target.is_symlink():
+    sys.exit(f"Refusing to overwrite {target}. Pass a new directory to setup.sh.")
 
-# 2. Устанавливаем зависимости (на macOS CI)
-echo "[2/5] Installing dependencies..."
-if command -v brew &>/dev/null; then
-  brew install bazel python3 cmake || true
-fi
+workflow = yaml.safe_load((root / ".github/workflows/build-aorusgram.yml").read_text())
+job = workflow["jobs"]["build"]
+commit = job["env"]["TELEGRAM_IOS_COMMIT"]
+version = job["env"]["TELEGRAM_IOS_VERSION"]
+if not re.fullmatch(r"[a-f0-9]{40}", commit):
+    sys.exit("Invalid Telegram commit in build workflow")
 
-# 3. Копируем наши файлы в нужные места Telegram iOS
-echo "[3/5] Injecting AorusGram sources..."
+# Use only the repository's source injection step. It assumes the CI directory
+# layout and needs neither signing credentials nor production keys.
+[injection] = [step["run"] for step in job["steps"] if step.get("name") == "Inject AorusGram sources"]
+if "${{" in injection:
+    sys.exit("The injection step now requires GitHub Actions expressions")
 
-SUBMODULES_DIR="$TG_DIR/submodules"
-TELEGRAM_APP_DIR="$TG_DIR/Telegram"
+def git(*args):
+    subprocess.run(["git", "-C", target, *args], check=True)
 
-# Core файлы
-mkdir -p "$TELEGRAM_APP_DIR/Watch/Extension/AorusGram"
-cp -r "$AORUS_SRC/Core/"*          "$TELEGRAM_APP_DIR/Watch/Extension/AorusGram/"
-cp -r "$AORUS_SRC/Features/"*      "$TELEGRAM_APP_DIR/Watch/Extension/AorusGram/"
-cp -r "$AORUS_SRC/UI/"*            "$TELEGRAM_APP_DIR/Watch/Extension/AorusGram/"
+target.mkdir()
+git("init", "--quiet")
+git("remote", "add", "origin", "https://github.com/TelegramMessenger/Telegram-iOS.git")
+git("fetch", "--depth=1", "origin", commit)
+git("checkout", "--detach", commit)
+if json.loads((target / "versions.json").read_text())["app"] != version:
+    sys.exit("Pinned Telegram version disagrees with versions.json")
+git("submodule", "update", "--init", "--depth=1", "--jobs=4")
 
-# Более точное место для основного приложения
-MAIN_TARGET="$TELEGRAM_APP_DIR/Telegram-iOS"
-if [ -d "$MAIN_TARGET" ]; then
-  mkdir -p "$MAIN_TARGET/AorusGram"
-  cp -r "$AORUS_SRC/Core/"*     "$MAIN_TARGET/AorusGram/"
-  cp -r "$AORUS_SRC/Features/"* "$MAIN_TARGET/AorusGram/"
-  cp -r "$AORUS_SRC/UI/"*       "$MAIN_TARGET/AorusGram/"
-fi
+with tempfile.TemporaryDirectory(prefix="aorus-setup-") as directory:
+    work = Path(directory)
+    (work / "aorusgram").symlink_to(root, target_is_directory=True)
+    (work / "telegram-ios").symlink_to(target, target_is_directory=True)
+    subprocess.run(["bash", "-e", "-o", "pipefail", "-c", injection], cwd=work,
+                   env={**os.environ, "RUNNER_TEMP": directory}, check=True)
 
-# 4. Применяем патчи
-echo "[4/5] Applying patches..."
-if ls "$PATCHES_DIR"/*.patch &>/dev/null; then
-  for patch in "$PATCHES_DIR"/*.patch; do
-    echo "  Applying $patch..."
-    git -C "$TG_DIR" apply --ignore-space-change --ignore-whitespace "$patch" || \
-      echo "  Warning: patch $patch failed, skipping"
-  done
-else
-  echo "  No patches found, skipping"
-fi
-
-# 5. Патч имени и иконки приложения
-echo "[5/5] Patching app name and icon..."
-INFO_PLIST="$TG_DIR/Telegram/Telegram-iOS/Info.plist"
-if [ -f "$INFO_PLIST" ]; then
-  /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName AorusGram" "$INFO_PLIST" 2>/dev/null || true
-  /usr/libexec/PlistBuddy -c "Set :CFBundleName AorusGram"        "$INFO_PLIST" 2>/dev/null || true
-fi
-
-# Генерируем иконку
-bash "$REPO_ROOT/AorusGram/Resources/Icons/generate_icon.sh" 2>/dev/null || true
-
-echo ""
-echo "=== Setup complete! ==="
-echo "Next: run GitHub Actions workflow or manually:"
-echo "  cd telegram-ios && python3 build-system/Make/Make.py build"
+print(f"Telegram iOS {version} ({commit}) with AorusGram sources prepared at {target}")
+print("Use Build AorusGram IPA in GitHub Actions for branding, release checks and packaging.")
+PY
