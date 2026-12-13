@@ -1,0 +1,84 @@
+"""Simulate the CoreSimulator responses from the UIKit preflight, including run 945."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from plugin_icons_check import prepare_uikit_simulator
+
+
+class UIKitSimulatorTests(unittest.TestCase):
+    def setUp(self):
+        self.created = []
+        self.actions = []
+        self.boots = {}
+        self.states = {}
+        self.install_error = None
+
+    def query(self, command, **kwargs):
+        if command[2] == "create":
+            self.created.append(f"owned-{len(self.created)}")
+            return self.created[-1]
+        self.assertEqual(command[2:], ["list", "devices", "--json"])
+        device = self.created[-1]
+        return json.dumps({"devices": {"runtime": [
+            {"udid": "shared", "state": "Booted"},
+            {"udid": device, "state": self.states.get(device, "Booted")},
+        ]}})
+
+    def simulate(self, command, **kwargs):
+        action, device = command[2:4]
+        self.assertIn(device, self.created)
+        self.actions.append((action, device))
+        if action == "bootstatus":
+            output = self.boots.get(device, "Finished")
+            if output is None:
+                raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+            return subprocess.CompletedProcess(command, 0, output, "")
+        if action == "install" and self.install_error and device == "owned-0":
+            return subprocess.CompletedProcess(command, 149, "", self.install_error)
+        output = "/test/container" if action == "get_app_container" else ""
+        return subprocess.CompletedProcess(command, 0, output, "")
+
+    def prepare(self):
+        with patch.object(subprocess, "check_output", self.query), patch.object(subprocess, "run", self.simulate):
+            return prepare_uikit_simulator("test", "iPhone", "runtime", "Test.app", "test.bundle")
+
+    def test_migration_failed_despite_zero_exit(self):
+        self.boots["owned-0"] = "Status=3, isTerminal=YES, Elapsed=01:05.\n\tData Migration Failed\n"
+        self.assertEqual(self.prepare(), ("owned-1", "/test/container"))
+        self.assertEqual(self.actions, [
+            ("bootstatus", "owned-0"), ("shutdown", "owned-0"), ("delete", "owned-0"),
+            ("bootstatus", "owned-1"), ("install", "owned-1"), ("get_app_container", "owned-1")
+        ])
+
+    def test_shutdown_before_install(self):
+        self.states["owned-0"] = "Shutdown"
+        self.assertEqual(self.prepare()[0], "owned-1")
+        self.assertNotIn(("install", "owned-0"), self.actions)
+
+    def test_shutdown_during_install(self):
+        self.install_error = "Unable to lookup in current state: Shutdown"
+        self.assertEqual(self.prepare()[0], "owned-1")
+        self.assertNotIn(("get_app_container", "owned-0"), self.actions)
+
+    def test_timeout_then_permanent_failure(self):
+        self.boots = {"owned-0": None, "owned-1": "Data Migration Failed"}
+        with self.assertRaisesRegex(RuntimeError, "Data Migration Failed"):
+            self.prepare()
+        self.assertEqual(len(self.created), 2)
+        self.assertEqual([device for action, device in self.actions if action == "delete"], self.created)
+
+    def test_bad_bundle_is_not_retried(self):
+        self.install_error = "Invalid signature"
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.prepare()
+        self.assertEqual(self.created, ["owned-0"])
+        self.assertEqual(self.actions[-1], ("delete", "owned-0"))
+
+
+if __name__ == "__main__":
+    unittest.main()

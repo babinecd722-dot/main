@@ -30,17 +30,60 @@ def checked_compile(command, **kwargs):
     return result
 
 
-def boot_uikit_simulator(device_id: str) -> None:
-    command = ["xcrun", "simctl", "bootstatus", device_id, "-b"]
-    try:
-        checked_compile(command, timeout=240)
-    except subprocess.TimeoutExpired as failure:
-        for output in (failure.stdout, failure.stderr):
-            if output:
-                print(output.decode(errors="replace") if isinstance(output, bytes) else output, flush=True)
-        print("UIKit simulator boot timed out; restarting the owned device once", flush=True)
-        subprocess.run(["xcrun", "simctl", "shutdown", device_id], check=False, timeout=30)
-        checked_compile(command, timeout=240)
+def delete_uikit_simulator(device_id: str) -> None:
+    """Best-effort teardown of a device created by this check only."""
+    for action in ("shutdown", "delete"):
+        try:
+            result = subprocess.run(["xcrun", "simctl", action, device_id],
+                                    capture_output=True, text=True, timeout=30)
+            if action == "delete" and result.returncode:
+                print("Could not delete owned UIKit simulator: " + result.stderr, flush=True)
+        except (OSError, subprocess.TimeoutExpired) as failure:
+            print(f"UIKit simulator {action}: {failure}", flush=True)
+
+
+def prepare_uikit_simulator(name, device_type, runtime, app, bundle_id):
+    """Retry infrastructure failures only, before any UIKit test can start."""
+    for attempt in range(2):
+        device_id = subprocess.check_output(
+            ["xcrun", "simctl", "create", name, device_type, runtime], text=True, timeout=60
+        ).strip()
+        if not device_id:
+            raise RuntimeError("simctl create returned an empty device id")
+        print("Owned UIKit simulator: " + device_id, flush=True)
+        ready = False
+        try:
+            # bootstatus can exit zero even when data migration failed (run 945).
+            boot = checked_compile(["xcrun", "simctl", "bootstatus", device_id, "-b"], timeout=240)
+            if "Data Migration Failed" in (boot.stdout + boot.stderr):
+                raise RuntimeError("UIKit simulator boot: Data Migration Failed")
+            devices = json.loads(subprocess.check_output(
+                ["xcrun", "simctl", "list", "devices", "--json"], text=True, timeout=30
+            ))["devices"]
+            state = next((item["state"] for item in devices.get(runtime, [])
+                          if item["udid"] == device_id), "missing")
+            if state != "Booted":
+                raise RuntimeError(f"UIKit simulator state after boot: {state}")
+            checked_compile(["xcrun", "simctl", "install", device_id, str(app)], timeout=120)
+            container = checked_compile(
+                ["xcrun", "simctl", "get_app_container", device_id, bundle_id, "data"], timeout=30
+            ).stdout.strip()
+            if not container:
+                raise RuntimeError("UIKit test data container is missing")
+            ready = True
+            return device_id, container
+        except (RuntimeError, subprocess.TimeoutExpired, subprocess.CalledProcessError) as failure:
+            if isinstance(failure, subprocess.CalledProcessError):
+                # A bundle or signing error must still fail immediately.
+                detail = (failure.stdout or "") + (failure.stderr or "")
+                if "Data Migration Failed" not in detail and "current state: Shutdown" not in detail:
+                    raise
+            if attempt:
+                raise
+            print(f"UIKit simulator setup failed ({failure}). Retrying on a fresh device.", flush=True)
+        finally:
+            if not ready:
+                delete_uikit_simulator(device_id)
 
 
 def simulator_failure_diagnostics(device_id: str, since: float) -> None:
@@ -283,11 +326,8 @@ def main():
             if not device_type:
                 types = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devicetypes", "--json"], text=True))["devicetypes"]
                 device_type = next(item["identifier"] for item in types if item["name"] == device["name"])
-            # Own the test device, and boot it only once compilation is finished.
-            # A shared phone can be shut down externally while the large fixture
-            # is compiling, leaving its launcher disconnected from the app.
-            device["udid"] = subprocess.check_output(["xcrun", "simctl", "create", "AorusUIKit-" + work.name, device_type, device["aorusRuntime"]], text=True).strip()
-            print("Owned UIKit simulator: " + device["udid"], flush=True)
+            # Never shut down a shared simulator from the runner's device list.
+            device_id = None
             try:
                 simulator_sdk = subprocess.check_output(["xcrun", "--sdk", "iphonesimulator", "--show-sdk-path"], text=True).strip()
                 app = work / "PluginIconTests.app"
@@ -328,9 +368,9 @@ def main():
                 subprocess.run(["xcrun", "clang", "-fobjc-arc", "-Werror", "-I", str(signal_root), "-isysroot", simulator_sdk, "-target", platform.machine() + "-apple-ios15.0-simulator", "-c", str(draft_transition), "-o", str(draft_transition_object)], check=True)
                 checked_compile(common + ["-parse-as-library", "-sdk", simulator_sdk, "-target", platform.machine() + "-apple-ios15.0-simulator", str(stub), str(renderer), str(swiftui), str(toolbar), str(navigation), str(theme), str(tabs), str(avatar_dismiss), str(profile_transition), str(share_preview), str(ai_message_layout), str(username_keyboard), str(classic_interaction), str(light_page), str(tab_model), str(tab_identity), str(rgb), str(bubbles), str(quotes), str(countdown), str(badges), str(classic), str(args.repo / "scripts/tests/AorusClassicUIKitTests.swift"), str(args.repo / "scripts/tests/AorusMediaDraftUIKitTests.swift"), str(editor_object), str(draft_transition_object), *signal_objects, str(args.repo / "scripts/tests/AorusBadgeMetricsTests.swift"), str(args.repo / "scripts/tests/AorusRoundVideoUIKitTests.swift"), str(args.repo / "scripts/tests/AorusBubbleBitmapUIKitTests.swift"), str(args.repo / "scripts/tests/AorusRGBUIKitTests.swift"), str(args.repo / "scripts/tests/AorusPluginIconsUIKitTests.swift"), str(interface_controls), str(personal_badge), str(personal_name), str(swipe_row), str(grouped_table), str(entitlement), str(args.repo / "scripts/tests/AorusInterfaceControlsUIKitTests.swift"), "-o", str(executable)], env=simulator_environment)
                 subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
-                boot_uikit_simulator(device["udid"])
-                subprocess.run(["xcrun", "simctl", "install", device["udid"], str(app)], check=True)
-                data_container = subprocess.run(["xcrun", "simctl", "get_app_container", device["udid"], bundle_id, "data"], capture_output=True, text=True, check=True).stdout.strip()
+                device_id, data_container = prepare_uikit_simulator(
+                    "AorusUIKit-" + work.name, device_type, device["aorusRuntime"], app, bundle_id
+                )
                 completion_path = Path(data_container) / "Documents/uikit-tests-completed.json"
                 launched_at = time.time()
                 try:
@@ -339,7 +379,7 @@ def main():
                     for attempt in range(2):
                         completion_path.unlink(missing_ok=True)
                         try:
-                            result = subprocess.run(["xcrun", "simctl", "launch", "--console", "--terminate-running-process", device["udid"], bundle_id], capture_output=True, text=True, timeout=120)
+                            result = subprocess.run(["xcrun", "simctl", "launch", "--console", "--terminate-running-process", device_id, bundle_id], capture_output=True, text=True, timeout=120)
                             break
                         except subprocess.TimeoutExpired as failure:
                             outputs = [output.decode(errors="replace") if isinstance(output, bytes) else output for output in [failure.stdout, failure.stderr] if output]
@@ -357,7 +397,7 @@ def main():
                             if started or attempt == 1:
                                 raise
                             print("The simulator did not start the UIKit test application; launching it again", flush=True)
-                            subprocess.run(["xcrun", "simctl", "terminate", device["udid"], bundle_id], check=False)
+                            subprocess.run(["xcrun", "simctl", "terminate", device_id, bundle_id], check=False)
                     print(result.stdout, end="", flush=True)
                     print(result.stderr, end="", flush=True)
                     print("UIKit simulator launcher exit status: " + str(result.returncode), flush=True)
@@ -388,21 +428,13 @@ def main():
                     print("UIKit icon resolver verified: " + str(completion["checks"]) + " assertions; native theme: " + str(completion["themeChecks"]), flush=True)
                 except Exception as failure:
                     annotate_failure("UIKit application failure", str(failure)[-16000:])
-                    simulator_failure_diagnostics(device["udid"], launched_at)
+                    simulator_failure_diagnostics(device_id, launched_at)
                     raise
                 finally:
-                    subprocess.run(["xcrun", "simctl", "uninstall", device["udid"], bundle_id], check=False)
+                    subprocess.run(["xcrun", "simctl", "uninstall", device_id, bundle_id], check=False)
             finally:
-                # Teardown must not overwrite an assertion/launch/boot failure.
-                # The device may already be shut down; delete only our device.
-                try:
-                    subprocess.run(["xcrun", "simctl", "shutdown", device["udid"]], check=False, timeout=30)
-                    cleanup = subprocess.run(["xcrun", "simctl", "delete", device["udid"]], capture_output=True, text=True, check=False, timeout=30)
-                    if cleanup.returncode:
-                        print("Could not delete owned UIKit simulator: " + cleanup.stderr, flush=True)
-                except (OSError, subprocess.TimeoutExpired) as cleanup_failure:
-                    print("UIKit simulator teardown: " + str(cleanup_failure), flush=True)
-
+                if device_id is not None:
+                    delete_uikit_simulator(device_id)
 
 
 if __name__ == "__main__":
