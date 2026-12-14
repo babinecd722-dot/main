@@ -1375,6 +1375,7 @@ jobs:
           /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Aorusgram" "$PLIST" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Set :CFBundleName Aorusgram" "$PLIST" 2>/dev/null || true
           python3 aorusgram/scripts/verify_aorus_branding.py telegram-ios
+          python3 aorusgram/scripts/tests/test_share_extension.py
 
       - name: Native GRAM contract preflight
         run: python3 aorusgram/scripts/fake_gram_check.py aorusgram --telegram-source telegram-ios
@@ -1548,16 +1549,16 @@ jobs:
           # 2. Unsigned device IPA — inject Bazel flags into BazelCommandLine.__init__ so every
           #    `bazel build` sees them. (A second replace on invoke_build() was fragile: upstream
           #    line numbers / duplicate matches could skip appending — CI then omitted
-          #    disable_legacy_signing while still adding disableExtensions.)
+          #    disable_legacy_signing while still adding aorusShareOnly.)
           # Upstream Make.py gained extra comments after common_args = [ — match only the opener.
           ca_opener = "        self.common_args = [\n"
           ca_flags = (
               "            # CI: unsigned iphoneos artifact (rules_apple disable_legacy_signing).\n"
               "            '--features=disable_legacy_signing',\n"
-              "            '--//Telegram:disableExtensions',\n"
+              "            '--//Telegram:aorusShareOnly',\n"
               "            '--//Telegram:disableProvisioningProfiles',\n"
           )
-          if "disable_legacy_signing" in t and "'--//Telegram:disableExtensions'" in t:
+          if "disable_legacy_signing" in t and "'--//Telegram:aorusShareOnly'" in t:
               print('Make.py: CI signing flags already present')
           elif ca_opener in t:
               t = t.replace(ca_opener, ca_opener + ca_flags, 1)
@@ -1592,8 +1593,8 @@ jobs:
           t = open("build-system/Make/Make.py", encoding="utf-8", errors="replace").read()
           assert "'--features=disable_legacy_signing'," in t, \
               "Make.py: disable_legacy_signing not in common_args"
-          assert "'--//Telegram:disableExtensions'," in t, \
-              "Make.py: disableExtensions not in common_args"
+          assert "'--//Telegram:aorusShareOnly'," in t, \
+              "Make.py: aorusShareOnly not in common_args"
           assert "'--//Telegram:disableProvisioningProfiles'," in t, \
               "Make.py: disableProvisioningProfiles not in common_args"
           assert "_ps = _os.environ.get('RUNNER_TEMP'" in t, \
@@ -1782,7 +1783,7 @@ jobs:
           fi
           rm -f "$PROBE"
 
-      - name: Build release_arm64 (device, no extensions; unsigned via disable_legacy_signing)
+      - name: Build release_arm64 (device, native Share extension, unsigned via disable_legacy_signing)
         working-directory: telegram-ios
         run: |
           echo "=== Python version ==="

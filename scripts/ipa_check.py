@@ -24,9 +24,60 @@ def read_application(archive):
     return app_root, info, executable_entry
 
 
+SHARE_TYPES = ("public.file-url", "public.data", "public.image", "public.movie",
+               "public.audio", "public.text", "public.url", "public.vcard", "com.apple.pkpass")
+
+
+def share_executable(archive, app_root, info):
+    names = archive.namelist()
+    prefix = app_root + "/PlugIns/"
+    plists = [name for name in names if name.startswith(prefix) and name.endswith(".appex/Info.plist")
+              and name[len(prefix):].count("/") == 1]
+    if len(plists) != 1:
+        raise RuntimeError("Sideload IPA must contain exactly one Share extension")
+    share = plistlib.loads(archive.read(plists[0]))
+    if (share.get("CFBundleIdentifier") != info["CFBundleIdentifier"] + ".Share"
+            or share.get("CFBundlePackageType") != "XPC!"
+            or share.get("CFBundleDisplayName", "").lower() != "aorusgram"
+            or any(share.get(key) != info[key] for key in ("CFBundleVersion", "CFBundleShortVersionString"))):
+        raise RuntimeError("Share extension identity, display name or version mismatch")
+    extension = share.get("NSExtension", {})
+    attributes = extension.get("NSExtensionAttributes", {})
+    if (extension.get("NSExtensionPointIdentifier") != "com.apple.share-services"
+            or extension.get("NSExtensionPrincipalClass") != "ShareRootController"
+            or "INSendMessageIntent" not in attributes.get("IntentsSupported", [])):
+        raise RuntimeError("Missing native Telegram Share controller or messaging intent")
+    predicate = attributes.get("NSExtensionActivationRule")
+    if not isinstance(predicate, str) or any(f'UTI-CONFORMS-TO "{uti}"' not in predicate for uti in SHARE_TYPES):
+        raise RuntimeError("Incomplete Share activation rule")
+    name = share.get("CFBundleExecutable")
+    if not isinstance(name, str) or Path(name).name != name or name in ("", ".", ".."):
+        raise RuntimeError("Invalid Share executable name")
+    entry = plists[0].rsplit("/", 1)[0] + "/" + name
+    if names.count(entry) != 1:
+        raise RuntimeError("Missing or duplicate Share executable")
+    with archive.open(entry) as binary:
+        if binary.read(16)[12:16] != struct.pack("<I", 2):  # MH_EXECUTE
+            raise RuntimeError("Invalid Share Mach-O executable")
+    return entry
+
+
+def verify_native_sharing(info):
+    for capability in ("PhotoLibrary", "PhotoLibraryAdd", "Camera", "Microphone", "Contacts", "FaceID"):
+        key = f"NS{capability}UsageDescription"
+        if not info.get(key, "").strip():
+            raise RuntimeError(f"Missing {key}")
+    if "INSendMessageIntent" not in info.get("NSUserActivityTypes", []):
+        raise RuntimeError("Missing host messaging activity")
+    if info.get("UIFileSharingEnabled"):
+        raise RuntimeError("Share extension must not expose the app's Documents directory")
+
+
 def application_binaries(archive, app_root, executable):
     entries = [executable]
     names = archive.namelist()
+    if any(name.startswith(app_root + "/PlugIns/") and ".appex/" in name for name in names):
+        entries.append(share_executable(archive, app_root, plistlib.loads(archive.read(app_root + "/Info.plist"))))
     for framework in ("TelegramCoreFramework", "TelegramUIFramework"):
         entry = f"{app_root}/Frameworks/{framework}.framework/{framework}"
         count = names.count(entry)
@@ -156,6 +207,8 @@ def main():
         app_root, info, executable = read_application(archive)
         if info["CFBundleIdentifier"] != "com.aorusgram" or str(info["CFBundleVersion"]) != args.build:
             raise RuntimeError("IPA identity or build number does not match this build")
+        verify_native_sharing(info)
+        share = share_executable(archive, app_root, info)
         font = app_root + "/Benzin-Bold.ttf"
         expected_font = Path(__file__).resolve().parent.parent / "AorusGram/Resources/Fonts/Benzin-Bold.ttf"
         if font not in archive.namelist() or archive.read(font) != expected_font.read_bytes():
@@ -176,7 +229,9 @@ def main():
             "AorusMaxWallpaperDark.jpg", "AorusMaxWallpaperLight.jpg", "AorusMaxAppIconPreview.png",
             "AorusMaxSentMessage.aiff", "AorusMaxMessageIn.m4a", "AorusMaxVoStart.m4a",
             "AorusMaxDialTone.m4a", "AorusMaxReconnect.m4a", "AorusMaxBusy.m4a", "AorusMaxCallEnd.m4a",
-            "MaxIcon@2x.png", "MaxIcon@3x.png",
+            "MaxIcon@2x.png", "MaxIcon@3x.png", "MaxIconIpad.png", "MaxIconIpad@2x.png",
+            "MaxIconLargeIpad@2x.png", "MaxIconNotificationIcon.png",
+            "MaxIconNotificationIcon@2x.png", "MaxIconNotificationIcon@3x.png",
         ):
             if app_root + "/" + resource not in archive.namelist():
                 raise RuntimeError("IPA must embed the MAXimal interface's " + resource + " in the main bundle")
@@ -197,6 +252,7 @@ def main():
         "build": args.build,
         "version": info["CFBundleShortVersionString"],
         "bundle": info["CFBundleIdentifier"],
+        "share_extension": share,
         "architecture": "arm64",
         "crc": "passed",
         "symbols": symbol_counts,

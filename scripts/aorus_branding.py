@@ -33790,6 +33790,8 @@ def main() -> None:
     patch_session_file_type(tg)
     from aorus_settings_file_type import patch_settings_file_type
     patch_settings_file_type(tg)
+    from aorus_share_extension import patch_share_extension
+    patch_share_extension(tg)
     patch_info_plist_face_id(tg)
     patch_info_plist_strings_only(tg)
     patch_localizable_strings_safe(tg)
