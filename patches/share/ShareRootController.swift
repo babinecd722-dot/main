@@ -112,6 +112,8 @@ final class ShareRootController: UIViewController {
     private var cancelled = false
     private var pending: AorusSharePacket?
     private var changeCount: Int?
+    private var prepared: [AorusSharePacket.Item] = []
+    private let processing = DispatchQueue(label: "Aorusgram.Share.Preparation", qos: .userInitiated)
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -156,24 +158,33 @@ final class ShareRootController: UIViewController {
         let inputs = extensionContext?.inputItems.compactMap { $0 as? NSExtensionItem } ?? []
         let providers = inputs.flatMap { $0.attachments ?? [] }
         guard !providers.isEmpty else { failed(); return }
-        read(providers[...], items: [])
+        prepared.removeAll(keepingCapacity: true)
+        prepared.reserveCapacity(providers.count)
+        read(providers[...])
     }
 
-    private func read(_ remaining: ArraySlice<NSItemProvider>, items: [AorusSharePacket.Item]) {
+    private func read(_ remaining: ArraySlice<NSItemProvider>) {
         guard !cancelled else { return }
         if let provider = remaining.first {
-            ShareInput.load(provider) { [weak self] result in
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, !self.cancelled else { return }
-                    switch result {
-                    case let .success(item): self.read(remaining.dropFirst(), items: items + [item])
-                    case .failure: self.failed()
+            ShareInput.load(provider) { [weak self, processing] result in
+                processing.async { [weak self] in
+                    let next = result.map(AorusSharePhoto.prepare)
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, !self.cancelled else { return }
+                        switch next {
+                        case let .success(item):
+                            self.prepared.append(item)
+                            self.read(remaining.dropFirst())
+                        case .failure: self.failed()
+                        }
                     }
                 }
             }
             return
         }
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        let items = prepared
+        prepared = []
+        processing.async { [weak self] in
             let packet = AorusSharePacket()
             let data = try? packet.encode(items)
             DispatchQueue.main.async { [weak self] in
@@ -215,6 +226,7 @@ final class ShareRootController: UIViewController {
     }
 
     private func failed() {
+        prepared = []
         spinner.stopAnimating()
         message.text = russian ? "Не удалось передать вложения в Aorusgram. Повторите попытку или прикрепите файл в чате." : "Could not share to Aorusgram. Try again or attach the file in the chat."
         retry.isHidden = false
@@ -222,6 +234,7 @@ final class ShareRootController: UIViewController {
 
     @objc private func close() {
         cancelled = true
+        prepared = []
         let board = UIPasteboard.general
         if let pending, board.changeCount == changeCount, board.contains(pasteboardTypes: [pending.pasteboardType]) {
             board.items = []

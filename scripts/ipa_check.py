@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Validate the release IPA before it is uploaded, on the runner that built it."""
 import argparse
+import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -73,6 +74,16 @@ def verify_native_sharing(info):
         raise RuntimeError("Missing host messaging activity")
     if info.get("UIFileSharingEnabled"):
         raise RuntimeError("Share extension must not expose the app's Documents directory")
+
+
+def verify_share_animations(archive, app_root):
+    for name in ("ShareProgress", "ShareDone"):
+        entry = f"{app_root}/{name}.tgs"
+        if archive.namelist().count(entry) != 1:
+            raise RuntimeError(f"Missing or duplicate native share animation: {name}")
+        animation = json.loads(gzip.decompress(archive.read(entry)))
+        if not animation.get("layers") or animation.get("fr", 0) <= 0 or animation.get("op", 0) <= animation.get("ip", 0):
+            raise RuntimeError(f"Empty native share animation: {name}")
 
 
 def application_binaries(archive, app_root, executable):
@@ -210,6 +221,7 @@ def main():
         if info["CFBundleIdentifier"] != "com.aorusgram" or str(info["CFBundleVersion"]) != args.build:
             raise RuntimeError("IPA identity or build number does not match this build")
         verify_native_sharing(info)
+        verify_share_animations(archive, app_root)
         share = share_executable(archive, app_root, info)
         font = app_root + "/Benzin-Bold.ttf"
         expected_font = Path(__file__).resolve().parent.parent / "AorusGram/Resources/Fonts/Benzin-Bold.ttf"

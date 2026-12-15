@@ -5,16 +5,22 @@ import CryptoKit
 struct AorusSharePacket {
     enum Failure: Error { case invalid, expired, unsupported }
     enum Kind: String, Codable { case file, photo, video, text }
+    struct PhotoSize: Codable, Equatable {
+        let width: Int
+        let height: Int
+    }
     struct Item {
         let name: String
         let kind: Kind
         let data: Data
+        var preparedPhoto: PhotoSize? = nil
     }
 
     private struct Header: Codable {
         let name: String
         let kind: Kind
         let size: Int
+        let preparedPhoto: PhotoSize?
     }
 
     private static let prefix = "aorusgram://handoff/v1#"
@@ -63,8 +69,14 @@ struct AorusSharePacket {
         return Data("Aorusgram-v1/\(Int(expires.timeIntervalSince1970))/\(ordinal)".utf8)
     }
 
-    // File-backed ciphertext keeps the extension from assembling a second copy of every file in RAM.
-    private static func mappedFile(_ write: (FileHandle) throws -> Void) throws -> Data {
+    // Avoid file creation for typical screenshots, photos and text. Keep the RAM
+    // budget per transfer, not per attachment, so a large album remains file-backed.
+    private static func collect(inMemory: Bool, _ write: (_ append: (Data) throws -> Void) throws -> Void) throws -> Data {
+        if inMemory {
+            var data = Data()
+            try write { data.append($0) }
+            return data
+        }
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         var options: Data.WritingOptions = .withoutOverwriting
         #if os(iOS)
@@ -74,32 +86,33 @@ struct AorusSharePacket {
         defer { try? FileManager.default.removeItem(at: path) }
         let handle = try FileHandle(forWritingTo: path)
         defer { try? handle.close() }
-        try write(handle)
+        try write { try handle.write(contentsOf: $0) }
         return try Data(contentsOf: path, options: .alwaysMapped)
     }
 
     func encode(_ items: [Item]) throws -> Data {
         guard !items.isEmpty else { throw Failure.invalid }
-        let headers = items.map { Header(name: $0.name, kind: $0.kind, size: $0.data.count) }
+        let headers = items.map { Header(name: $0.name, kind: $0.kind, size: $0.data.count, preparedPhoto: $0.preparedPhoto) }
         let manifest = try JSONEncoder().encode(headers)
         guard manifest.count <= Self.chunk else { throw Failure.invalid }
         let key = self.key
-        return try Self.mappedFile { file in
+        let size = headers.reduce(manifest.count) { $0 + $1.size }
+        return try Self.collect(inMemory: size <= Self.chunk) { append in
             var ordinal = 0
             func record(_ bytes: Data) throws {
                 guard let sealed = try AES.GCM.seal(bytes, using: key, authenticating: aad(ordinal)).combined else {
                     throw Failure.invalid
                 }
                 var length = UInt32(sealed.count).bigEndian
-                try withUnsafeBytes(of: &length) { try file.write(contentsOf: Data($0)) }
-                try file.write(contentsOf: sealed)
+                try withUnsafeBytes(of: &length) { try append(Data($0)) }
+                try append(sealed)
                 ordinal += 1
             }
             try record(manifest)
             for item in items {
-                for start in stride(from: 0, to: item.data.count, by: Self.chunk) {
+                for start in stride(from: item.data.startIndex, to: item.data.endIndex, by: Self.chunk) {
                     try autoreleasepool {
-                        try record(item.data.subdata(in: start ..< min(start + Self.chunk, item.data.count)))
+                        try record(item.data[start ..< min(start + Self.chunk, item.data.endIndex)])
                     }
                 }
             }
@@ -130,18 +143,22 @@ struct AorusSharePacket {
                   !header.name.isEmpty, header.name != ".", header.name != "..",
                   !header.name.contains("/"), !header.name.contains("\\"),
                   header.name.rangeOfCharacter(from: .controlCharacters) == nil else { throw Failure.invalid }
-            let data = try Self.mappedFile { file in
+            if let size = header.preparedPhoto {
+                guard header.kind == .photo, header.size > 0, (1...1280).contains(size.width),
+                      (1...1280).contains(size.height) else { throw Failure.invalid }
+            }
+            let data = try Self.collect(inMemory: bytes.count <= Self.chunk) { append in
                 var remaining = header.size
                 while remaining > 0 {
                     try autoreleasepool {
                         let chunk = try record()
                         guard chunk.count == min(remaining, Self.chunk) else { throw Failure.invalid }
-                        try file.write(contentsOf: chunk)
+                        try append(chunk)
                         remaining -= chunk.count
                     }
                 }
             }
-            result.append(Item(name: header.name, kind: header.kind, data: data))
+            result.append(Item(name: header.name, kind: header.kind, data: data, preparedPhoto: header.preparedPhoto))
         }
         guard cursor == bytes.endIndex else { throw Failure.invalid }
         return result

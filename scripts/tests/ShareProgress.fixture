@@ -1,0 +1,93 @@
+// Run the installed ShareScreen callbacks with observable stand-ins for the
+// window, animation and clock. The sheet's own branching is inserted below.
+enum ShareControllerExternalStatus { case preparing(Bool), progress(Float), done }
+enum ShareLoadingState: Equatable { case preparing, progress(Float), done }
+enum Subject { case fromExternal(Int), messages }
+struct Presentation { let theme = 1, strings = 2 }
+struct PresentationData { func with(_ f: (Presentation) -> Presentation) -> Presentation { f(Presentation()) } }
+struct Shared { let currentPresentationData = PresentationData() }
+struct Context { let sharedContext = Shared() }
+protocol ShareControllerEnvironment {}
+struct ShareControllerAppEnvironment: ShareControllerEnvironment { let sharedContext: Shared }
+struct Configuration { let environment: ShareControllerEnvironment }
+class Node { var state = ShareLoadingState.preparing }
+final class ShareLoadingContainerNode: Node {}
+final class ShareProlongedLoadingContainerNode: Node {
+    let completionDuration = 3.0
+    var displaysProgress: Bool
+    init(theme: Int, strings: Int, forceNativeAppearance: Bool, environment: ShareControllerEnvironment, displaysProgress: Bool) {
+        precondition(forceNativeAppearance)
+        self.displaysProgress = displaysProgress
+    }
+    func setDisplaysProgress(_ value: Bool, animated: Bool) { displaysProgress = value }
+}
+final class Sender { var isSending = false; var updated: (() -> Void)? }
+final class Model { var layouts = 0; func changed(animated: Bool = false) { layouts += 1 } }
+struct HapticFeedback { func success() {} }
+struct Queue {
+    static func mainQueue() -> Queue { Queue() }
+    func after(_ seconds: Double, _ body: () -> Void) { body() }
+}
+enum NoError {}
+struct Signal<T, E> {
+    static func complete() -> Self { Self() }
+    func start(completed: @escaping () -> Void) -> () -> Void { completed }
+}
+infix operator |>
+func |> (lhs: Signal<Never, NoError>, rhs: Double) -> Signal<Never, NoError> { lhs }
+func delay(_ value: Double, queue: Queue) -> Double { value }
+final class Pending {
+    var count = 0
+    var fire: (() -> Void)?
+    func set(_ callback: @escaping () -> Void) { count += 1; fire = callback }
+}
+final class Screen {
+    let sender = Sender(), context = Context(), model = Model(), completionDisposable = Pending()
+    var subject = Subject.fromExternal(1)
+    var isClosing = false, uploadCompleted = false
+    var externalConfiguration: Configuration?
+    var loadingNode: Node?
+    var caption = ""
+    var captureCaption: (() -> String)? = { "caption" }
+    var actionCompleted: (() -> Void)?
+    func endEditing() {}
+    func close() { isClosing = true }
+    init() {
+        // INSERT SENDER CALLBACK
+    }
+    func status(_ value: ShareControllerExternalStatus) { updateExternalStatus(value) }
+    // INSERT STATUS HANDLER
+}
+let sheet = Screen()
+sheet.sender.isSending = true
+sheet.sender.updated?()
+guard let first = sheet.loadingNode as? ShareProlongedLoadingContainerNode else { fatalError("missing feedback on tap") }
+precondition(!first.displaysProgress && sheet.caption == "caption")
+sheet.status(.preparing(true))
+precondition(first.displaysProgress && sheet.loadingNode === first)
+let before = sheet.model.layouts
+sheet.status(.progress(0.4))
+precondition(first.state == .progress(0.4) && sheet.model.layouts == before)
+// Error or a payment prompt restores the selection. The next try gets a fresh node.
+sheet.sender.isSending = false
+sheet.sender.updated?()
+precondition(sheet.loadingNode == nil && !sheet.isClosing)
+sheet.sender.isSending = true
+sheet.sender.updated?()
+sheet.status(.preparing(true))
+precondition(sheet.loadingNode !== first)
+sheet.status(.done)
+sheet.status(.done)
+sheet.status(.progress(0))
+precondition(sheet.loadingNode?.state == .done && sheet.completionDisposable.count == 1 && !sheet.isClosing)
+sheet.completionDisposable.fire?()
+precondition(sheet.isClosing)
+let cancelled = Screen()
+cancelled.close()
+cancelled.status(.done)
+precondition(cancelled.completionDisposable.count == 0)
+let ordinary = Screen()
+ordinary.subject = .messages
+ordinary.sender.isSending = true
+ordinary.sender.updated?()
+precondition(ordinary.loadingNode == nil)

@@ -75,6 +75,46 @@ def patch_context(source: str) -> str:
     return source
 
 
+SHARE_SCREEN = "submodules/TelegramUI/Components/ShareScreen/Sources/ShareScreen.swift"
+
+
+def patch_share_screen(source: str) -> str:
+    """Keep Telegram's in-app sheet lifecycle, including swipe dismissal.
+
+    The URL handoff uses .fromExternal inside the app. Telegram normally
+    receives those uploads in an embedded sheet owned by the iOS extension.
+    The embedded sheet delegates dismissal to iOS, so pretending to be an
+    extension here would leave the main window covered after completion.
+    """
+    edits = (
+        ("            if !self.sender.isSending { self.loadingNode = nil }",
+         """            if !self.sender.isSending {
+                self.loadingNode = nil
+            } else if self.externalConfiguration == nil, self.loadingNode == nil, case .fromExternal = self.subject {
+                // Give feedback while Telegram checks peer restrictions and paid messages.
+                self.updateExternalStatus(.preparing(false))
+                return
+            }"""),
+        ("        guard let configuration = self.externalConfiguration, !self.uploadCompleted else { return }",
+         """        guard !self.isClosing, !self.uploadCompleted else { return }
+        if case let .progress(value) = status, let node = self.loadingNode as? ShareProlongedLoadingContainerNode {
+            // The native node animates updates itself. Do not relayout the entire picker per packet.
+            node.state = .progress(value)
+            return
+        }"""),
+        ("            self.loadingNode = ShareProlongedLoadingContainerNode(theme: data.theme, strings: data.strings, forceNativeAppearance: true, environment: configuration.environment, displaysProgress: displaysProgress)",
+         """            let environment: ShareControllerEnvironment = self.externalConfiguration?.environment ?? ShareControllerAppEnvironment(sharedContext: self.context.sharedContext)
+            self.loadingNode = ShareProlongedLoadingContainerNode(theme: data.theme, strings: data.strings, forceNativeAppearance: true, environment: environment, displaysProgress: displaysProgress)"""),
+    )
+    for old, new in edits:
+        if source.count(new) == 1:
+            continue
+        if source.count(old) != 1:
+            raise RuntimeError(f"Telegram ShareScreen changed near {old.strip()}")
+        source = source.replace(old, new, 1)
+    return source
+
+
 # The generic provider gives us UTI identifiers, not MIME strings. Keep names
 # supplied by Files or third-party providers, including unknown extensions.
 DATA_PROVIDER = '''            NSString *identifier = UTTypeData.identifier;
@@ -174,6 +214,7 @@ def patch_provider(source: str) -> str:
 def patch_share_extension(tg: Path) -> None:
     for relative, patch in (
         ("Telegram/BUILD", patch_build),
+        (SHARE_SCREEN, patch_share_screen),
         ("submodules/TelegramUI/Sources/ApplicationContext.swift", patch_context),
         ("Telegram/Share/ShareRootController.swift", patch_controller),
         ("submodules/ShareItems/Impl/Sources/TGItemProviderSignals.m", patch_provider),
@@ -185,6 +226,7 @@ def patch_share_extension(tg: Path) -> None:
             path.write_text(result, encoding="utf-8")
     for folder, filename in (
         ("Telegram/Share", "AorusSharePacket.swift"),
+        ("Telegram/Share", "AorusSharePhoto.swift"),
         ("submodules/TelegramUI/Sources", "AorusSharePacket.swift"),
         ("submodules/TelegramUI/Sources", "AorusShareHandoff.swift"),
     ):

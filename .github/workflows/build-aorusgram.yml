@@ -1379,8 +1379,8 @@ jobs:
       - name: Verify Share extension URL handoff and MAX companion colors
         run: |
           python3 aorusgram/scripts/tests/test_share_extension.py
-          swiftc aorusgram/patches/share/AorusSharePacket.swift aorusgram/scripts/tests/AorusSharePacketTests.swift -o "$RUNNER_TEMP/aorus-share-test"
-          "$RUNNER_TEMP/aorus-share-test"
+          swiftc aorusgram/patches/share/AorusSharePacket.swift aorusgram/patches/share/AorusSharePhoto.swift aorusgram/scripts/tests/AorusSharePacketTests.swift -o "$RUNNER_TEMP/aorus-share-test"
+          "$RUNNER_TEMP/aorus-share-test" aorusgram/patches/alticons/MaxIcon.alticon/MaxIcon@2x.png
           xcrun --sdk iphoneos swiftc -typecheck -target arm64-apple-ios15.0 -warnings-as-errors telegram-ios/Telegram/Share/*.swift
 
       - name: Native GRAM contract preflight

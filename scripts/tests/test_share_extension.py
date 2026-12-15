@@ -2,14 +2,16 @@
 import io
 import plistlib
 import struct
+import subprocess
+import tempfile
 import sys
 import unittest
 import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from aorus_share_extension import patch_build, patch_context, patch_controller, patch_provider, FILES
-from ipa_check import SHARE_TYPES, application_binaries, share_executable, verify_native_sharing
+from aorus_share_extension import patch_build, patch_context, patch_controller, patch_provider, patch_share_screen, SHARE_SCREEN, FILES
+from ipa_check import SHARE_TYPES, application_binaries, share_executable, verify_native_sharing, verify_share_animations
 
 
 APP = "Payload/Telegram.app"
@@ -78,10 +80,11 @@ class ShareTests(unittest.TestCase):
         for symbol in ("PasscodeEnvironment", "forSecurityApplicationGroupIdentifier", "TelegramUI", "UserDefaults"):
             self.assertNotIn(symbol, controller)
         self.assertIn("app.open(packet.url", controller)
+        self.assertIn("result.map(AorusSharePhoto.prepare)", controller)
         self.assertIn(".localOnly: true", controller)
         self.assertIn(".expirationDate: packet.expires", controller)
         host = (FILES / "AorusShareHandoff.swift").read_text()
-        for token in ("lock.isCurrentlyLocked", "board.changeCount == revision", "makeShareScreen(",
+        for token in ("runOn(processing)", "scaledImageData", "scaledImageDimensions", "lock.isCurrentlyLocked", "board.changeCount == revision", "makeShareScreen(",
                       "ShareControllerSubject.fromExternal", "preparedShareItems(", "sentShareItems("):
             self.assertIn(token, host)
 
@@ -94,6 +97,34 @@ class ShareTests(unittest.TestCase):
             source = (ai / filename).read_text()
             self.assertNotIn("theme.list.itemAccentColor", source)
             self.assertIn("AorusAIPalette.accentColor(theme)", source)
+
+    def test_native_progress_callbacks(self):
+        path = Path("telegram-ios") / SHARE_SCREEN
+        if not path.is_file():
+            self.skipTest("Requires the prepared ShareScreen source")
+        from telegram13_list_check import block
+        source = path.read_text()
+        self.assertEqual(patch_share_screen(source), source)
+        fixture = Path(__file__).with_name("ShareProgress.fixture").read_text()
+        fixture = fixture.replace("// INSERT SENDER CALLBACK", block(source, "self.sender.updated = {"))
+        fixture = fixture.replace("// INSERT STATUS HANDLER", block(source, "private func updateExternalStatus("))
+        with tempfile.TemporaryDirectory() as folder:
+            swift = Path(folder) / "main.swift"
+            swift.write_text(fixture)
+            binary = Path(folder) / "share-progress"
+            subprocess.run(["swiftc", "-warnings-as-errors", str(swift), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=15)
+
+    def test_native_animation_resources(self):
+        resources = Path("telegram-ios/Telegram/Telegram-iOS/Resources")
+        if not resources.is_dir():
+            self.skipTest("Requires the prepared Telegram resources")
+        archive = self.archive()
+        with self.assertRaisesRegex(RuntimeError, "ShareProgress"):
+            verify_share_animations(archive, APP)
+        for asset in ("ShareProgress.tgs", "ShareDone.tgs"):
+            archive.write(resources / asset, APP + "/" + asset)
+        verify_share_animations(archive, APP)
 
     def test_prepared_sources(self):
         root = Path("telegram-ios")
