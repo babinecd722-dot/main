@@ -63,6 +63,8 @@ def share_executable(archive, app_root, info):
 
 
 def verify_native_sharing(info):
+    if not any("aorusgram" in entry.get("CFBundleURLSchemes", []) for entry in info.get("CFBundleURLTypes", [])):
+        raise RuntimeError("Missing aorusgram URL scheme for sharing")
     for capability in ("PhotoLibrary", "PhotoLibraryAdd", "Camera", "Microphone", "Contacts", "FaceID"):
         key = f"NS{capability}UsageDescription"
         if not info.get(key, "").strip():

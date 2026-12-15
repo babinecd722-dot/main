@@ -1,4 +1,4 @@
-"""Keep Telegram's native share target and account picker in the sideload IPA."""
+"""Route sideload shares through the host app and its native Telegram picker."""
 from pathlib import Path
 import re
 
@@ -35,82 +35,44 @@ def patch_build(source: str) -> str:
             raise RuntimeError(f"Telegram/BUILD share target changed near {anchor}")
         if replacement not in source:
             source = source.replace(anchor, replacement)
-    for start, end in (("app_groups_fragment =", 'name = "TelegramEntitlements"'),
-                       ('name = "ShareExtensionEntitlements"', 'name = "ShareExtension"')):
-        section = source[source.index(start):source.index(end)]
-        if ("<key>com.apple.security.application-groups</key>" not in section
-                or "<string>group.{telegram_bundle_id}</string>" not in section):
-            raise RuntimeError(f"Missing shared App Group in {start}")
-    return source
+    # Only the host accesses accounts. Leave its original container choice alone
+    # so upgrading this build never moves existing Telegram data.
+    start = source.index('swift_library(\n    name = "ShareExtensionLib",')
+    end = source.index("plist_fragment(", source.index('ios_extension(\n    name = "ShareExtension",', start))
+    target = source[start:end]
+    if 'name = "ShareExtensionEntitlements"' in target:
+        deps = target.index("    deps = [")
+        extension = target.index('ios_extension(\n    name = "ShareExtension",')
+        target = target[:deps] + ")\n\n" + target[extension:]
+        target = target.replace('    entitlements = ":ShareExtensionEntitlements.entitlements",\n', "")
+        target = target.replace('    frameworks = [\n        ":TelegramUIFramework"\n    ],\n', "")
+    if any(token in target for token in ("entitlements =", "application-groups", "TelegramUIFramework",
+                                          "//submodules/PasscodeCore", "ShareExtensionContext")):
+        raise RuntimeError("Share target must be independent from the account container")
+    return source[:start] + target + source[end:]
 
 
-# A sideload signer can rewrite both identifiers. Use the same identifier as
-# AppDelegate, even when the extension has more than one suffix component.
-SHARE_SETUP = r'''            let hostURL = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
-            let shareID = Bundle.main.bundleIdentifier ?? ""
-            let hostID = hostURL.pathExtension == "app" ? Bundle(url: hostURL)?.bundleIdentifier : nil
-            let fallbackID = shareID.hasSuffix(".Share") ? String(shareID.dropLast(".Share".count)) : nil
-            guard let baseAppBundleId = hostID ?? fallbackID, !baseAppBundleId.isEmpty else {
-                self.showSharingUnavailable()
-                return
-            }
-            let appGroupName = "group.\(baseAppBundleId)"
-            guard let appGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName) else {
-                self.showSharingUnavailable()
-                return
-            }
-            do {
-                try PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .appExtension))
-            } catch {
-                self.showSharingUnavailable()
-                return
-            }
-            let buildConfig = BuildConfig(baseAppBundleId: baseAppBundleId)
-            let languagesCategory = "ios"
-'''
-
-
-SHARE_ERROR = '''    private func showSharingUnavailable() {
-        let russian = Locale.preferredLanguages.first?.hasPrefix("ru") == true
-        self.view.backgroundColor = .systemBackground
-        let message = UILabel()
-        message.numberOfLines = 0
-        message.textAlignment = .center
-        message.font = .preferredFont(forTextStyle: .body)
-        message.adjustsFontForContentSizeCategory = true
-        message.text = russian
-            ? "Нет доступа к аккаунту Aorusgram. Проверьте, что при подписании приложения и расширения «Поделиться» указана одна и та же группа App Groups."
-            : "Cannot access your Aorusgram account. Check that the app and Share extension are signed with the same App Group."
-        let close = UIButton(type: .system)
-        close.setTitle(russian ? "Закрыть" : "Close", for: .normal)
-        close.addTarget(self, action: #selector(closeSharing), for: .touchUpInside)
-        let stack = UIStackView(arrangedSubviews: [message, close])
-        stack.axis = .vertical
-        stack.spacing = 16
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        self.view.addSubview(stack)
-        let margins = self.view.layoutMarginsGuide
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: margins.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: margins.trailingAnchor),
-            stack.centerYAnchor.constraint(equalTo: margins.centerYAnchor)
-        ])
-    }
-
-    @objc private func closeSharing() {
-        self.extensionContext?.cancelRequest(withError: CocoaError(.userCancelled))
-    }
-
-'''
+FILES = Path(__file__).resolve().parents[1] / "patches/share"
 
 
 def patch_controller(source: str) -> str:
-    if SHARE_SETUP in source and SHARE_ERROR in source:
-        return source
-    start = source.index("            let appBundleIdentifier = Bundle.main.bundleIdentifier!")
-    end = source.index("            let rootPath = appGroupUrl.path", start)
-    source = source[:start] + SHARE_SETUP + source[end:]
-    return source.replace("    override func loadView()", SHARE_ERROR + "    override func loadView()", 1)
+    if '@objc(ShareRootController)' not in source:
+        raise RuntimeError("Telegram Share principal class changed")
+    return (FILES / "ShareRootController.swift").read_text(encoding="utf-8")
+
+
+def patch_context(source: str) -> str:
+    for anchor, extra in (
+        ("    private var scheduledOpenExternalUrl: URL?",
+         "    private let aorusShareHandoff = AorusShareHandoff()"),
+        ("    func openUrl(_ url: URL, external: Bool = false) {",
+         "        if aorusShareHandoff.handle(url, in: self) { return }"),
+    ):
+        if source.count(anchor) != 1:
+            raise RuntimeError(f"Telegram URL routing changed near {anchor}")
+        if extra not in source:
+            source = source.replace(anchor, anchor + "\n" + extra)
+    return source
 
 
 # The generic provider gives us UTI identifiers, not MIME strings. Keep names
@@ -212,6 +174,7 @@ def patch_provider(source: str) -> str:
 def patch_share_extension(tg: Path) -> None:
     for relative, patch in (
         ("Telegram/BUILD", patch_build),
+        ("submodules/TelegramUI/Sources/ApplicationContext.swift", patch_context),
         ("Telegram/Share/ShareRootController.swift", patch_controller),
         ("submodules/ShareItems/Impl/Sources/TGItemProviderSignals.m", patch_provider),
     ):
@@ -220,4 +183,10 @@ def patch_share_extension(tg: Path) -> None:
         result = patch(source)
         if result != source:
             path.write_text(result, encoding="utf-8")
-    print("Enabled native Telegram sharing for sideload builds with aorusShareOnly")
+    for folder, filename in (
+        ("Telegram/Share", "AorusSharePacket.swift"),
+        ("submodules/TelegramUI/Sources", "AorusSharePacket.swift"),
+        ("submodules/TelegramUI/Sources", "AorusShareHandoff.swift"),
+    ):
+        (tg / folder / filename).write_bytes((FILES / filename).read_bytes())
+    print("Enabled URL handoff to Telegram sharing without a shared account container")

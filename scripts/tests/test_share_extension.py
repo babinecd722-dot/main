@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from aorus_share_extension import patch_build, patch_controller, patch_provider
+from aorus_share_extension import patch_build, patch_context, patch_controller, patch_provider, FILES
 from ipa_check import SHARE_TYPES, application_binaries, share_executable, verify_native_sharing
 
 
@@ -69,6 +69,32 @@ class ShareTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "activation"):
                 share_executable(self.archive(), APP, self.host)
 
+    def test_missing_handoff_scheme(self):
+        with self.assertRaisesRegex(RuntimeError, "URL scheme"):
+            verify_native_sharing(self.host)
+
+    def test_share_does_not_read_the_account(self):
+        controller = (FILES / "ShareRootController.swift").read_text()
+        for symbol in ("PasscodeEnvironment", "forSecurityApplicationGroupIdentifier", "TelegramUI", "UserDefaults"):
+            self.assertNotIn(symbol, controller)
+        self.assertIn("app.open(packet.url", controller)
+        self.assertIn(".localOnly: true", controller)
+        self.assertIn(".expirationDate: packet.expires", controller)
+        host = (FILES / "AorusShareHandoff.swift").read_text()
+        for token in ("lock.isCurrentlyLocked", "board.changeCount == revision", "makeShareScreen(",
+                      "ShareControllerSubject.fromExternal", "preparedShareItems(", "sentShareItems("):
+            self.assertIn(token, host)
+
+    def test_ai_max_accent(self):
+        ai = FILES.parent / "submodules/AorusGramUI/Sources/Features/AI"
+        design = (ai / "AorusAIDesign.swift").read_text()
+        self.assertIn("AorusMaxInterface.isEnabled ? AorusMaxInterface.accent : theme.list.itemAccentColor", design)
+        self.assertNotIn("aorusOriginalPresentationTheme(", design)
+        for filename in ("AorusAIControllers.swift", "AorusAIMention.swift", "AorusAIConversationShare.swift"):
+            source = (ai / filename).read_text()
+            self.assertNotIn("theme.list.itemAccentColor", source)
+            self.assertIn("AorusAIPalette.accentColor(theme)", source)
+
     def test_prepared_sources(self):
         root = Path("telegram-ios")
         if not root.exists():
@@ -76,7 +102,14 @@ class ShareTests(unittest.TestCase):
         build = (root / "Telegram/BUILD").read_text()
         self.assertEqual(patch_build(build), build)
         self.assertIn('":aorusShareOnlySetting": [":ShareExtension"]', build)
+        self.assertNotIn("ShareExtensionEntitlements", build)
+        for folder in ("Telegram/Share", "submodules/TelegramUI/Sources"):
+            self.assertEqual((root / folder / "AorusSharePacket.swift").read_bytes(),
+                             (FILES / "AorusSharePacket.swift").read_bytes())
+        self.assertEqual((root / "submodules/TelegramUI/Sources/AorusShareHandoff.swift").read_bytes(),
+                         (FILES / "AorusShareHandoff.swift").read_bytes())
         for rel, patch in (("Telegram/Share/ShareRootController.swift", patch_controller),
+                           ("submodules/TelegramUI/Sources/ApplicationContext.swift", patch_context),
                            ("submodules/ShareItems/Impl/Sources/TGItemProviderSignals.m", patch_provider)):
             source = (root / rel).read_text()
             self.assertEqual(patch(source), source)
@@ -86,7 +119,7 @@ class ShareTests(unittest.TestCase):
             xml = xml.replace("{telegram_bundle_id}", "com.aorusgram")
             return plistlib.loads(("<plist><dict>" + xml + "</dict></plist>").encode())
 
-        self.host = dict(fragment("TelegramInfoPlist"), **VERSION)
+        self.host = dict(fragment("TelegramInfoPlist"), **fragment("UrlTypesInfoPlist"), **VERSION)
         self.share = dict(fragment("ShareInfoPlist"), **fragment("AppNameInfoPlist"), **VERSION,
                           CFBundleExecutable="ShareExtension")
         verify_native_sharing(self.host)

@@ -21,7 +21,7 @@ struct AorusAIPDFStyle {
     let accent: UIColor
 
     init(theme: PresentationTheme) {
-        let accent = theme.list.itemAccentColor
+        let accent = AorusAIPalette.accentColor(theme)
         self.isDark = theme.overallDarkAppearance
         self.accent = accent
         if theme.overallDarkAppearance {
@@ -203,7 +203,9 @@ enum AorusAIConversationPDF {
         // template, it exports its own alpha rather than a rectangular tint mask. The generic
         // in-app glyph, tinted to the accent, is kept only as a fallback if the mark cannot
         // be decoded — that generic glyph was the "plain square" this export used to show.
-        let icon = AorusAIBrandLogo.image(dark: style.isDark)
+        let icon = AorusAIBrandLogo.image(dark: style.isDark).map { mark in
+            AorusMaxInterface.isEnabled ? rasterIcon(mark, color: style.accent) : mark
+        }
             ?? UIImage(bundleImageName: aorusAIMessageMenuIconName()).map { rasterIcon($0, color: style.accent) }
         return Content(pieces: pieces, style: style, icon: icon, wordmark: wordmark, title: title)
     }

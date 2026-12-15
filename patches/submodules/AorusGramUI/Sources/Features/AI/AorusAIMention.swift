@@ -41,7 +41,7 @@ enum AorusAIMentionRenderer {
     /// The colour the ring and the name are drawn in — Telegram's own accent, which is
     /// blue in every stock theme.
     static func accentColor(_ theme: PresentationTheme) -> UIColor {
-        return theme.list.itemAccentColor
+        return AorusAIPalette.accentColor(theme)
     }
 
     /// The one- or two-letter monogram shown until the photo arrives, and for peers who
@@ -400,6 +400,7 @@ final class AorusAIMentionAvatarCache {
         let signal = context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId))
         |> mapToSignal { [weak context] peer -> Signal<UIImage?, NoError> in
             guard let peer, let context else { return .single(nil) }
+            if AorusMaxInterface.isEnabled && peer.smallProfileImage == nil { return .single(nil) }
             return peerAvatarCompleteImage(
                 account: context.account,
                 peer: peer,

@@ -63,10 +63,14 @@ struct AorusAIPalette {
     /// Text and glyphs drawn on top of `accent`.
     var onAccent: UIColor
 
+    static func accentColor(_ theme: PresentationTheme) -> UIColor {
+        return AorusMaxInterface.isEnabled ? AorusMaxInterface.accent : theme.list.itemAccentColor
+    }
+
     static func resolve(_ theme: PresentationTheme) -> AorusAIPalette {
-        let baseTheme = AorusMaxInterface.isEnabled ? aorusOriginalPresentationTheme(theme) : theme
-        let list = baseTheme.list
-        let isDark = baseTheme.overallDarkAppearance
+        let accent = accentColor(theme)
+        let list = theme.list
+        let isDark = theme.overallDarkAppearance
         let label = list.itemPrimaryTextColor
         // The card colour has to be opaque, and `itemBlocksBackgroundColor` is not always
         // one. Interface 2.0 replaces it with a marker at 1/255 alpha — the settings lists
@@ -80,7 +84,7 @@ struct AorusAIPalette {
         // panel over content", which is exactly what these are, and Interface 2.0 leaves it
         // alone. On every ordinary theme the block colour is already opaque and this is not
         // reached, so nothing about them changes.
-        let elevated = AorusAIPalette.opaque(list.itemBlocksBackgroundColor, fallback: baseTheme.actionSheet.opaqueItemBackgroundColor)
+        let elevated = AorusAIPalette.opaque(list.itemBlocksBackgroundColor, fallback: theme.actionSheet.opaqueItemBackgroundColor)
         return AorusAIPalette(
             isDark: isDark,
             background: list.blocksBackgroundColor,
@@ -110,8 +114,8 @@ struct AorusAIPalette {
             label: label,
             secondary: list.itemSecondaryTextColor,
             tertiary: list.itemPlaceholderTextColor,
-            accent: list.itemAccentColor,
-            accentSoft: list.itemAccentColor.withAlphaComponent(isDark ? 0.18 : 0.12),
+            accent: accent,
+            accentSoft: accent.withAlphaComponent(isDark ? 0.18 : 0.12),
             // Telegram draws white on its accent everywhere — the compose button, the
             // selected check, the badge — so an answer sheet here does the same.
             onAccent: UIColor.white

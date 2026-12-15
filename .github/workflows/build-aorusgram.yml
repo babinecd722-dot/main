@@ -1375,7 +1375,13 @@ jobs:
           /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Aorusgram" "$PLIST" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Set :CFBundleName Aorusgram" "$PLIST" 2>/dev/null || true
           python3 aorusgram/scripts/verify_aorus_branding.py telegram-ios
+
+      - name: Verify Share extension URL handoff and MAX companion colors
+        run: |
           python3 aorusgram/scripts/tests/test_share_extension.py
+          swiftc aorusgram/patches/share/AorusSharePacket.swift aorusgram/scripts/tests/AorusSharePacketTests.swift -o "$RUNNER_TEMP/aorus-share-test"
+          "$RUNNER_TEMP/aorus-share-test"
+          xcrun --sdk iphoneos swiftc -typecheck -target arm64-apple-ios15.0 -warnings-as-errors telegram-ios/Telegram/Share/*.swift
 
       - name: Native GRAM contract preflight
         run: python3 aorusgram/scripts/fake_gram_check.py aorusgram --telegram-source telegram-ios
@@ -1650,11 +1656,12 @@ jobs:
                   'aps-environment': 'development',
                   'keychain-access-groups': [team + '.' + bundle_suffix, team + '.' + base],
                   'com.apple.developer.team-identifier': team,
-                  # plisttool checks ALL entitlement keys in the generated
-                  # entitlements file against the provisioning profile.
-                  # The Telegram BUILD template includes app-groups for all targets.
-                  'com.apple.security.application-groups': ['group.' + base],
               }
+              # The Share extension only opens the host. It has no shared storage.
+              if name == 'Share':
+                  entitlements['keychain-access-groups'] = [team + '.' + bundle_suffix]
+              else:
+                  entitlements['com.apple.security.application-groups'] = ['group.' + base]
               plist = {
                   'AppIDName': 'AorusGram',
                   'ApplicationIdentifierPrefix': [team],

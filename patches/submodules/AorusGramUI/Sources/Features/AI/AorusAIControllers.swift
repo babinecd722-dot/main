@@ -8031,7 +8031,7 @@ private final class AorusAIEntityChipView: UIControl {
         avatarNode.view.layer.borderColor = accent.cgColor
         // A peer that is not resolved yet still gets Telegram's own gradient letter
         // placeholder instead of an empty hole, so the chip never reads as broken.
-        avatarNode.setCustomLetters(AorusAIEntityChipView.letters(for: entity.displayName))
+        avatarNode.setCustomLetters(AorusAIEntityChipView.letters(for: entity.displayName), explicitColor: AorusMaxInterface.isEnabled ? .blue : nil)
         setNeedsLayout()
 
         if let rawPeerId = entity.peerId {
@@ -8069,7 +8069,11 @@ private final class AorusAIEntityChipView: UIControl {
         // would wipe it and bring the empty circle back.
         guard let peer = peer else { return }
         let size = CGSize(width: AorusAIEntityChipView.avatarSize, height: AorusAIEntityChipView.avatarSize)
-        avatarNode.setPeer(context: context, theme: theme, peer: peer, clipStyle: .round, synchronousLoad: false, displayDimensions: size)
+        if AorusMaxInterface.isEnabled && peer.smallProfileImage == nil {
+            avatarNode.setCustomLetters(AorusAIEntityChipView.letters(for: displayName(of: peer)), explicitColor: .blue)
+        } else {
+            avatarNode.setPeer(context: context, theme: theme, peer: peer, clipStyle: .round, synchronousLoad: false, displayDimensions: size)
+        }
         // `setPeer` only measures what the node was last told its size is, so a chip that
         // resolves its peer before the first layout pass needs the size restated.
         if avatarNode.bounds.width > 0.0 {
@@ -8131,7 +8135,7 @@ private final class AorusAIReferenceCard: UIView {
             collapse.priority = .required
             entityCollapse = collapse
         }
-        line.backgroundColor = theme.list.itemAccentColor
+        line.backgroundColor = AorusAIPalette.accentColor(theme)
         let quoteColor = theme.list.itemSecondaryTextColor
         label.textColor = quoteColor
         // A handle inside the quoted message is written as the person, like everywhere else.
@@ -8140,7 +8144,7 @@ private final class AorusAIReferenceCard: UIView {
                 text,
                 color: quoteColor,
                 font: aorusUIFont(13.0),
-                accent: theme.list.itemAccentColor
+                accent: AorusAIPalette.accentColor(theme)
             )
         }
         label.attributedText = quote(reference.text)
