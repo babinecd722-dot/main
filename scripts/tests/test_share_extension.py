@@ -122,14 +122,17 @@ class ShareTests(unittest.TestCase):
         self.assertIn("guard !contents.isEmpty else { return .fail(.generic) }", host)
 
     def test_max_chat_colors(self):
+        from aorus_feature_access import rewrite_preferences
         from telegram13_list_check import block
         relative = "submodules/Display/Source/AorusMaxInterface.swift"
         source = (FILES.parent / relative).read_text()
-        fixture = Path(__file__).with_name("MaxChatColors.fixture").read_text()
-        self.run_swift(fixture.replace("// INSERT APPEARANCE", block(source, "public static var appearance:")))
         root = Path("telegram-ios")
         if root.is_dir():
-            self.assertEqual(source, (root / relative).read_text())
+            # Branding routes MAX preference reads through the entitlement bridge.
+            # Verify the entire installed file and execute its actual palette below.
+            expected = "import AorusFeatureAccess\n" + rewrite_preferences(source)
+            source = (root / relative).read_text()
+            self.assertEqual(expected, source)
             presentation = root / "submodules/TelegramPresentationData/Sources"
             self.assertIn('panelControlColor: c("input.icons")', (presentation / "PresentationData.swift").read_text())
             resources = (presentation / "Resources/PresentationResourcesRootController.swift").read_text()
@@ -139,6 +142,8 @@ class ShareTests(unittest.TestCase):
             for key in ("Conversation_PinnedMessage", "Conversation_PinnedPreviousMessage", "PinnedList"):
                 lines = [line for line in pinned.splitlines() if key in line and "color:" in line.lower()]
                 self.assertTrue(lines and all("theme.chat.inputPanel.panelControlColor" in line for line in lines))
+        fixture = Path(__file__).with_name("MaxChatColors.fixture").read_text()
+        self.run_swift(fixture.replace("// INSERT APPEARANCE", block(source, "public static var appearance:")))
 
     def test_hosted_sheet(self):
         root = Path("telegram-ios")
