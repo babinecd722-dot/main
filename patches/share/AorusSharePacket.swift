@@ -90,13 +90,19 @@ struct AorusSharePacket {
         return try Data(contentsOf: path, options: .alwaysMapped)
     }
 
-    func encode(_ items: [Item]) throws -> Data {
+    func encode(_ items: [Item], progress: Progress? = nil, report: (Int) -> Void = { _ in }) throws -> Data {
         guard !items.isEmpty else { throw Failure.invalid }
         let headers = items.map { Header(name: $0.name, kind: $0.kind, size: $0.data.count, preparedPhoto: $0.preparedPhoto) }
         let manifest = try JSONEncoder().encode(headers)
         guard manifest.count <= Self.chunk else { throw Failure.invalid }
         let key = self.key
-        let size = headers.reduce(manifest.count) { $0 + $1.size }
+        let payloadSize = headers.reduce(0) { $0 + $1.size }
+        let size = payloadSize + manifest.count
+        progress?.totalUnitCount = Int64(payloadSize)
+        let started = ProcessInfo.processInfo.systemUptime
+        var lastUpdate = started
+        var lastPercent = -1
+        var completed = 0
         return try Self.collect(inMemory: size <= Self.chunk) { append in
             var ordinal = 0
             func record(_ bytes: Data) throws {
@@ -111,8 +117,24 @@ struct AorusSharePacket {
             try record(manifest)
             for item in items {
                 for start in stride(from: item.data.startIndex, to: item.data.endIndex, by: Self.chunk) {
+                    if progress?.isCancelled == true { throw CocoaError(.userCancelled) }
+                    let end = min(start + Self.chunk, item.data.endIndex)
                     try autoreleasepool {
-                        try record(item.data[start ..< min(start + Self.chunk, item.data.endIndex)])
+                        try record(item.data[start ..< end])
+                    }
+                    completed += end - start
+                    if let progress {
+                        progress.completedUnitCount = Int64(completed)
+                        // Keep instant shares quiet. This measures local work only.
+                        let now = ProcessInfo.processInfo.systemUptime
+                        if now - started >= 0.2 && now - lastUpdate >= 0.05 {
+                            let percent = Int(progress.fractionCompleted * 100)
+                            if percent != lastPercent {
+                                lastUpdate = now
+                                lastPercent = percent
+                                report(percent)
+                            }
+                        }
                     }
                 }
             }

@@ -76,6 +76,33 @@ def patch_context(source: str) -> str:
 
 
 SHARE_SCREEN = "submodules/TelegramUI/Components/ShareScreen/Sources/ShareScreen.swift"
+SHARE_BODY = "submodules/TelegramUI/Components/ShareScreen/Sources/ShareScreenExtension.swift"
+SHARE_COORDINATOR = "submodules/TelegramUI/Components/ShareScreen/Sources/ShareScreenSendCoordinator.swift"
+
+
+def patch_share_coordinator(source: str) -> str:
+    # The URL handoff always emits .done after sentShareItems succeeds. An
+    # upstream completion with no result must never look like a successful send.
+    old = "                if !didComplete { self?.externalStatusUpdated?(.done) }"
+    new = """                if !didComplete, let self, let peer = peers.first {
+                    self.fail(self.context.sharedContext.currentPresentationData.with { $0.strings.Login_UnknownError }, peer: peer)
+                }"""
+    if source.count(new) == 1:
+        return source
+    if source.count(old) != 1:
+        raise RuntimeError("Telegram external share completion changed")
+    return source.replace(old, new)
+
+
+def patch_share_body(source: str) -> str:
+    # A short recent-chats list must still fill the frame used by the status view.
+    old = "size = CGSize(width: availableSize.width, height: contentSize.height)"
+    new = "size = CGSize(width: availableSize.width, height: max(contentSize.height, component.loadingHeight))"
+    if source.count(new) == 1:
+        return source
+    if source.count(old) != 1:
+        raise RuntimeError("Telegram ShareScreen body layout changed")
+    return source.replace(old, new)
 
 
 def patch_share_screen(source: str) -> str:
@@ -87,6 +114,30 @@ def patch_share_screen(source: str) -> str:
     extension here would leave the main window covered after completion.
     """
     edits = (
+        ("    fileprivate var loadingNode: ASDisplayNode?",
+         """    fileprivate var loadingNode: ASDisplayNode?
+    fileprivate var isHostedExternalShare: Bool {
+        guard self.externalConfiguration == nil, case .fromExternal = self.subject else { return false }
+        return true
+    }"""),
+        ("            let height = isEmbedded ? availableSize.height : max(0.0, availableSize.height - environment.statusBarHeight - 10.0)",
+         """            let hostedShare = (controller() as? ShareScreen)?.isHostedExternalShare == true
+            let centeredSize: CGSize? = environment.presentsFloatingPanels ? CGSize(width: min(414.0, availableSize.width - 20.0), height: min(670.0, availableSize.height - 88.0)) : nil
+            let height = isEmbedded ? availableSize.height : max(0.0, availableSize.height - environment.statusBarHeight - 10.0)
+            // Keep the extension's viewport through selection, upload and confirmation.
+            // Keep the host's own top safe area, dimming, swipe and dismissal.
+            let hostedHeight = centeredSize?.height ?? height"""),
+        ("            let sheetDefaultHeight: CGFloat = loadingNode == nil ? min(540.0, height) : (loadingNode is ShareProlongedLoadingContainerNode ? 420.0 : 260.0)",
+         """            let sheetDefaultHeight: CGFloat = hostedShare ? hostedHeight : (loadingNode == nil ? min(540.0, height) : (loadingNode is ShareProlongedLoadingContainerNode ? 420.0 : 260.0))"""),
+        ("                slidesOutBottomItem: isEmbedded,", "                slidesOutBottomItem: isEmbedded || hostedShare,"),
+        ("ShareScreenContentComponent(model: model, height: height,",
+         "ShareScreenContentComponent(model: model, height: hostedShare ? hostedHeight : height,"),
+        ("loadingHeight: isEmbedded ? height : sheetDefaultHeight",
+         "loadingHeight: hostedShare ? hostedHeight : (loadingNode == nil ? 0.0 : (isEmbedded ? height : sheetDefaultHeight))"),
+        ("                bottomEdgeEffectColor: isEmbedded && selected.isEmpty && copyTitle == nil ? .clear : nil,",
+         "                bottomEdgeEffectColor: (isEmbedded || hostedShare) && selected.isEmpty && copyTitle == nil ? .clear : nil,"),
+        ("                centeredSize: environment.presentsFloatingPanels ? CGSize(width: min(414.0, availableSize.width - 20.0), height: min(670.0, availableSize.height - 88.0)) : nil,",
+         "                centeredSize: centeredSize,"),
         ("            if !self.sender.isSending { self.loadingNode = nil }",
          """            if !self.sender.isSending {
                 self.loadingNode = nil
@@ -105,6 +156,13 @@ def patch_share_screen(source: str) -> str:
         ("            self.loadingNode = ShareProlongedLoadingContainerNode(theme: data.theme, strings: data.strings, forceNativeAppearance: true, environment: configuration.environment, displaysProgress: displaysProgress)",
          """            let environment: ShareControllerEnvironment = self.externalConfiguration?.environment ?? ShareControllerAppEnvironment(sharedContext: self.context.sharedContext)
             self.loadingNode = ShareProlongedLoadingContainerNode(theme: data.theme, strings: data.strings, forceNativeAppearance: true, environment: environment, displaysProgress: displaysProgress)"""),
+        ("        if self.loadingNode == nil { self.caption = self.captureCaption?() ?? self.caption }",
+         """        if case let .preparing(long) = status, let node = self.loadingNode as? ShareProlongedLoadingContainerNode {
+            // The coordinator also announces preparation after checking send permissions.
+            if long && !node.displaysProgress { node.setDisplaysProgress(true, animated: true) }
+            return
+        }
+        if self.loadingNode == nil { self.caption = self.captureCaption?() ?? self.caption }"""),
     )
     for old, new in edits:
         if source.count(new) == 1:
@@ -215,6 +273,8 @@ def patch_share_extension(tg: Path) -> None:
     for relative, patch in (
         ("Telegram/BUILD", patch_build),
         (SHARE_SCREEN, patch_share_screen),
+        (SHARE_BODY, patch_share_body),
+        (SHARE_COORDINATOR, patch_share_coordinator),
         ("submodules/TelegramUI/Sources/ApplicationContext.swift", patch_context),
         ("Telegram/Share/ShareRootController.swift", patch_controller),
         ("submodules/ShareItems/Impl/Sources/TGItemProviderSignals.m", patch_provider),

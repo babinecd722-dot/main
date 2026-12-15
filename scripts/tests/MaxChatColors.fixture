@@ -1,0 +1,18 @@
+import Foundation
+enum AorusMaxInterface {
+    static var isEnabled = true
+    static let selectedChatTheme = (id: "cosmos", incomingDarkHex: "262642", outgoingTopHex: "0158ed", outgoingBottomHex: "0a7df7")
+    private static let appearanceCacheLock = NSLock()
+    private static var cachedAppearance: (presetId: String, table: [String: Any])?
+    // INSERT APPEARANCE
+}
+let table = AorusMaxInterface.appearance
+for key in ["header.buttons", "input.icons", "input.fieldIcons", "search.icon", "chat.scrollButtonIcon"] {
+    precondition(table[key + "@dark"] as? String == "ffffff")
+    precondition(table[key + "@light"] as? String == "2c2d2e")
+}
+precondition(table["input.disabled@dark"] as? String == "4a4c52")
+precondition(table["input.placeholder@dark"] as? String == "aaaeb3")
+precondition(table["input.accent"] as? String == "0a7df7")
+AorusMaxInterface.isEnabled = false
+precondition(AorusMaxInterface.appearance.isEmpty)

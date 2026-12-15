@@ -140,10 +140,15 @@ public enum AorusMaxInterface {
         both("tabBar.badge", "ed2c34")
         both("tabBar.badgeText", "ffffff")
 
+        // Telegram also uses the input panel tint for the Saved Messages search
+        // variants, navigation actions and pinned message titles, stripes and buttons.
+        for key in ["header.buttons", "search.icon", "input.icons", "input.fieldIcons", "chat.scrollButtonIcon"] {
+            pair(key, "ffffff", "2c2d2e")
+        }
+
         // Bars: pure black in dark mode, no line under them, white glyphs and titles.
         pair("header.background", "000000", "ffffff")
         pair("header.separator", "000000", "ffffff")
-        pair("header.buttons", "ffffff", "2c2d2e")
         pair("header.title", "ffffff", "000000")
         pair("header.subtitle", "99a2ad", "818c99")
         both("header.accent", "0a7df7")
@@ -160,7 +165,6 @@ public enum AorusMaxInterface {
         pair("search.field", "1e2024", "ebedf0")
         pair("search.text", "ffffff", "000000")
         pair("search.placeholder", "aaaeb3", "818c99")
-        pair("search.icon", "99a2ad", "818c99")
         both("search.accent", "0a7df7")
 
         // Lists: elevated cards on pure black dark canvas (matching MAX iOS Settings/Messages/Memory/Appearance).
@@ -278,19 +282,16 @@ public enum AorusMaxInterface {
         pair("chat.unreadBarText", "e8ecfa", "6d7885")
         pair("chat.scrollButton", "1e2024", "ffffff")
         pair("chat.scrollButtonStroke", "1e2024", "e7e8ec")
-        pair("chat.scrollButtonIcon", "ffffff", "2c2d2e")
         both("chat.scrollBadge", "0a7df7")
         both("chat.scrollBadgeText", "ffffff")
 
-        // The message panel: pure black dark bar, grey glyphs, the accent to send.
+        // The message panel shares the navigation glyphs and keeps the accent to send.
         pair("input.background", "000000", "ffffff")
         pair("input.separator", "141518", "e7e8ec")
         pair("input.field", "000000", "ffffff")
         pair("input.fieldStroke", "000000", "ffffff")
         pair("input.placeholder", "aaaeb3", "818c99")
         pair("input.text", "ffffff", "000000")
-        pair("input.icons", "99a2ad", "99a2ad")
-        pair("input.fieldIcons", "99a2ad", "99a2ad")
         pair("input.disabled", "4a4c52", "c4c8cc")
         both("input.accent", "0a7df7")
         pair("input.destructive", "ff3347", "e64646")

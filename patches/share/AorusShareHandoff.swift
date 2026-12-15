@@ -12,6 +12,55 @@ import TelegramAccountAuxiliaryMethods
 import TelegramPresentationData
 import UndoUI
 
+/// ShareItems normally averages files and returns "preparing" while any item
+/// hasn't emitted its first part. A small PDF must not hide a ZIP's progress.
+private struct AorusShareUpload {
+    let weights: [Double]
+    let showsProgress: Bool
+
+    init(items: [AorusSharePacket.Item]) {
+        let sizes = items.map { $0.kind == .text ? 0.0 : Double($0.data.count) }
+        let total = sizes.reduce(0, +)
+        // Telegram's document threshold, applied to all bytes in this transfer.
+        self.showsProgress = total > 1.5 * 1024 * 1024 || items.contains { $0.kind == .photo }
+        self.weights = sizes.map { $0 / max(total, 1) }
+    }
+
+    func aggregate(_ states: [PreparedShareItems]) -> PreparedShareItems {
+        var finished = true
+        var progress = 0.0
+        var hasProgress = false
+        for (state, weight) in zip(states, self.weights) {
+            switch state {
+            case .preparing:
+                finished = false
+            case let .progress(value):
+                finished = false
+                if value.isFinite {
+                    hasProgress = true
+                    progress += min(1, max(0, Double(value))) * weight
+                }
+            case .done:
+                progress += weight
+            case let .userInteractionRequired(value):
+                return .userInteractionRequired(value)
+            }
+        }
+        if finished {
+            var result: [PreparedShareItemContent] = []
+            for state in states {
+                guard case let .done(contents) = state, !contents.isEmpty else { return .done([]) }
+                result.append(contentsOf: contents)
+            }
+            return .done(result)
+        }
+        if self.showsProgress && (hasProgress || progress > 0) {
+            return .progress(Float(progress))
+        }
+        return .preparing(self.showsProgress)
+    }
+}
+
 /// Owned by the signed-in application context. Both scene launch and a running
 /// application's openURL path arrive here before Telegram's generic URL handler.
 final class AorusShareHandoff {
@@ -93,6 +142,7 @@ final class AorusShareHandoff {
             guard let first = peers.first else { return .fail(.generic) }
             let state = account.stateManager
             let prepared = deferred { () -> Signal<PreparedShareItems, PreparedShareItemError> in
+                let upload = AorusShareUpload(items: items)
                 let signals: [MTSignal] = items.map { item in
                     if let size = item.preparedPhoto {
                         let dimensions = CGSize(width: CGFloat(size.width), height: CGFloat(size.height))
@@ -109,10 +159,23 @@ final class AorusShareHandoff {
                                                 "mimeType": mime, "treatAsFile": item.kind != .photo]
                     return MTSignal.single(input)
                 }
-                return preparedShareItems(postbox: state.postbox, network: state.network, to: first, dataItems: signals)
+                let transfers = signals.map { signal in
+                    preparedShareItems(postbox: state.postbox, network: state.network, to: first, dataItems: [signal])
+                }
+                // Decide the native status before the first network callback, including
+                // uploads that finish in one part. Send one ordered batch after all finish.
+                let updates = combineLatest(queue: processing, transfers) |> map { upload.aggregate($0) }
+                return .single(.preparing(upload.showsProgress)) |> then(updates)
             }
             return prepared
             |> runOn(processing)
+            |> distinctUntilChanged(isEqual: { lhs, rhs in
+                switch (lhs, rhs) {
+                case (.preparing, .preparing): return true
+                case let (.progress(a), .progress(b)): return Int(a * 1000) == Int(b * 1000)
+                default: return false
+                }
+            })
             |> mapError { error -> ShareControllerError in
                 switch error {
                 case .generic: return .generic

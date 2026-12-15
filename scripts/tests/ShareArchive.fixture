@@ -1,0 +1,37 @@
+import Foundation
+
+// Compile the installed reducer with the network events used by ShareItems.
+enum AorusSharePacket {
+    enum Kind { case file, photo, text }
+    struct Item {
+        let kind: Kind
+        let data: Data
+        init(_ size: Int, _ kind: Kind = .file) {
+            self.kind = kind
+            self.data = Data(count: size)
+        }
+    }
+}
+typealias PreparedShareItemContent = String
+enum PreparedShareItems: Equatable {
+    case preparing(Bool), progress(Float), done([String]), userInteractionRequired([String])
+}
+// INSERT UPLOAD
+let limit = 1_572_864
+precondition(!AorusShareUpload(items: [.init(limit)]).showsProgress)
+precondition(AorusShareUpload(items: [.init(limit + 1)]).showsProgress)
+precondition(AorusShareUpload(items: [.init(1024, .photo)]).showsProgress)
+precondition(!AorusShareUpload(items: [.init(limit * 2, .text)]).showsProgress)
+private let batch = AorusShareUpload(items: [.init(3_000_000), .init(1_000_000), .init(100, .text)])
+precondition(batch.aggregate([.preparing(true), .preparing(false), .done(["caption"])]) == .preparing(true))
+precondition(batch.aggregate([.progress(0.5), .preparing(false), .done(["caption"])]) == .progress(0.375))
+precondition(batch.aggregate([.progress(0.5), .done(["b.pdf"]), .done(["caption"])]) == .progress(0.625))
+precondition(batch.aggregate([.progress(1.0), .done(["b.pdf"]), .done(["caption"])]) == .progress(1.0))
+precondition(batch.aggregate([.done(["a.zip"]), .done(["b.pdf"]), .done(["caption"])]) == .done(["a.zip", "b.pdf", "caption"]))
+precondition(batch.aggregate([.done(["a.zip"]), .done([]), .done(["caption"])]) == .done([]))
+private let tiny = AorusShareUpload(items: [.init(0), .init(64)])
+precondition(tiny.aggregate([.done(["empty"]), .progress(0.5)]) == .preparing(false))
+private let archive = AorusShareUpload(items: [.init(limit + 1)])
+precondition(archive.aggregate([.progress(.nan)]) == .preparing(true))
+precondition(archive.aggregate([.progress(2)]) == .progress(1))
+precondition(archive.aggregate([.done(["single.zip"])]) == .done(["single.zip"]))

@@ -1,0 +1,19 @@
+import Foundation
+class ShareProlongedLoadingContainerNode {}
+struct Layout {
+    let presentsFloatingPanels: Bool
+    let statusBarHeight: CGFloat
+}
+func sheet(_ availableSize: CGSize, _ environment: Layout, _ hostedShare: Bool, _ loadingNode: AnyObject?, isEmbedded: Bool = false) -> CGFloat {
+    // INSERT HEIGHTS
+    return sheetDefaultHeight
+}
+for (width, height, statusBar, centered, expected): (CGFloat,CGFloat,CGFloat,Bool,CGFloat) in [
+(390,844,47,false,787), (375,667,20,false,637), (430,932,59,false,863), (844,390,0,false,380), (1024,1366,24,true,670), (744,600,24,true,512)
+] {
+    let size = CGSize(width:width,height:height)
+    let env = Layout(presentsFloatingPanels:centered,statusBarHeight:statusBar)
+    precondition(sheet(size,env,true,nil)==expected)
+    precondition(sheet(size,env,true,ShareProlongedLoadingContainerNode())==expected)
+    precondition(sheet(size,env,false,ShareProlongedLoadingContainerNode())==420)
+}

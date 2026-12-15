@@ -63,7 +63,11 @@ sheet.sender.isSending = true
 sheet.sender.updated?()
 guard let first = sheet.loadingNode as? ShareProlongedLoadingContainerNode else { fatalError("missing feedback on tap") }
 precondition(!first.displaysProgress && sheet.caption == "caption")
+let tapLayouts = sheet.model.layouts
+sheet.status(.preparing(false))
 sheet.status(.preparing(true))
+sheet.status(.preparing(false))
+precondition(sheet.model.layouts == tapLayouts)
 precondition(first.displaysProgress && sheet.loadingNode === first)
 let before = sheet.model.layouts
 sheet.status(.progress(0.4))

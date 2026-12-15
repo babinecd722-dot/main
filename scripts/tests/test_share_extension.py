@@ -10,7 +10,10 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from aorus_share_extension import patch_build, patch_context, patch_controller, patch_provider, patch_share_screen, SHARE_SCREEN, FILES
+from aorus_share_extension import (
+    FILES, SHARE_BODY, SHARE_COORDINATOR, SHARE_SCREEN, patch_build, patch_context, patch_controller,
+    patch_provider, patch_share_body, patch_share_coordinator, patch_share_screen,
+)
 from ipa_check import SHARE_TYPES, application_binaries, share_executable, verify_native_sharing, verify_share_animations
 
 
@@ -108,6 +111,57 @@ class ShareTests(unittest.TestCase):
         fixture = Path(__file__).with_name("ShareProgress.fixture").read_text()
         fixture = fixture.replace("// INSERT SENDER CALLBACK", block(source, "self.sender.updated = {"))
         fixture = fixture.replace("// INSERT STATUS HANDLER", block(source, "private func updateExternalStatus("))
+        self.run_swift(fixture)
+
+    def test_archive_progress(self):
+        from telegram13_list_check import block
+        host = (FILES / "AorusShareHandoff.swift").read_text()
+        fixture = Path(__file__).with_name("ShareArchive.fixture").read_text()
+        self.run_swift(fixture.replace("// INSERT UPLOAD", block(host, "private struct AorusShareUpload {")))
+        self.assertIn("combineLatest(queue: processing, transfers)", host)
+        self.assertIn("guard !contents.isEmpty else { return .fail(.generic) }", host)
+
+    def test_max_chat_colors(self):
+        from telegram13_list_check import block
+        relative = "submodules/Display/Source/AorusMaxInterface.swift"
+        source = (FILES.parent / relative).read_text()
+        fixture = Path(__file__).with_name("MaxChatColors.fixture").read_text()
+        self.run_swift(fixture.replace("// INSERT APPEARANCE", block(source, "public static var appearance:")))
+        root = Path("telegram-ios")
+        if root.is_dir():
+            self.assertEqual(source, (root / relative).read_text())
+            presentation = root / "submodules/TelegramPresentationData/Sources"
+            self.assertIn('panelControlColor: c("input.icons")', (presentation / "PresentationData.swift").read_text())
+            resources = (presentation / "Resources/PresentationResourcesRootController.swift").read_text()
+            for icon in ("Search", "SearchTag", "CompactSearch", "CompactTagsSearch"):
+                self.assertIn("theme.chat.inputPanel.panelControlColor", block(resources, f"func navigation{icon}Icon("))
+            pinned = (root / "submodules/TelegramUI/Sources/ChatPinnedMessageTitlePanelNode.swift").read_text()
+            for key in ("Conversation_PinnedMessage", "Conversation_PinnedPreviousMessage", "PinnedList"):
+                lines = [line for line in pinned.splitlines() if key in line and "color:" in line.lower()]
+                self.assertTrue(lines and all("theme.chat.inputPanel.panelControlColor" in line for line in lines))
+
+    def test_hosted_sheet(self):
+        root = Path("telegram-ios")
+        if not (root / SHARE_SCREEN).is_file():
+            self.skipTest("Requires Telegram's prepared ShareScreen")
+        body = (root / SHARE_BODY).read_text()
+        sender = (root / SHARE_COORDINATOR).read_text()
+        screen = (root / SHARE_SCREEN).read_text()
+        self.assertEqual(patch_share_body(body), body)
+        self.assertEqual(patch_share_coordinator(sender), sender)
+        self.assertIn("max(contentSize.height, component.loadingHeight)", body)
+        self.assertIn("slidesOutBottomItem: isEmbedded || hostedShare", screen)
+        self.assertIn("loadingHeight: hostedShare ? hostedHeight", screen)
+        self.assertNotIn("if !didComplete { self?.externalStatusUpdated?(.done)", sender)
+        self.assertIn("if !didComplete, let self, let peer", sender)
+        fixture = Path(__file__).with_name("ShareHeight.fixture").read_text()
+        heights = "\n".join(line for line in screen.splitlines() if line.strip().startswith((
+            "let centeredSize: CGSize? = environment.presentsFloatingPanels", "let height = isEmbedded",
+            "let hostedHeight =", "let sheetDefaultHeight: CGFloat")))
+        self.run_swift(fixture.replace("// INSERT HEIGHTS", heights))
+
+    @staticmethod
+    def run_swift(fixture):
         with tempfile.TemporaryDirectory() as folder:
             swift = Path(folder) / "main.swift"
             swift.write_text(fixture)

@@ -14,7 +14,18 @@ struct AorusSharePacketTests {
             .init(name: "empty", kind: .file, data: Data()),
             .init(name: "text.txt", kind: .text, data: Data("Пример ссылки".utf8))
         ]
-        let encoded = try sender.encode(items)
+        let job = Progress(totalUnitCount: 0)
+        let encoded = try sender.encode(items, progress: job)
+        precondition(job.totalUnitCount == Int64(items.reduce(0) { $0 + $1.data.count }))
+        precondition(job.completedUnitCount == job.totalUnitCount)
+        let cancelled = Progress(totalUnitCount: 0)
+        cancelled.cancel()
+        do {
+            _ = try sender.encode(items, progress: cancelled)
+            fatalError("cancelled packet was encoded")
+        } catch let error as CocoaError where error.code == .userCancelled {
+            precondition(cancelled.completedUnitCount == 0)
+        }
         let url = sender.url
         precondition(url.absoluteString.count < 128 && !url.absoluteString.contains("unknown"))
         guard let reader = AorusSharePacket(url: url, now: now) else { fatalError("invalid ticket") }
