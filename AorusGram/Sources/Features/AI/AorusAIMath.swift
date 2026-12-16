@@ -284,6 +284,7 @@ public enum AorusAIMath {
 
     /// The pair of dollars, then the single dollar, compiled once: every formula in every
     /// answer passes through here each time the answer is drawn.
+    private static let backslashDelimiterExpression = try? NSRegularExpression(pattern: #"(?<!\\)\\[\(\)\[\]]"#)
     private static let displayDollarExpression = try? NSRegularExpression(pattern: #"(?<!\\)\$\$([\s\S]+?)(?<!\\)\$\$"#)
     private static let inlineDollarExpression = try? NSRegularExpression(pattern: #"(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)(?<!\\)\$"#)
 
@@ -305,11 +306,15 @@ public enum AorusAIMath {
     /// dollars, so only a PAIR is removed — and the pair of dollars first, because the
     /// single-dollar rule would take the opening two and strand the closing two mid-line.
     private static func withoutMathDelimiters(_ source: String) -> String {
-        // `\(…\)` and `\[…\]` are the other pair of delimiters, and they are not escapes:
-        // without this they reached the reader as literal brackets round the formula.
+        // `\(…\)` and `\[…\]` are math delimiters, NOT `\\[` (row break with `[4pt]` spacing).
         var value = source
-        for delimiter in ["\\(", "\\)", "\\[", "\\]"] {
-            value = value.replacingOccurrences(of: delimiter, with: "")
+        if let regex = backslashDelimiterExpression {
+            value = regex.stringByReplacingMatches(
+                in: value,
+                options: [],
+                range: NSRange(location: 0, length: (value as NSString).length),
+                withTemplate: ""
+            )
         }
         if let regex = displayDollarExpression {
             let ns = value as NSString
