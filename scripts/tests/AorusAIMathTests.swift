@@ -258,8 +258,9 @@ private func drawsEveryConstructThatOnlyADrawingCanShow() {
     let system = AorusAIMath.render(#"\begin{cases} x, & x > 0 \\ -x, & x < 0 \end{cases}"#)
     expect(system.drawables.count, 1, "a system is drawn")
     expect(system.text, "\u{FFFC}", "as one thing")
-    if case let .stack(open, rows)? = system.drawables.first {
+    if case let .stack(open, close, rows)? = system.drawables.first {
         expect(open, "{", "with the brace a system has")
+        expect(close, "", "cases has no closing brace")
         expect(rows.count, 2, "and both its rows")
     } else {
         failures.append("a system parses as a stack")
@@ -267,8 +268,9 @@ private func drawsEveryConstructThatOnlyADrawingCanShow() {
 
     let matrix = AorusAIMath.render(#"\begin{pmatrix} 1 & 0 \\ 0 & 1 \end{pmatrix}"#)
     expect(matrix.drawables.count, 1, "and so is a matrix")
-    if case let .stack(open, rows)? = matrix.drawables.first {
+    if case let .stack(open, close, rows)? = matrix.drawables.first {
         expect(open, "(", "with the bracket its environment names")
+        expect(close, ")", "and its matching closing bracket")
         expect(rows.count, 2, "and both its rows")
     } else {
         failures.append("a matrix parses as a stack")
@@ -392,24 +394,36 @@ private func setsTheRestOfWhatAModelWrites() {
     // Aligned equations are rows, and they are drawn as rows.
     let aligned = AorusAIMath.render(#"\begin{aligned} x &= 1 \\ y &= 2 \end{aligned}"#)
     expect(aligned.drawables.count, 1, "an aligned block is one drawing")
-    if case let .stack(open, rows)? = aligned.drawables.first {
+    if case let .stack(open, close, rows)? = aligned.drawables.first {
         expect(open, "", "with no bracket down its side")
+        expect(close, "", "nor on its right")
         expect(rows.count, 2, "and both its rows")
     } else {
         failures.append("an aligned block parses as a stack")
     }
 
-    // Every matrix environment brings its own bracket.
-    for (environment, bracket) in [("bmatrix", "["), ("vmatrix", "|"), ("Bmatrix", "{")] {
+    // Every matrix environment brings its own pair of brackets.
+    for (environment, openBracket, closeBracket) in [("bmatrix", "[", "]"), ("vmatrix", "|", "|"), ("Bmatrix", "{", "}")] {
         let source = "\\begin{\(environment)} 1 & 0 \\\\ 0 & 1 \\end{\(environment)}"
         let matrix = AorusAIMath.render(source)
-        if case let .stack(open, rows)? = matrix.drawables.first {
-            expect(open, bracket, "\(environment) is drawn with its own bracket")
+        if case let .stack(open, close, rows)? = matrix.drawables.first {
+            expect(open, openBracket, "\(environment) is drawn with its own opening bracket")
+            expect(close, closeBracket, "\(environment) is drawn with its own closing bracket")
             expect(rows.count, 2, "and both its rows")
         } else {
             failures.append("\(environment) parses as a stack")
         }
     }
+
+    // Currency, URLs, mentions, unbraced tokens, and complex environments.
+    expect(inline("Price is $5 and $10"), "Price is $5 and $10", "currency range survives intact")
+    expect(inline("Visit https://example.com/item_1 and @alice_1"),
+           "Visit https://example.com/item_1 and @alice_1",
+           "URLs and mentions are not turned into subscripts")
+    expect(inline(#"\frac12 + \sqrt x + \mathbb R"#), "½ + √x + ℝ", "unbraced single-token args parse")
+    expect(inline("H^+ + Cl^-"), "H⁺ + Cl⁻", "lone sign superscripts work")
+    expect(inline(#"\begin{pmatrix} 1 & 0 \\[4pt] \hline 0 & 1 \end{pmatrix}"#),
+           "1 0\n0 1", "line-break spacing and hline do not leak into matrices")
 
     // A display block written on three lines is the formula on the middle one.
     let display = AorusAIMath.render("$$\nx = \\frac{a+b}{c}\n$$")

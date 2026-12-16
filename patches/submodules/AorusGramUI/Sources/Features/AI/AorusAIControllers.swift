@@ -4121,8 +4121,11 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
 
     /// Applies the same side effects as typing without re-entering the delegate.
     private func textViewDidChangeSilently() {
-        conversation.draft = composer.text
-        conversation.updatedAt = Date()
+        if editingMessageId == nil {
+            conversation.draft = composer.text
+            conversation.updatedAt = Date()
+            persist(force: false)
+        }
         composer.invalidateHeight()
         resolveDraftEntities(in: composer.text)
         if let layout = lastLayout { applyLayout(layout, transition: .immediate) }
@@ -5038,7 +5041,13 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
         let reference = pendingReference
         finishEditing(animated: true)
         if let index = conversation.messages.firstIndex(where: { $0.id == messageId }) {
-            let removed = Set(conversation.messages[index...].map { $0.id })
+            let removedMessages = conversation.messages[index...]
+            let removed = Set(removedMessages.map { $0.id })
+            for msg in removedMessages {
+                for artifact in msg.artifacts {
+                    artifactDownloads.removeValue(forKey: artifact.artifactId)?.cancel()
+                }
+            }
             if let reading = readAloudInstance?.messageId, removed.contains(reading) {
                 readAloudInstance?.stop()
             }
@@ -6122,9 +6131,12 @@ private final class AorusAIComposerView: UIView {
         // before the rebuild: afterwards the displayed text is a different length.
         let sourceLength = (source as NSString).length
         let selection = textView.selectedRange
-        let tail = max(0, sourceLength - Self.sourceOffset(forRendered: selection.location, placements: currentPlacements()))
-        let caretSource = max(0, sourceLength - tail)
-        let beingTyped = updateTypingHandle(source: source, caret: caretSource)
+        let placementsNow = currentPlacements()
+        let startSource = min(sourceLength, Self.sourceOffset(forRendered: selection.location, placements: placementsNow))
+        let endSource = selection.length > 0
+            ? min(sourceLength, Self.sourceOffset(forRendered: NSMaxRange(selection), placements: placementsNow))
+            : startSource
+        let beingTyped = updateTypingHandle(source: source, caret: startSource)
 
         let signature = AorusAIMentionRenderer.signature(source: source, resolved: resolved, plain: beingTyped)
         guard signature != renderedMentionSignature else { return }
@@ -6141,11 +6153,11 @@ private final class AorusAIComposerView: UIView {
         )
         textView.attributedText = rendered.text
         textView.typingAttributes = base
-        // `caretSource` is the one computed above, before the rebuild — the same value this
-        // line used to recompute here, now needed earlier because it is what decides
-        // whether the last handle is still being typed.
-        let caret = min(rendered.text.length, Self.renderedOffset(forSource: caretSource, placements: rendered.placements))
-        textView.selectedRange = NSRange(location: caret, length: 0)
+        let renderedStart = min(rendered.text.length, Self.renderedOffset(forSource: startSource, placements: rendered.placements))
+        let renderedEnd = endSource > startSource
+            ? min(rendered.text.length, Self.renderedOffset(forSource: endSource, placements: rendered.placements))
+            : renderedStart
+        textView.selectedRange = NSRange(location: renderedStart, length: max(0, renderedEnd - renderedStart))
         textView.refreshMentionImages()
     }
 
@@ -6594,10 +6606,14 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
         for slot in self.slots {
             switch slot {
             case let .text(view):
-                if view.selectedRange.length > 0 { return true }
+                if view.selectedRange.length > 0 || view.aorusHoldsFormula { return true }
             case let .quote(card):
                 if card.isReaderHolding { return true }
-            case .code, .table, .separator:
+            case let .code(card):
+                if card.isReaderHolding { return true }
+            case let .table(card):
+                if card.isReaderHolding { return true }
+            case .separator:
                 break
             }
         }
@@ -6946,30 +6962,38 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
     /// edit menu above it — Copy, Look Up, Translate, Share.
     func beginTextSelection() {
         guard isUserMessage else { return }
-        var target: AorusAIMentionTextView?
+        var textViews: [AorusAIMentionTextView] = []
         for slot in slots {
             if case let .text(view) = slot {
-                target = view
-                break
+                textViews.append(view)
             }
         }
-        guard let view = target, view.textStorage.length > 0 else { return }
+        guard let first = textViews.first(where: { $0.textStorage.length > 0 }) else { return }
         isSelectingText = true
         hasPlacedReaderSelection = false
-        view.isSelectable = true
-        view.onResignFirstResponder = { [weak self] in
-            self?.endTextSelection()
+        for view in textViews {
+            view.isSelectable = true
+            view.onResignFirstResponder = { [weak self] in
+                guard let self else { return }
+                let stillActive = self.slots.contains { slot in
+                    if case let .text(other) = slot { return other.isFirstResponder }
+                    return false
+                }
+                if !stillActive {
+                    self.endTextSelection()
+                }
+            }
         }
-        guard view.becomeFirstResponder() else {
+        guard first.becomeFirstResponder() else {
             endTextSelection()
             return
         }
-        view.selectedRange = NSRange(location: 0, length: view.textStorage.length)
+        first.selectedRange = NSRange(location: 0, length: first.textStorage.length)
         hasPlacedReaderSelection = true
         // On the next pass, once the handles are up and the selection has a place to point at.
-        DispatchQueue.main.async { [weak self, weak view] in
-            guard let self, let view, self.isSelectingText else { return }
-            self.presentEditMenu(over: view)
+        DispatchQueue.main.async { [weak self, weak first] in
+            guard let self, let first, self.isSelectingText else { return }
+            self.presentEditMenu(over: first)
         }
     }
 
@@ -7088,15 +7112,23 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
             guard value != slotValues[index] else { continue }
             // Held text is left exactly as it is, and the slot keeps its old value so that the
             // first delta after the reader lets go brings it all the way up to date.
-            if case let .text(view) = slots[index], view.selectedRange.length > 0 {
+            if case let .text(view) = slots[index], (view.selectedRange.length > 0 || view.aorusHoldsFormula) {
                 continue
             }
             if case let .quote(card) = slots[index], card.isReaderHolding {
                 continue
             }
+            if case let .code(card) = slots[index], card.isReaderHolding {
+                continue
+            }
+            if case let .table(card) = slots[index], card.isReaderHolding {
+                continue
+            }
             slotValues[index] = value
             switch (slots[index], blocks[index]) {
             case let (.text(view), .text(source)):
+                view.aorusMathInkColor = configuredTextColor
+                view.aorusMathBaseFontSize = AorusAIMarkdown.bodyFont.pointSize
                 view.attributedText = AorusAIMarkdown.attributed(source, color: configuredTextColor, accent: configuredAccent, mentions: mentions)
                 view.refreshMentionImages()
                 view.invalidateMessageHeight()
@@ -7107,7 +7139,7 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
                 card.configure(text: source, theme: theme, textColor: configuredTextColor, mentions: mentions)
                 card.invalidateIntrinsicContentSize()
             case let (.table(card), .table(table)):
-                card.configure(table: table, theme: theme)
+                card.configure(table: table, theme: theme, mentions: mentions)
             default:
                 return false
             }
@@ -7277,6 +7309,11 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
                 // The selection, its handles and a held formula in the answer's own accent,
                 // rather than in whatever tint the view happened to inherit.
                 view.tintColor = accent
+                view.aorusMathInkColor = textColor
+                view.aorusMathBaseFontSize = AorusAIMarkdown.bodyFont.pointSize
+                view.onFormulaBoundsChanged = { [weak view] in
+                    view?.invalidateMessageHeight()
+                }
                 view.configureMentions(context: context, theme: theme)
                 // The pill is no longer a link, so its tap arrives here instead of through
                 // the text-interaction delegate. Same destination, same URL shape.
@@ -7297,13 +7334,22 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
             case let .quote(value):
                 let card = AorusAIQuoteCard()
                 card.configureMentions(context: context, theme: theme, delegate: self)
+                card.onMentionTap = { [weak self] mention in
+                    guard let url = URL(string: "aorus-peer://\(mention.peerId)") else { return }
+                    self?.onOpenLink?(url)
+                }
                 card.configure(text: value, theme: theme, textColor: textColor, mentions: mentions)
                 bodyStack.addArrangedSubview(card)
                 slots.append(.quote(card))
             case let .table(table):
                 let card = AorusAITableCard()
                 card.onCopied = { [weak self] in self?.onCopy?() }
-                card.configure(table: table, theme: theme)
+                card.configureMentions(context: context, theme: theme, delegate: self)
+                card.onMentionTap = { [weak self] mention in
+                    guard let url = URL(string: "aorus-peer://\(mention.peerId)") else { return }
+                    self?.onOpenLink?(url)
+                }
+                card.configure(table: table, theme: theme, mentions: mentions)
                 bodyStack.addArrangedSubview(card)
                 slots.append(.table(card))
             case .separator:
@@ -7915,7 +7961,12 @@ private final class AorusAIQuoteCard: UIView {
 
     /// The same rule the answer's own text follows: what is being held is not replaced.
     var isReaderHolding: Bool {
-        return self.textView.selectedRange.length > 0
+        return self.textView.selectedRange.length > 0 || self.textView.aorusHoldsFormula
+    }
+
+    var onMentionTap: ((AorusAIMention) -> Void)? {
+        get { textView.onMentionTap }
+        set { textView.onMentionTap = newValue }
     }
 
     func configureMentions(context: AccountContext, theme: PresentationTheme, delegate: UITextViewDelegate) {
@@ -7939,6 +7990,9 @@ private final class AorusAIQuoteCard: UIView {
         textView.isScrollEnabled = false
         textView.textContainerInset = UIEdgeInsets(top: 10.0, left: 0.0, bottom: 10.0, right: 0.0)
         textView.textContainer.lineFragmentPadding = 0
+        textView.onFormulaBoundsChanged = { [weak textView] in
+            textView?.invalidateMessageHeight()
+        }
         addSubview(line)
         addSubview(textView)
         line.translatesAutoresizingMaskIntoConstraints = false
@@ -7964,6 +8018,8 @@ private final class AorusAIQuoteCard: UIView {
         line.backgroundColor = accent
         textView.linkTextAttributes = [.foregroundColor: accent, .underlineStyle: 0]
         textView.tintColor = accent
+        textView.aorusMathInkColor = textColor
+        textView.aorusMathBaseFontSize = AorusAIMarkdown.bodyFont.pointSize
         textView.attributedText = AorusAIMarkdown.attributed(text, color: textColor, accent: accent, mentions: mentions)
         textView.refreshMentionImages()
         textView.invalidateMessageHeight()
@@ -8180,6 +8236,9 @@ private final class AorusAICodeCard: UIView {
     private var code = ""
     private var codeWidthConstraint: NSLayoutConstraint?
     var onCopy: (() -> Void)?
+    var isReaderHolding: Bool {
+        return codeView.selectedRange.length > 0
+    }
     override init(frame: CGRect) {
         super.init(frame: frame)
         layer.cornerRadius = 10; layer.cornerCurve = .continuous
@@ -8254,39 +8313,58 @@ private final class AorusAICodeCard: UIView {
 /// Vertical scrolling deliberately stays with the conversation: nested vertical scroll
 /// views make long answers feel stuck and fight the table view's pan gesture.
 private final class AorusAITableCard: UIView {
-    /// A cell is a text view, not a label, for one reason: a label's text cannot be
-    /// selected. Holding a figure in a table used to copy the whole cell in one go, which
-    /// is not what anyone means by "I want this number" — they want to drag over the part
-    /// they need, the way they can in every other piece of text on the screen.
-    private final class CellTextView: UITextView {
-        static let inset = UIEdgeInsets(top: 9.0, left: 10.0, bottom: 9.0, right: 10.0)
+    private static let cellInset = UIEdgeInsets(top: 9.0, left: 10.0, bottom: 9.0, right: 10.0)
 
-        init() {
-            super.init(frame: .zero, textContainer: nil)
-            isEditable = false
-            isSelectable = true
-            isScrollEnabled = false
-            textContainerInset = Self.inset
-            textContainer.lineFragmentPadding = 0
-            textContainer.lineBreakMode = .byWordWrapping
-            adjustsFontForContentSizeCategory = false
-            // The view supplies the cell's own surface and hairline, so it must not also
-            // draw the system's rounded text background.
-            layer.cornerRadius = 0
-            clipsToBounds = true
-        }
-        required init?(coder: NSCoder) { fatalError() }
+    private static func makeCellTextView() -> AorusAIMentionTextView {
+        let view = AorusAIMentionTextView.make()
+        view.isEditable = false
+        view.isSelectable = true
+        view.isScrollEnabled = false
+        view.textContainerInset = cellInset
+        view.textContainer.lineFragmentPadding = 0
+        view.textContainer.lineBreakMode = .byWordWrapping
+        view.adjustsFontForContentSizeCategory = false
+        view.layer.cornerRadius = 0
+        view.clipsToBounds = true
+        return view
     }
 
     private let scrollView = UIScrollView()
     private let canvas = UIView()
-    private var cells: [[CellTextView]] = []
+    private var cells: [[AorusAIMentionTextView]] = []
     /// What each column needs for its own content. `columnWidths` is this stretched to the
     /// card, and the two differ whenever the table is narrower than the bubble it is in.
     private var naturalColumnWidths: [CGFloat] = []
     private var columnWidths: [CGFloat] = []
     private var rowHeights: [CGFloat] = []
     private var contentHeight: CGFloat = 0.0
+    private var mentionContext: AccountContext?
+    private var mentionTheme: PresentationTheme?
+    private weak var textViewDelegate: UITextViewDelegate?
+    var onMentionTap: ((AorusAIMention) -> Void)?
+
+    var isReaderHolding: Bool {
+        for row in cells {
+            for cell in row {
+                if cell.selectedRange.length > 0 || cell.aorusHoldsFormula {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    func configureMentions(context: AccountContext, theme: PresentationTheme, delegate: UITextViewDelegate) {
+        self.mentionContext = context
+        self.mentionTheme = theme
+        self.textViewDelegate = delegate
+        for row in cells {
+            for cell in row {
+                cell.configureMentions(context: context, theme: theme)
+                cell.delegate = delegate
+            }
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -8301,21 +8379,15 @@ private final class AorusAITableCard: UIView {
         isAccessibilityElement = false
         canvas.isUserInteractionEnabled = true
     }
-    // Overriding both of UIView's designated initializers is also what lets `AorusAITableCard()`
-    // keep working: a subclass inherits the parameterless one only when it has overridden every
-    // designated initializer above it.
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Raised after something in the table was copied, so the chat can show the same
-    /// confirmation it shows for the answer's own Copy button. Selection puts the text on
-    /// the pasteboard through the system menu, so nothing here has to.
     var onCopied: (() -> Void)?
 
     override var intrinsicContentSize: CGSize {
         return CGSize(width: UIView.noIntrinsicMetric, height: max(1.0, contentHeight))
     }
 
-    func configure(table: AorusAIMarkdownTable, theme: PresentationTheme) {
+    func configure(table: AorusAIMarkdownTable, theme: PresentationTheme, mentions: [String: AorusAIMention] = [:]) {
         let palette = AorusAIPalette.resolve(theme)
         backgroundColor = palette.fill
         layer.borderWidth = UIScreenPixel
@@ -8340,8 +8412,8 @@ private final class AorusAITableCard: UIView {
             for (rowIndex, row) in rows.enumerated() {
                 let value = column < row.count ? AorusAIMarkdown.displayTypography(row[column]) : ""
                 let font = rowIndex == 0 ? headerFont : bodyFont
-                let measured = (value as NSString).size(withAttributes: [.font: font]).width + CellTextView.inset.left + CellTextView.inset.right
-                width = max(width, min(220.0, ceil(measured)))
+                let measured = (value as NSString).size(withAttributes: [.font: font]).width + Self.cellInset.left + Self.cellInset.right
+                width = max(width, min(260.0, ceil(measured)))
             }
             return width
         }
@@ -8354,32 +8426,37 @@ private final class AorusAITableCard: UIView {
             var height: CGFloat = rowIndex == 0 ? 46.0 : 40.0
             for column in 0 ..< table.columnCount {
                 let source = column < row.count ? row[column] : ""
-                // Set at the cell's own face, not at the answer's. The column was measured
-                // with `bodyFont` above, and a cell drawn a fifth larger than it was
-                // measured is a cell whose text does not fit it.
                 let attributed = AorusAIMarkdown.attributed(
                     source,
                     color: palette.label,
                     accent: palette.accent,
+                    mentions: mentions,
                     font: rowIndex == 0 ? headerFont : bodyFont
                 )
                 let mutable = NSMutableAttributedString(attributedString: attributed)
-                let available = max(1.0, naturalColumnWidths[column] - CellTextView.inset.left - CellTextView.inset.right)
+                let available = max(1.0, naturalColumnWidths[column] - Self.cellInset.left - Self.cellInset.right)
+                // Fit wide formula attachments before measuring row height so tall/wide formulas
+                // neither overflow horizontally nor clip vertically.
+                mutable.enumerateAttribute(.aorusAIMathBounds, in: NSRange(location: 0, length: mutable.length), options: []) { value, range, _ in
+                    guard let natural = (value as? NSValue)?.cgRectValue, natural.width > 0.0 else { return }
+                    for idx in range.location ..< NSMaxRange(range) {
+                        guard let att = mutable.attribute(.attachment, at: idx, effectiveRange: nil) as? NSTextAttachment else { continue }
+                        let scale = min(1.0, available / natural.width)
+                        att.bounds = CGRect(x: 0.0, y: natural.minY * scale, width: natural.width * scale, height: natural.height * scale)
+                    }
+                }
                 let bounds = mutable.boundingRect(
-                    with: CGSize(width: available, height: 500.0),
+                    with: CGSize(width: available, height: 1000.0),
                     options: [.usesLineFragmentOrigin, .usesFontLeading],
                     context: nil
                 )
-                height = max(height, min(104.0, ceil(bounds.height) + CellTextView.inset.top + CellTextView.inset.bottom))
+                height = max(height, min(360.0, ceil(bounds.height) + Self.cellInset.top + Self.cellInset.bottom))
                 rendered.append(mutable)
             }
             renderedRows.append(rendered)
             rowHeights.append(height)
         }
 
-        // Streaming tables grow one row (and often one cell) at a time. Keep the existing
-        // label grid whenever its shape is still a prefix of the new table; recreating a
-        // full 7 x 118 periodic table on every response.delta is needless main-thread work.
         let reusableGrid = cells.isEmpty || (
             cells.count <= rows.count && cells.allSatisfy { $0.count == table.columnCount }
         )
@@ -8388,29 +8465,30 @@ private final class AorusAITableCard: UIView {
             cells.removeAll(keepingCapacity: true)
         }
         for rowIndex in rows.indices {
-            var rowCells: [CellTextView] = rowIndex < cells.count ? cells[rowIndex] : []
+            var rowCells: [AorusAIMentionTextView] = rowIndex < cells.count ? cells[rowIndex] : []
             for column in 0 ..< table.columnCount {
-                let cell: CellTextView
+                let cell: AorusAIMentionTextView
                 if column < rowCells.count {
                     cell = rowCells[column]
                 } else {
-                    cell = CellTextView()
+                    cell = Self.makeCellTextView()
                     canvas.addSubview(cell)
                     rowCells.append(cell)
                 }
+                if let ctx = mentionContext {
+                    cell.configureMentions(context: ctx, theme: mentionTheme ?? theme)
+                }
+                cell.delegate = textViewDelegate
+                cell.onMentionTap = { [weak self] mention in
+                    self?.onMentionTap?(mention)
+                }
+                cell.linkTextAttributes = [.foregroundColor: palette.accent, .underlineStyle: 0]
+                cell.aorusMathInkColor = palette.label
+                cell.aorusMathBaseFontSize = 13.5
                 cell.attributedText = renderedRows[rowIndex][column]
+                cell.refreshMentionImages()
                 cell.textAlignment = table.alignments[column].textAlignment
                 cell.tintColor = palette.accent
-                // The head of the table is NOT the accent colour. The accent is this app's
-                // one loud colour and it is spent on things the reader is meant to act on;
-                // a column heading is not one, and a violet bar across every answer that
-                // happens to contain a table reads as decoration. It is the same neutral
-                // surface every other control in the app sits on, one step up from the
-                // body so the heading still separates.
-                //
-                // And the body rows are all the same. The grey/black banding underneath
-                // was a second pattern fighting the hairline grid that already separates
-                // the rows, and it is the grid that does that job properly.
                 cell.backgroundColor = rowIndex == 0 ? palette.controlFill : .clear
                 cell.layer.borderWidth = UIScreenPixel
                 cell.layer.borderColor = palette.separator.cgColor
@@ -8700,9 +8778,44 @@ enum AorusAIMarkdown {
         }
         let lines = source.components(separatedBy: .newlines)
         var index = 0
+        var inDisplayDollars = false
+        var inDisplayBrackets = false
+        var mathEnvDepth = 0
         while index < lines.count {
             let line = lines[index]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let insideMathBlock = inDisplayDollars || inDisplayBrackets || mathEnvDepth > 0
+            // Update multiline display-math state before deciding whether a line is a quote/rule.
+            if trimmed == "$$" {
+                inDisplayDollars.toggle()
+                flushQuote()
+                plain.append(line)
+                index += 1
+                continue
+            }
+            if trimmed == "\\[" {
+                inDisplayBrackets = true
+                flushQuote()
+                plain.append(line)
+                index += 1
+                continue
+            }
+            if trimmed == "\\]" {
+                inDisplayBrackets = false
+                flushQuote()
+                plain.append(line)
+                index += 1
+                continue
+            }
+            if trimmed.contains("\\begin{") { mathEnvDepth += 1 }
+            if trimmed.contains("\\end{") { mathEnvDepth = max(0, mathEnvDepth - 1) }
+
+            if insideMathBlock || mathEnvDepth > 0 {
+                flushQuote()
+                plain.append(line)
+                index += 1
+                continue
+            }
             if let match = table(startingAt: index, in: lines) {
                 flushQuote()
                 flushPlain()
@@ -8735,12 +8848,6 @@ enum AorusAIMarkdown {
               delimiter.count == headers.count else {
             return nil
         }
-        // One dash or more, which is what GFM actually defines a delimiter cell as
-        // (`:?-+:?`). Requiring three silently rejected every table whose separator the
-        // model wrote compactly -- `|:-:|`, `|--|`, `|-|` are all legal and all used --
-        // and the whole block then fell through to raw text with the pipes showing. That
-        // is the "works most of the time" part of the report: it depended on how wide the
-        // model happened to draw the rule.
         let delimiterPattern = #"^:?-+:?$"#
         guard delimiter.allSatisfy({ $0.range(of: delimiterPattern, options: .regularExpression) != nil }) else {
             return nil
@@ -8752,19 +8859,8 @@ enum AorusAIMarkdown {
         }
         var rows: [[String]] = []
         var cursor = index + 2
-        // A hard ceiling prevents an unexpectedly large model response from creating an
-        // unbounded number of UIKit views. It still covers full periodic tables and other
-        // practical in-chat data sets.
         while cursor < lines.count, rows.count < 160,
               let row = tableCells(in: lines[cursor]) {
-            // GFM: a body row may carry any number of cells. Short rows are padded, long
-            // rows have the excess ignored — the row is never a reason to stop.
-            //
-            // Aborting on a long row is the other half of the report. One stray trailing
-            // pipe, or one cell the model split in two, ended the table at that line and
-            // dumped every remaining row as raw pipes underneath a correct-looking header.
-            // During SSE the last row also arrives cell by cell, and padding keeps the
-            // answer one stable table instead of flashing a raw line while it lands.
             if row.count >= headers.count {
                 rows.append(Array(row.prefix(headers.count)))
             } else {
@@ -8816,9 +8912,6 @@ enum AorusAIMarkdown {
     /// The body face. Answers are set at 16.5/26.
     static let bodyFont = aorusUIFont(16.5)
 
-    /// Bold and italic together. UIKit has no system constructor for the pair, so the two
-    /// traits are asked of the semibold descriptor; a family that cannot supply them falls
-    /// back to plain semibold rather than losing the emphasis altogether.
     private static func boldItalicFont(size: CGFloat) -> UIFont {
         let base = aorusUIFont(size, .semibold)
         guard let descriptor = base.fontDescriptor.withSymbolicTraits([.traitBold, .traitItalic]) else {
@@ -8832,40 +8925,18 @@ enum AorusAIMarkdown {
                            accent: UIColor,
                            mentions: [String: AorusAIMention] = [:],
                            font baseFont: UIFont = bodyFont) -> NSAttributedString {
-        // Everything that has to be drawn — a fraction, a root, an operator with limits, a
-        // system — is lifted out here and put back at the very end, typeset. What is left in
-        // its place until then is one OBJECT REPLACEMENT CHARACTER, which no pass below
-        // matches and which therefore cannot be split, emphasised or linked by mistake.
         let rendered = AorusAIMath.render(source)
         let normalized = normalizeLists(rendered.text)
-        // Every size below is a ratio of the face this run is set in, not a number. A table
-        // cell is set at 13.5 and measured at 13.5; before this the cell was measured at its
-        // own size and then drawn at the answer's 16.5, so a cell wide enough for its text
-        // was given text a fifth wider than the column it had been given.
         let size = baseFont.pointSize
         let scale = size / bodyFont.pointSize
-        // The leading is expressed as line spacing rather than a fixed line height so a
-        // heading in the same paragraph keeps its own ascent instead of being clipped into
-        // a 26pt box.
         let output = NSMutableAttributedString(string: normalized, attributes: [.font: baseFont, .foregroundColor: color])
-        // Code first, and everything after it leaves code alone.
-        //
-        // `Напиши **жирным**` used to lose its asterisks: the bold pass ran first, matched
-        // inside the backticks and ate the very markers the sentence was about. Every pass
-        // below now skips a range that is inside a code span, so a code span shows what was
-        // written in it — markers, links and all.
         applyInlineCode(in: output, backgroundColor: accent.withAlphaComponent(0.12), size: size)
         applyMarkdownLinks(in: output, accent: accent)
-        // Both markers at once, and before either single pass.
-        //
-        // `apply` strips the delimiters and *sets* .font, so ***text*** used to be eaten by
-        // the bold pass into *text* in semibold, and the italic pass then matched what was
-        // left and overwrote the font — the bold was lost on exactly the words the model
-        // had emphasised hardest.
-        apply(pattern: #"\*\*\*(.+?)\*\*\*"#, in: output, font: boldItalicFont(size: size))
-        apply(pattern: #"\*\*(.+?)\*\*"#, in: output, font: aorusUIFont(size, .semibold))
-        apply(pattern: #"(?<!\*)\*([^*\n]+)\*(?!\*)"#, in: output, font: aorusItalicFont(size))
-        apply(pattern: #"(?<!\w)_([^_\n]+)_(?!\w)"#, in: output, font: aorusItalicFont(size))
+        apply(pattern: #"\*\*\*(.+?)\*\*\*"#, in: output, addingTraits: [.traitBold, .traitItalic], fallback: boldItalicFont(size: size))
+        apply(pattern: #"\*\*(.+?)\*\*"#, in: output, addingTraits: [.traitBold], fallback: aorusUIFont(size, .semibold))
+        // Require non-whitespace inside single `*...*` so multiplication (`2 * x + 3 * y`) stays intact.
+        apply(pattern: #"(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)"#, in: output, addingTraits: [.traitItalic], fallback: aorusItalicFont(size))
+        apply(pattern: #"(?<!\w)_(?!\s)([^_\n]+?)(?<!\s)_(?!\w)"#, in: output, addingTraits: [.traitItalic], fallback: aorusItalicFont(size))
         applyStrikethrough(in: output)
         applyHeadings(in: output, scale: scale)
         applyCalloutLabels(in: output, size: size)
@@ -8873,35 +8944,21 @@ enum AorusAIMarkdown {
         let paragraph = NSMutableParagraphStyle(); paragraph.lineSpacing = 6.0 * scale
         output.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: output.length))
         applyListParagraphs(in: output, scale: scale)
-        // Last, on the finished text: the mention ranges are found in what will actually be
-        // drawn, so nothing the markdown pass moved can put a pill on the wrong words.
+        // Drawn maths MUST run before mention pills so mention `\u{FFFC}` avatar attachments
+        // are never mistaken for math placeholders.
+        applyDrawnMaths(rendered.drawables, in: output, color: color, font: baseFont)
         AorusAIMentionRenderer.apply(
             to: output,
             resolved: mentions,
             font: baseFont,
             accent: accent,
-            // Not a link, deliberately.
-            //
-            // A `.link` attribute is what gives UIKit a target for a long press: it builds
-            // a preview and an action menu for the range, and doing that over a run that
-            // begins with a text attachment is what crashed the app when a pill was held.
-            // Declining the interaction in the delegate did not help, because the preview
-            // is built before the delegate is consulted. Without the attribute there is no
-            // interaction to build at all, and the tap is carried by the text view's own
-            // recogniser instead — same behaviour, none of the machinery.
             link: false
         )
-        // Last of all, so that no pass after it can move a range out from under an
-        // attachment, and so that the placeholders are found in the finished text.
-        applyDrawnMaths(rendered.drawables, in: output, color: color, font: baseFont)
         return output
     }
 
-    /// Draws each construct where its placeholder stands.
-    ///
-    /// Everything around them is left as it is — real, selectable text. A placeholder is one
-    /// character and an attachment is one character, so putting one in place of the other
-    /// moves nothing, and the ranges every earlier pass produced stay where they were.
+    /// Draws each construct where its placeholder stands, skipping any `\u{FFFC}` that already
+    /// carries an attachment or mention pill.
     private static func applyDrawnMaths(_ drawables: [AorusAIMath.Atom],
                                         in output: NSMutableAttributedString,
                                         color: UIColor,
@@ -8913,30 +8970,27 @@ enum AorusAIMarkdown {
         while index < drawables.count, searchRange.length > 0 {
             let found = text.range(of: AorusAIMath.drawablePlaceholder, options: [], range: searchRange)
             guard found.location != NSNotFound else { break }
+            let next = found.location + found.length
+            searchRange = NSRange(location: next, length: text.length - next)
+            if output.attribute(.attachment, at: found.location, effectiveRange: nil) != nil
+                || output.attribute(.aorusAIMention, at: found.location, effectiveRange: nil) != nil {
+                continue
+            }
             let drawable = drawables[index]
             let attachment = AorusAIMathTypesetter.attachment(
                 for: drawable, font: font, color: color
             )
             output.addAttribute(.attachment, value: attachment, range: found)
-            // A drawing is one OBJECT REPLACEMENT CHARACTER, and copying that gives a reader
-            // nothing at all. Both forms of the formula travel with it: the text it reads as,
-            // and the LaTeX it came from.
             output.addAttribute(.aorusAIMathText,
                                 value: AorusAIMath.plainText([drawable]), range: found)
             output.addAttribute(.aorusAIMathLaTeX,
                                 value: AorusAIMath.latex([drawable]), range: found)
-            // Its size as drawn, which the text it stands in fits it to when it is wider.
             output.addAttribute(.aorusAIMathBounds,
                                 value: NSValue(cgRect: attachment.bounds), range: found)
-            let next = found.location + found.length
-            searchRange = NSRange(location: next, length: text.length - next)
             index += 1
         }
     }
 
-    /// The text form: a table cell, a quote, anywhere a run of text is all there is and a
-    /// display equation has nowhere to go. The rules themselves live in AorusAIMath, where
-    /// they can be compiled and tested on their own.
     static func displayTypography(_ source: String) -> String {
         return normalizeLists(AorusAIMath.typography(source))
     }
@@ -8949,12 +9003,18 @@ enum AorusAIMarkdown {
                 let mark = nsLine.substring(with: match.range(at: 2)).trimmingCharacters(in: .whitespaces).isEmpty ? "☐" : "☑︎"
                 return nsLine.substring(with: match.range(at: 1)) + mark + " " + nsLine.substring(with: match.range(at: 3))
             }
-            guard let regex = cachedRegex(#"^(\s*)[-*+]\s+(.+)$"#),
+            guard let regex = cachedRegex(#"^(\s*)([-*+])\s+(.+)$"#),
                   let match = regex.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)) else {
                 return line
             }
             let nsLine = line as NSString
-            return nsLine.substring(with: match.range(at: 1)) + "- " + nsLine.substring(with: match.range(at: 2))
+            let marker = nsLine.substring(with: match.range(at: 2))
+            let rest = nsLine.substring(with: match.range(at: 3))
+            // Keep leading `+ ` when it is a wrapped mathematical continuation (e.g. `+ \u{FFFC}` or `+ 2x = 0`).
+            if marker == "+", rest.hasPrefix(AorusAIMath.drawablePlaceholder) || rest.contains("=") || rest.first?.isNumber == true {
+                return line
+            }
+            return nsLine.substring(with: match.range(at: 1)) + "- " + rest
         }.joined(separator: "\n")
     }
 
@@ -8982,7 +9042,7 @@ enum AorusAIMarkdown {
             let url: URL
             if externalURL.host?.lowercased() == "t.me",
                let username = externalURL.path.split(separator: "/").first.map(String.init),
-               username.range(of: #"^[A-Za-z0-9_]{5,32}$"#, options: .regularExpression) != nil,
+               username.range(of: #"^[A-Za-z0-9_]{4,32}$"#, options: .regularExpression) != nil,
                let internalURL = URL(string: "aorus-username://\(username)") {
                 url = internalURL
             } else {
@@ -8994,12 +9054,8 @@ enum AorusAIMarkdown {
         }
     }
 
-    /// Marks the inside of an inline code span, so the passes that run after it can tell what
-    /// the author wrote from what they meant.
     private static let codeSpan = NSAttributedString.Key.aorusAICodeSpan
 
-    /// Whether any part of `range` is inside a code span. For a token that is either wholly
-    /// code or wholly not — a URL, a handle — this is the question to ask.
     private static func isCode(_ range: NSRange, in value: NSAttributedString) -> Bool {
         guard range.length > 0, NSMaxRange(range) <= value.length else { return false }
         var found = false
@@ -9012,45 +9068,63 @@ enum AorusAIMarkdown {
         return found
     }
 
-    /// Whether the marker that OPENS `range` is inside a code span.
-    ///
-    /// The right question for anything with delimiters. A pair of asterisks written round a
-    /// code span is emphasis and must stay emphasis; a pair written INSIDE one is two
-    /// asterisks a reader is meant to see. Asking about the whole range cannot tell the two
-    /// apart, because in both cases part of the range is code.
     private static func startsInCode(_ range: NSRange, in value: NSAttributedString) -> Bool {
         return isCode(NSRange(location: range.location, length: min(1, range.length)), in: value)
     }
 
-    /// Sets a face over `range` without touching the code inside it — code is monospaced
-    /// wherever it stands, including in the middle of a bold sentence or a heading.
-    private static func setFont(_ font: UIFont, in range: NSRange, of value: NSMutableAttributedString) {
+    /// Applies symbolic font traits over `range` while preserving existing traits (so bold+italic
+    /// compose cleanly) and skipping inline code spans.
+    private static func applyFontTraits(_ traits: UIFontDescriptor.SymbolicTraits,
+                                        fallback: UIFont,
+                                        in range: NSRange,
+                                        of value: NSMutableAttributedString) {
         guard range.length > 0, NSMaxRange(range) <= value.length else { return }
-        // The ranges are collected before any of them is written to: changing attributes
-        // from inside `enumerateAttribute` is not something the enumeration promises to
-        // survive.
-        var plain: [NSRange] = []
-        value.enumerateAttribute(codeSpan, in: range, options: []) { marker, subrange, _ in
-            if marker == nil {
-                plain.append(subrange)
+        var edits: [(NSRange, UIFont)] = []
+        value.enumerateAttributes(in: range, options: []) { attrs, subrange, _ in
+            guard attrs[codeSpan] == nil else { return }
+            let existing = (attrs[.font] as? UIFont) ?? fallback
+            let combined = existing.fontDescriptor.symbolicTraits.union(traits)
+            if combined.contains([.traitBold, .traitItalic]) {
+                edits.append((subrange, boldItalicFont(size: existing.pointSize)))
+            } else if let descriptor = existing.fontDescriptor.withSymbolicTraits(combined) {
+                edits.append((subrange, UIFont(descriptor: descriptor, size: existing.pointSize)))
+            } else {
+                edits.append((subrange, fallback))
             }
         }
-        for subrange in plain {
+        for (subrange, font) in edits {
             value.addAttribute(.font, value: font, range: subrange)
         }
     }
 
-    private static func apply(pattern: String, in value: NSMutableAttributedString, font: UIFont) {
+    private static func setFont(_ font: UIFont, in range: NSRange, of value: NSMutableAttributedString) {
+        guard range.length > 0, NSMaxRange(range) <= value.length else { return }
+        var edits: [(NSRange, UIFont)] = []
+        value.enumerateAttributes(in: range, options: []) { attrs, subrange, _ in
+            guard attrs[codeSpan] == nil else { return }
+            if let existing = attrs[.font] as? UIFont,
+               existing.fontDescriptor.symbolicTraits.contains(.traitItalic),
+               let desc = font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(.traitItalic)) {
+                edits.append((subrange, UIFont(descriptor: desc, size: font.pointSize)))
+            } else {
+                edits.append((subrange, font))
+            }
+        }
+        for (subrange, resolved) in edits {
+            value.addAttribute(.font, value: resolved, range: subrange)
+        }
+    }
+
+    private static func apply(pattern: String,
+                              in value: NSMutableAttributedString,
+                              addingTraits traits: UIFontDescriptor.SymbolicTraits,
+                              fallback: UIFont) {
         guard let regex = cachedRegex(pattern) else { return }
         for match in regex.matches(in: value.string, range: NSRange(location: 0, length: value.length)).reversed() {
             if startsInCode(match.range, in: value) { continue }
-            // The inner text is taken WITH its attributes. Handing `replaceCharacters` a
-            // plain String gives every replaced character the attributes of the first one,
-            // which silently un-formats a code span that a pair of asterisks happens to
-            // enclose.
             let text = value.attributedSubstring(from: match.range(at: 1))
             value.replaceCharacters(in: match.range, with: text)
-            setFont(font, in: NSRange(location: match.range.location, length: text.length), of: value)
+            applyFontTraits(traits, fallback: fallback, in: NSRange(location: match.range.location, length: text.length), of: value)
         }
     }
 
@@ -9064,9 +9138,6 @@ enum AorusAIMarkdown {
         }
     }
 
-    /// Short labels introducing an example or result should read as structure, not as the
-    /// first words of the following sentence. Explicit Markdown remains authoritative;
-    /// this is only the compact convention models commonly emit without Markdown.
     private static func applyCalloutLabels(in value: NSMutableAttributedString, size: CGFloat) {
         let pattern = #"(?im)^(пример(?:\s+\d+)?|решение|ответ|итог|важно|example(?:\s+\d+)?|solution|answer|result|important):"#
         guard let regex = cachedRegex(pattern) else { return }
@@ -9090,8 +9161,6 @@ enum AorusAIMarkdown {
 
     private static func applyInlineCode(in value: NSMutableAttributedString, backgroundColor: UIColor, size: CGFloat) {
         guard let regex = cachedRegex(#"`([^`\n]+)`"#) else { return }
-        // Code sits a touch below the running text at every size — the same 15/16.5 the
-        // answer was designed at, kept as a ratio.
         let codeSize = size * (15.0 / 16.5)
         for match in regex.matches(in: value.string, range: NSRange(location: 0, length: value.length)).reversed() {
             let text = (value.string as NSString).substring(with: match.range(at: 1))
@@ -9105,27 +9174,29 @@ enum AorusAIMarkdown {
     }
 
     private static func applyHeadings(in value: NSMutableAttributedString, scale: CGFloat) {
-        guard let regex = cachedRegex(#"(?m)^(#{1,3})\s+(.+)$"#) else { return }
+        guard let regex = cachedRegex(#"(?m)^(#{1,6})\s+(.+)$"#) else { return }
         for match in regex.matches(in: value.string, range: NSRange(location: 0, length: value.length)).reversed() {
             if startsInCode(match.range, in: value) { continue }
             let text = value.attributedSubstring(from: match.range(at: 2))
             let level = match.range(at: 1).length
             value.replaceCharacters(in: match.range, with: text)
-            // Headings are the design's serif voice: 22 / 19 / 17, the same scale the
-            // answer titles use in the mockup.
-            let size: CGFloat = (level == 1 ? 22.0 : (level == 2 ? 19.0 : 17.0)) * scale
-            setFont(aorusAITitleFont(size: size, weight: .semibold),
+            let base: CGFloat
+            switch level {
+            case 1: base = 22.0
+            case 2: base = 19.0
+            case 3: base = 17.0
+            default: base = 16.0
+            }
+            setFont(aorusAITitleFont(size: base * scale, weight: .semibold),
                     in: NSRange(location: match.range.location, length: text.length), of: value)
         }
     }
 
     private static func applyLinks(in value: NSMutableAttributedString, accent: UIColor) {
-        // Apply general links first, then Telegram-specific links so t.me never
-        // gets overwritten with an external Safari destination.
         let patterns: [(String, (String) -> URL?)] = [
             (#"https?://[^\s<>]+"#, { URL(string: $0) }),
-            (#"(?<![\w@])@([A-Za-z0-9_]{5,32})"#, { URL(string: "aorus-username://\($0)") }),
-            (#"https?://t\.me/([A-Za-z0-9_]{5,32})(?:/\d+)?"#, { URL(string: "aorus-username://\($0)") })
+            (#"(?<![\w@])@([A-Za-z0-9_]{4,32})"#, { URL(string: "aorus-username://\($0)") }),
+            (#"https?://t\.me/([A-Za-z0-9_]{4,32})(?:/\d+)?"#, { URL(string: "aorus-username://\($0)") })
         ]
         for item in patterns {
             guard let regex = cachedRegex(item.0, options: [.caseInsensitive]) else { continue }

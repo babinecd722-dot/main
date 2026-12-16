@@ -54,7 +54,7 @@ private enum ShareInput {
     static func loadRepresentation(_ provider: NSItemProvider, types: [UTType], image: UTType?,
                                    movie: UTType?, completion: @escaping Completion) {
         let fileType = types.first { $0.conforms(to: .archive) }
-            ?? types.first { $0.conforms(to: .data) && !$0.conforms(to: .url) && !$0.conforms(to: .text) }
+            ?? types.first { $0.conforms(to: .data) && !$0.conforms(to: .url) && !$0.conforms(to: .text) && !$0.conforms(to: .propertyList) }
         let type = movie ?? image ?? fileType
         let namedDocument = !((provider.suggestedName ?? "") as NSString).pathExtension.isEmpty
         if type == nil, !types.contains(.fileURL), types.contains(.url) {

@@ -163,6 +163,8 @@ def patch_share_screen(source: str) -> str:
             return
         }
         if self.loadingNode == nil { self.caption = self.captureCaption?() ?? self.caption }"""),
+        ("        self.updateComponent(component: AnyComponent(ShareScreenComponent(model: self.model, sender: self.sender, externalShare: self.externalConfiguration == nil, initialCaption: self.caption, hasStory: self.shareStory != nil, animateOut: self.animateOut)), transition: .immediate)",
+         "        self.updateComponent(component: AnyComponent(ShareScreenComponent(model: self.model, sender: self.sender, externalShare: self.externalConfiguration == nil && !self.isHostedExternalShare, initialCaption: self.caption, hasStory: self.shareStory != nil, animateOut: self.animateOut)), transition: .immediate)"),
     )
     for old, new in edits:
         if source.count(new) == 1:

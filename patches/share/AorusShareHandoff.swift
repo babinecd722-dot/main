@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import UIKit
 import UniformTypeIdentifiers
 import Display
@@ -22,7 +23,7 @@ private struct AorusShareUpload {
         let sizes = items.map { $0.kind == .text ? 0.0 : Double($0.data.count) }
         let total = sizes.reduce(0, +)
         // Telegram's document threshold, applied to all bytes in this transfer.
-        self.showsProgress = total > 1.5 * 1024 * 1024 || items.contains { $0.kind == .photo }
+        self.showsProgress = total > 1.5 * 1024 * 1024 || items.contains { $0.kind == .photo || $0.kind == .video }
         self.weights = sizes.map { $0 / max(total, 1) }
     }
 
@@ -110,13 +111,15 @@ final class AorusShareHandoff {
                     guard let self, let app, self.activeType == type else { return }
                     self.whenUnlocked(app) { [weak self, weak app] in
                         guard let self, let app, self.activeType == type else { return }
-                        guard let items, board.changeCount == revision, packet.expires > Date() else {
+                        guard let items, packet.expires > Date() else {
                             self.failed(in: app)
                             return
                         }
                         self.activeType = nil
                         self.lastConsumed = type
-                        if board.contains(pasteboardTypes: [type]) { board.items = [] }
+                        if board.changeCount == revision && board.contains(pasteboardTypes: [type]) {
+                            board.items = []
+                        }
                         self.present(items, in: app)
                     }
                 }
@@ -141,6 +144,13 @@ final class AorusShareHandoff {
         let subject = ShareControllerSubject.fromExternal(items.count, { [processing] peers, threads, stars, caption, account, silent in
             guard let first = peers.first else { return .fail(.generic) }
             let state = account.stateManager
+            var temporaryVideoURLs: [URL] = []
+            let cleanupTempVideos = {
+                for url in temporaryVideoURLs {
+                    try? FileManager.default.removeItem(at: url)
+                }
+                temporaryVideoURLs.removeAll()
+            }
             let prepared = deferred { () -> Signal<PreparedShareItems, PreparedShareItemError> in
                 let upload = AorusShareUpload(items: items)
                 let signals: [MTSignal] = items.map { item in
@@ -154,6 +164,15 @@ final class AorusShareHandoff {
                         return MTSignal.single(["text": text])
                     }
                     let ext = (item.name as NSString).pathExtension
+                    if item.kind == .video {
+                        let fileExt = ext.isEmpty ? "mp4" : ext
+                        let tempURL = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("aorus_share_\(UUID().uuidString).\(fileExt)")
+                        if (try? item.data.write(to: tempURL, options: .atomic)) != nil {
+                            temporaryVideoURLs.append(tempURL)
+                            return MTSignal.single(["video": AVURLAsset(url: tempURL)])
+                        }
+                    }
                     let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
                     let input: [String: Any] = ["data": item.data, "fileName": item.name,
                                                 "mimeType": mime, "treatAsFile": item.kind != .photo]
@@ -201,6 +220,9 @@ final class AorusShareHandoff {
                     |> map { _ in ShareControllerExternalStatus.progress(1.0) }
                     |> then(.single(.done))
                 }
+            }
+            |> afterDisposed {
+                processing.async { cleanupTempVideos() }
             }
         })
         let screen = context.sharedContext.makeShareScreen(context: context,

@@ -30,10 +30,11 @@ public enum AorusAIMathTypesetter {
                                   font: UIFont,
                                   color: UIColor) -> NSTextAttachment {
         let plain = AorusAIMath.plainText([atom])
+        let keySource = AorusAIMath.latex([atom])
         let metrics = measure([atom], font: font)
         let size = CGSize(width: max(metrics.width.rounded(.up), 1),
                           height: max(metrics.height.rounded(.up), 1))
-        let image = cachedImage(key: cacheKey(plain: plain, font: font, color: color), size: size) {
+        let image = cachedImage(key: cacheKey(source: keySource, font: font, color: color), size: size) {
             draw([atom], at: CGPoint(x: 0, y: metrics.ascent), font: font, color: color)
         }
         let attachment = NSTextAttachment()
@@ -47,13 +48,6 @@ public enum AorusAIMathTypesetter {
 
     /// A whole formula as a picture that can leave the app: saved to the photo library, sent
     /// on, pasted somewhere else.
-    ///
-    /// Not the attachment's own image. That one is drawn at the size it has to sit at in a
-    /// sentence, which is right for reading and small for keeping — a long fraction saved at
-    /// reading size is a strip of grey. This draws the same tree again at whatever size it is
-    /// asked for, on its own background, with room around it, and at the screen's scale: the
-    /// result is as sharp as the formula on screen however wide it runs, because it is drawn
-    /// rather than enlarged.
     public static func image(for atoms: [AorusAIMath.Atom],
                              font: UIFont,
                              color: UIColor,
@@ -65,9 +59,6 @@ public enum AorusAIMathTypesetter {
                           height: max(metrics.height.rounded(.up), 1) + padding * 2.0)
         guard size.width < 8192.0, size.height < 8192.0 else { return nil }
         let format = UIGraphicsImageRendererFormat.preferred()
-        // Opaque, and filled edge to edge. A picture with any transparency left in it is shown
-        // by Photos on white, and white is what the formula is drawn in — the saved file was a
-        // white square with nothing legible on it.
         format.opaque = true
         return UIGraphicsImageRenderer(size: size, format: format).image { context in
             background.withAlphaComponent(1.0).setFill()
@@ -77,24 +68,18 @@ public enum AorusAIMathTypesetter {
     }
 
     // MARK: - Cache
-    //
-    // A streaming answer is re-rendered on every token, and every render would otherwise draw
-    // everything in it again. The same construct at the same size in the same colour is the
-    // same picture, so it is drawn once.
 
     private static let images = NSCache<NSString, UIImage>()
 
-    private static func cacheKey(plain: String, font: UIFont, color: UIColor) -> NSString? {
+    private static func cacheKey(source: String, font: UIFont, color: UIColor) -> NSString? {
         var red: CGFloat = 0
         var green: CGFloat = 0
         var blue: CGFloat = 0
         var alpha: CGFloat = 0
         guard color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else {
-            // A pattern colour has no stable key; draw it every time rather than hand back a
-            // picture in the wrong colour.
             return nil
         }
-        return "\(plain)|\(font.fontName)|\(font.pointSize)|\(red),\(green),\(blue),\(alpha)" as NSString
+        return "\(source)|\(font.fontName)|\(font.pointSize)|\(red),\(green),\(blue),\(alpha)" as NSString
     }
 
     private static func cachedImage(key: NSString?, size: CGSize, body: () -> Void) -> UIImage {
@@ -120,15 +105,10 @@ public enum AorusAIMathTypesetter {
         static let zero = Metrics(width: 0, ascent: 0, descent: 0)
     }
 
-    /// A fraction's halves, a root's degree and a script are set smaller than the line they
-    /// sit in, the way every typesetter does it, down to a floor so a deep nesting stays
-    /// legible rather than vanishing.
     private static func smaller(_ font: UIFont, by factor: CGFloat) -> UIFont {
         return font.withSize(max(font.pointSize * factor, 9.0))
     }
 
-    /// Where a fraction's rule sits: the maths axis, a little above the baseline, so the bar
-    /// lines up with the `=` next to it rather than with the bottom of the letters.
     private static func axis(for font: UIFont) -> CGFloat { return font.pointSize * 0.26 }
 
     private static func gap(for font: UIFont) -> CGFloat { return max(font.pointSize * 0.16, 2.0) }
@@ -143,7 +123,6 @@ public enum AorusAIMathTypesetter {
 
     private static func subscriptShift(_ font: UIFont) -> CGFloat { return font.pointSize * 0.16 }
 
-    /// ∑ and ∏ are set larger than the line; `lim` and `max` are words and are not.
     private static func operatorFont(symbol: String, font: UIFont) -> UIFont {
         let isWord = symbol.first.map { $0.isLetter } ?? false
         return isWord ? font : font.withSize(font.pointSize * 1.45)
@@ -159,13 +138,80 @@ public enum AorusAIMathTypesetter {
         return (value as NSString).size(withAttributes: [.font: font]).width
     }
 
+    private static let vectorDelimiters: Set<String> = ["(", ")", "[", "]", "{", "}", "|", "‖"]
+
+    private static func usesVectorDelimiter(_ value: String, height: CGFloat, font: UIFont) -> Bool {
+        return vectorDelimiters.contains(value) && height > font.lineHeight * 1.25
+    }
+
     /// A delimiter grown to what it holds. An empty one takes no room at all, which is how
     /// `\left.` is drawn.
     private static func delimiterMetrics(_ value: String, height: CGFloat, font: UIFont) -> Metrics {
         guard !value.isEmpty else { return Metrics.zero }
-        let scaled = scaledFont(height: height, font: font, limit: 3.5)
+        let halfH = max(height, font.lineHeight) * 0.5 + padding(for: font) * 0.5
+        let ax = axis(for: font)
+        if usesVectorDelimiter(value, height: height, font: font) {
+            let strokeWidth = max(rule(for: font) * 1.15, 1.2)
+            let w: CGFloat
+            switch value {
+            case "|":
+                w = strokeWidth + padding(for: font) * 1.6
+            case "‖":
+                w = strokeWidth * 2.0 + max(2.5, font.pointSize * 0.16) + padding(for: font) * 1.6
+            case "{", "}":
+                w = max(font.pointSize * 0.48, min(height * 0.18, font.pointSize * 0.72)) + padding(for: font) * 0.8
+            case "(", ")":
+                w = max(font.pointSize * 0.38, min(height * 0.16, font.pointSize * 0.62)) + padding(for: font) * 0.8
+            default: // "[", "]"
+                w = max(font.pointSize * 0.34, min(height * 0.12, font.pointSize * 0.5)) + padding(for: font) * 0.8
+            }
+            return Metrics(width: w, ascent: halfH + ax, descent: max(halfH - ax, 0))
+        }
+        let scaled = scaledFont(height: height, font: font, limit: 6.0)
+        let scaledHalf = scaled.lineHeight * 0.5
         return Metrics(width: width(of: value, font: scaled) + padding(for: font) * 0.5,
-                       ascent: scaled.ascender * 0.86, descent: -scaled.descender * 0.86)
+                       ascent: max(scaledHalf + ax, scaled.ascender),
+                       descent: max(scaledHalf - ax, -scaled.descender))
+    }
+
+    /// Computes vertical shifts (baseline offsets from the base's baseline) for upper and lower
+    /// scripts so dual scripts never collide and scripts on tall bases (fractions, matrices,
+    /// delimited groups) sit cleanly at the top/bottom corners of the base.
+    private static func scriptOffsets(root: Metrics,
+                                      raised: Metrics,
+                                      lowered: Metrics,
+                                      hasUpper: Bool,
+                                      hasLower: Bool,
+                                      font: UIFont) -> (upperShift: CGFloat, lowerShift: CGFloat) {
+        let tallAscent = root.ascent > font.ascender * 1.15
+        let tallDescent = root.descent > (-font.descender) * 1.25
+        var up: CGFloat = 0
+        var down: CGFloat = 0
+        if hasUpper {
+            let baseUp = tallAscent
+                ? max(superscriptShift(font), root.ascent - font.xHeight * 0.35 + raised.descent)
+                : max(superscriptShift(font), raised.descent + gap(for: font) * 0.2)
+            up = baseUp
+        }
+        if hasLower {
+            let baseDown = tallDescent
+                ? max(subscriptShift(font), root.descent - font.xHeight * 0.25 + lowered.ascent)
+                : max(subscriptShift(font), lowered.ascent - font.xHeight * 0.35)
+            down = baseDown
+        }
+        if hasUpper && hasLower {
+            // Ensure minimum vertical clearance between bottom of superscript and top of subscript.
+            let upperBottom = -up + raised.descent
+            let lowerTop = down - lowered.ascent
+            let minGap = max(font.pointSize * 0.14, 2.0)
+            let separation = lowerTop - upperBottom
+            if separation < minGap {
+                let push = (minGap - separation) * 0.5
+                up += push
+                down += push
+            }
+        }
+        return (up, down)
     }
 
     private static func measure(_ atoms: [AorusAIMath.Atom], font: UIFont) -> Metrics {
@@ -188,6 +234,9 @@ public enum AorusAIMathTypesetter {
             return Metrics(width: width(of: value, font: font),
                            ascent: font.ascender, descent: -font.descender)
 
+        case .columnBreak:
+            return Metrics(width: font.pointSize * 0.5, ascent: font.ascender, descent: -font.descender)
+
         case let .fraction(numerator, denominator):
             let inner = smaller(font, by: 0.92)
             let top = measure(numerator, font: inner)
@@ -203,12 +252,17 @@ public enum AorusAIMathTypesetter {
             let inside = measure(body, font: font)
             let bar = rule(for: font)
             let clearance = gap(for: font)
-            let signFont = scaledFont(height: inside.height + clearance + bar, font: font, limit: 4.0)
-            let index = degree.isEmpty ? Metrics.zero : measure(degree, font: smaller(font, by: 0.62))
+            let radWidth = max(font.pointSize * 0.58, min(inside.height * 0.22, font.pointSize * 0.95))
+            let indexFont = smaller(font, by: 0.62)
+            let index = degree.isEmpty ? Metrics.zero : measure(degree, font: indexFont)
+            let indexAdvance = degree.isEmpty ? 0 : max(index.width - radWidth * 0.25, index.width * 0.6)
+            let topAscent = inside.ascent + clearance + bar
+            let indexBaselineAbove = inside.ascent * 0.45 + clearance
+            let indexTopAscent = degree.isEmpty ? 0 : indexBaselineAbove + index.ascent
             return Metrics(
-                width: index.width + width(of: "√", font: signFont) + inside.width + padding(for: font),
-                ascent: max(inside.ascent + clearance + bar, signFont.ascender),
-                descent: max(inside.descent, -signFont.descender)
+                width: indexAdvance + radWidth + inside.width + padding(for: font),
+                ascent: max(topAscent, indexTopAscent),
+                descent: inside.descent + bar
             )
 
         case let .script(base, upper, lower):
@@ -216,10 +270,12 @@ public enum AorusAIMathTypesetter {
             let small = smaller(font, by: 0.72)
             let raised = upper.isEmpty ? Metrics.zero : measure(upper, font: small)
             let lowered = lower.isEmpty ? Metrics.zero : measure(lower, font: small)
+            let offsets = scriptOffsets(root: root, raised: raised, lowered: lowered,
+                                        hasUpper: !upper.isEmpty, hasLower: !lower.isEmpty, font: font)
             return Metrics(
                 width: root.width + max(raised.width, lowered.width),
-                ascent: max(root.ascent, upper.isEmpty ? 0 : superscriptShift(font) + raised.ascent),
-                descent: max(root.descent, lower.isEmpty ? 0 : subscriptShift(font) + lowered.descent)
+                ascent: max(root.ascent, upper.isEmpty ? 0 : offsets.upperShift + raised.ascent),
+                descent: max(root.descent, lower.isEmpty ? 0 : offsets.lowerShift + lowered.descent)
             )
 
         case let .bigOperator(symbol, upper, lower):
@@ -237,37 +293,127 @@ public enum AorusAIMathTypesetter {
 
         case let .delimited(open, close, body):
             let inside = measure(body, font: font)
-            let left = delimiterMetrics(open, height: inside.height, font: font)
-            let right = delimiterMetrics(close, height: inside.height, font: font)
+            let ax = axis(for: font)
+            let symmetricHeight = 2.0 * max(inside.ascent - ax, inside.descent + ax)
+            let delimHeight = max(inside.height, symmetricHeight)
+            let left = delimiterMetrics(open, height: delimHeight, font: font)
+            let right = delimiterMetrics(close, height: delimHeight, font: font)
             return Metrics(
                 width: left.width + inside.width + right.width,
                 ascent: max(inside.ascent, max(left.ascent, right.ascent)),
                 descent: max(inside.descent, max(left.descent, right.descent))
             )
 
-        case let .stack(open, rows):
-            let layout = stackLayout(rows: rows, font: font)
-            let bracket = delimiterMetrics(open, height: layout.height, font: font)
-            // Centred on the maths axis, so a system sits beside an `=` the way one should.
-            return Metrics(width: bracket.width + layout.width + padding(for: font),
-                           ascent: layout.height / 2 + axis(for: font),
-                           descent: max(layout.height / 2 - axis(for: font), 0))
+        case let .stack(open, close, rows):
+            let layout = stackLayout(rows: rows, open: open, close: close, font: font)
+            let left = delimiterMetrics(open, height: layout.height, font: font)
+            let right = delimiterMetrics(close, height: layout.height, font: font)
+            let ax = axis(for: font)
+            let bodyAscent = layout.height / 2 + ax
+            let bodyDescent = max(layout.height / 2 - ax, 0)
+            let pad = (open.isEmpty && close.isEmpty) ? padding(for: font) * 0.5 : padding(for: font)
+            return Metrics(
+                width: left.width + layout.width + right.width + pad,
+                ascent: max(bodyAscent, max(left.ascent, right.ascent)),
+                descent: max(bodyDescent, max(left.descent, right.descent))
+            )
+
+        case let .accent(kind, body):
+            let inside = measure(body, font: font)
+            let bar = rule(for: font)
+            let clearance = gap(for: font)
+            switch kind {
+            case .overline:
+                return Metrics(width: inside.width + padding(for: font) * 0.4,
+                               ascent: inside.ascent + clearance + bar,
+                               descent: inside.descent)
+            case .underline:
+                return Metrics(width: inside.width + padding(for: font) * 0.4,
+                               ascent: inside.ascent,
+                               descent: inside.descent + clearance + bar)
+            case .boxed:
+                let inset = padding(for: font) * 1.4
+                return Metrics(width: inside.width + inset * 2 + bar * 2,
+                               ascent: inside.ascent + inset + bar,
+                               descent: inside.descent + inset + bar)
+            case .cancel:
+                return Metrics(width: inside.width + padding(for: font) * 0.6,
+                               ascent: inside.ascent + bar,
+                               descent: inside.descent + bar)
+            case .vec, .hat, .tilde:
+                let markHeight = max(font.pointSize * 0.24, 3.5)
+                return Metrics(width: inside.width + padding(for: font) * 0.4,
+                               ascent: inside.ascent + clearance * 0.7 + markHeight,
+                               descent: inside.descent)
+            }
         }
     }
 
-    private static func stackLayout(rows: [[AorusAIMath.Atom]],
-                                    font: UIFont) -> (width: CGFloat, height: CGFloat, rows: [Metrics]) {
-        let spacing = gap(for: font) * 0.5
-        var width: CGFloat = 0
-        var height: CGFloat = 0
-        var measured: [Metrics] = []
-        for (offset, row) in rows.enumerated() {
-            let piece = measure(row, font: font)
-            measured.append(piece)
-            width = max(width, piece.width)
-            height += piece.height + (offset == 0 ? 0 : spacing)
+    private struct StackLayout {
+        var width: CGFloat
+        var height: CGFloat
+        var colWidths: [CGFloat]
+        var colGap: CGFloat
+        var rowMetrics: [Metrics]
+        var cellGrid: [[[AorusAIMath.Atom]]]
+        var cellMetrics: [[Metrics]]
+        var centerCells: Bool
+    }
+
+    private static func splitRowColumns(_ row: [AorusAIMath.Atom]) -> [[AorusAIMath.Atom]] {
+        var cols: [[AorusAIMath.Atom]] = []
+        var current: [AorusAIMath.Atom] = []
+        for atom in row {
+            if case .columnBreak = atom {
+                cols.append(current)
+                current = []
+            } else {
+                current.append(atom)
+            }
         }
-        return (width, height, measured)
+        cols.append(current)
+        return cols
+    }
+
+    private static func stackLayout(rows: [[AorusAIMath.Atom]],
+                                    open: String,
+                                    close: String,
+                                    font: UIFont) -> StackLayout {
+        let spacing = gap(for: font) * 0.75
+        let isMatrix = !open.isEmpty && !close.isEmpty
+        let colGap = font.pointSize * (isMatrix ? 0.75 : 0.45)
+        var grid: [[[AorusAIMath.Atom]]] = []
+        var cellMetrics: [[Metrics]] = []
+        var colWidths: [CGFloat] = []
+        var rowMetrics: [Metrics] = []
+        var height: CGFloat = 0
+
+        for (offset, row) in rows.enumerated() {
+            let cells = splitRowColumns(row)
+            grid.append(cells)
+            var rowM = Metrics(width: 0, ascent: font.ascender, descent: -font.descender)
+            var cMetrics: [Metrics] = []
+            for (cIdx, cell) in cells.enumerated() {
+                let m = cell.isEmpty
+                    ? Metrics(width: 0, ascent: font.ascender, descent: -font.descender)
+                    : measure(cell, font: font)
+                cMetrics.append(m)
+                if cIdx >= colWidths.count {
+                    colWidths.append(m.width)
+                } else {
+                    colWidths[cIdx] = max(colWidths[cIdx], m.width)
+                }
+                rowM.ascent = max(rowM.ascent, m.ascent)
+                rowM.descent = max(rowM.descent, m.descent)
+            }
+            cellMetrics.append(cMetrics)
+            rowMetrics.append(rowM)
+            height += rowM.height + (offset == 0 ? 0 : spacing)
+        }
+        let totalWidth = colWidths.reduce(0, +) + CGFloat(max(colWidths.count - 1, 0)) * colGap
+        return StackLayout(width: totalWidth, height: height, colWidths: colWidths,
+                           colGap: colGap, rowMetrics: rowMetrics, cellGrid: grid,
+                           cellMetrics: cellMetrics, centerCells: isMatrix)
     }
 
     // MARK: - Drawing
@@ -282,12 +428,123 @@ public enum AorusAIMathTypesetter {
         }
     }
 
+    private static func drawDelimiter(_ value: String,
+                                      x: CGFloat,
+                                      width: CGFloat,
+                                      centreY: CGFloat,
+                                      height: CGFloat,
+                                      font: UIFont,
+                                      color: UIColor) {
+        guard !value.isEmpty else { return }
+        if !usesVectorDelimiter(value, height: height, font: font) {
+            let scaled = scaledFont(height: height, font: font, limit: 6.0)
+            drawText(value, at: CGPoint(x: x, y: centreY - scaled.lineHeight / 2),
+                     font: scaled, color: color)
+            return
+        }
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let halfH = max(height, font.lineHeight) * 0.5 + padding(for: font) * 0.35
+        let top = centreY - halfH
+        let bottom = centreY + halfH
+        let pad = padding(for: font) * 0.4
+        let leftX = x + pad
+        let rightX = x + width - pad
+        let stroke = max(rule(for: font) * 1.15, 1.2)
+        ctx.saveGState()
+        color.setStroke()
+        ctx.setLineWidth(stroke)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        switch value {
+        case "(":
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: rightX, y: top))
+            path.addQuadCurve(to: CGPoint(x: rightX, y: bottom),
+                              controlPoint: CGPoint(x: leftX - (rightX - leftX) * 0.2, y: centreY))
+            path.lineWidth = stroke
+            path.stroke()
+        case ")":
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: leftX, y: top))
+            path.addQuadCurve(to: CGPoint(x: leftX, y: bottom),
+                              controlPoint: CGPoint(x: rightX + (rightX - leftX) * 0.2, y: centreY))
+            path.lineWidth = stroke
+            path.stroke()
+        case "[":
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: rightX, y: top))
+            path.addLine(to: CGPoint(x: leftX, y: top))
+            path.addLine(to: CGPoint(x: leftX, y: bottom))
+            path.addLine(to: CGPoint(x: rightX, y: bottom))
+            path.lineWidth = stroke
+            path.stroke()
+        case "]":
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: leftX, y: top))
+            path.addLine(to: CGPoint(x: rightX, y: top))
+            path.addLine(to: CGPoint(x: rightX, y: bottom))
+            path.addLine(to: CGPoint(x: leftX, y: bottom))
+            path.lineWidth = stroke
+            path.stroke()
+        case "|":
+            let midX = (leftX + rightX) * 0.5
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: midX, y: top))
+            path.addLine(to: CGPoint(x: midX, y: bottom))
+            path.lineWidth = stroke
+            path.stroke()
+        case "‖":
+            let sep = max(2.5, font.pointSize * 0.16) * 0.5
+            let midX = (leftX + rightX) * 0.5
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: midX - sep, y: top))
+            path.addLine(to: CGPoint(x: midX - sep, y: bottom))
+            path.move(to: CGPoint(x: midX + sep, y: top))
+            path.addLine(to: CGPoint(x: midX + sep, y: bottom))
+            path.lineWidth = stroke
+            path.stroke()
+        case "{":
+            let midX = (leftX + rightX) * 0.5
+            let curve = min(halfH * 0.28, (rightX - leftX) * 0.9)
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: rightX, y: top))
+            path.addQuadCurve(to: CGPoint(x: midX, y: top + curve), controlPoint: CGPoint(x: midX, y: top))
+            path.addLine(to: CGPoint(x: midX, y: centreY - curve))
+            path.addQuadCurve(to: CGPoint(x: leftX, y: centreY), controlPoint: CGPoint(x: midX, y: centreY))
+            path.addQuadCurve(to: CGPoint(x: midX, y: centreY + curve), controlPoint: CGPoint(x: midX, y: centreY))
+            path.addLine(to: CGPoint(x: midX, y: bottom - curve))
+            path.addQuadCurve(to: CGPoint(x: rightX, y: bottom), controlPoint: CGPoint(x: midX, y: bottom))
+            path.lineWidth = stroke
+            path.stroke()
+        case "}":
+            let midX = (leftX + rightX) * 0.5
+            let curve = min(halfH * 0.28, (rightX - leftX) * 0.9)
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: leftX, y: top))
+            path.addQuadCurve(to: CGPoint(x: midX, y: top + curve), controlPoint: CGPoint(x: midX, y: top))
+            path.addLine(to: CGPoint(x: midX, y: centreY - curve))
+            path.addQuadCurve(to: CGPoint(x: rightX, y: centreY), controlPoint: CGPoint(x: midX, y: centreY))
+            path.addQuadCurve(to: CGPoint(x: midX, y: centreY + curve), controlPoint: CGPoint(x: midX, y: centreY))
+            path.addLine(to: CGPoint(x: midX, y: bottom - curve))
+            path.addQuadCurve(to: CGPoint(x: leftX, y: bottom), controlPoint: CGPoint(x: midX, y: bottom))
+            path.lineWidth = stroke
+            path.stroke()
+        default:
+            break
+        }
+        ctx.restoreGState()
+    }
+
     private static func draw(_ atom: AorusAIMath.Atom, at origin: CGPoint,
                              font: UIFont, color: UIColor) {
         switch atom {
         case let .text(value):
             drawText(value, at: CGPoint(x: origin.x, y: origin.y - font.ascender),
                      font: font, color: color)
+
+        case .columnBreak:
+            break
 
         case let .fraction(numerator, denominator):
             let inner = smaller(font, by: 0.92)
@@ -297,8 +554,6 @@ public enum AorusAIMathTypesetter {
             let inset = padding(for: font)
             let content = max(top.width, bottom.width)
             let barY = origin.y - axis(for: font) - bar / 2
-            // Each half centred over the other, which is what makes the bar look like it
-            // belongs to both of them.
             draw(numerator,
                  at: CGPoint(x: origin.x + inset + (content - top.width) / 2,
                              y: barY - gap(for: font) - top.descent),
@@ -315,34 +570,50 @@ public enum AorusAIMathTypesetter {
             let inside = measure(body, font: font)
             let bar = rule(for: font)
             let clearance = gap(for: font)
-            let signFont = scaledFont(height: inside.height + clearance + bar, font: font, limit: 4.0)
-            let index = degree.isEmpty ? Metrics.zero : measure(degree, font: smaller(font, by: 0.62))
-            let signX = origin.x + index.width
-            drawText("√", at: CGPoint(x: signX, y: origin.y - signFont.ascender),
-                     font: signFont, color: color)
+            let radWidth = max(font.pointSize * 0.58, min(inside.height * 0.22, font.pointSize * 0.95))
+            let indexFont = smaller(font, by: 0.62)
+            let index = degree.isEmpty ? Metrics.zero : measure(degree, font: indexFont)
+            let indexAdvance = degree.isEmpty ? 0 : max(index.width - radWidth * 0.25, index.width * 0.6)
+            let signX = origin.x + indexAdvance
+            let bodyX = signX + radWidth
+            let topY = origin.y - inside.ascent - clearance - bar * 0.5
+            let bottomY = origin.y + inside.descent + bar * 0.3
+            let hookY = origin.y - inside.ascent * 0.22
+
             if !degree.isEmpty {
-                // In the crook of the sign, which is where a degree belongs.
-                draw(degree,
-                     at: CGPoint(x: origin.x, y: origin.y - inside.ascent * 0.55 - clearance),
-                     font: smaller(font, by: 0.62), color: color)
+                let indexBaselineY = origin.y - inside.ascent * 0.45 - clearance
+                draw(degree, at: CGPoint(x: origin.x, y: indexBaselineY), font: indexFont, color: color)
             }
-            let bodyX = signX + width(of: "√", font: signFont)
+            // Vector radical sign + vinculum meeting at the exact corner `(bodyX, topY)`.
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: signX, y: hookY + bar * 1.5))
+            path.addLine(to: CGPoint(x: signX + radWidth * 0.22, y: hookY))
+            path.addLine(to: CGPoint(x: signX + radWidth * 0.50, y: bottomY))
+            path.addLine(to: CGPoint(x: bodyX, y: topY))
+            path.addLine(to: CGPoint(x: bodyX + inside.width + padding(for: font) * 0.75, y: topY))
+            path.lineWidth = max(bar * 1.1, 1.1)
+            path.lineCapStyle = .round
+            path.lineJoinStyle = .round
+            color.setStroke()
+            path.stroke()
+
             draw(body, at: CGPoint(x: bodyX, y: origin.y), font: font, color: color)
-            color.setFill()
-            UIRectFill(CGRect(x: bodyX - bar / 2, y: origin.y - inside.ascent - clearance - bar,
-                              width: inside.width + padding(for: font), height: bar))
 
         case let .script(base, upper, lower):
             let root = measure(base, font: font)
             draw(base, at: origin, font: font, color: color)
             let small = smaller(font, by: 0.72)
+            let raised = upper.isEmpty ? Metrics.zero : measure(upper, font: small)
+            let lowered = lower.isEmpty ? Metrics.zero : measure(lower, font: small)
+            let offsets = scriptOffsets(root: root, raised: raised, lowered: lowered,
+                                        hasUpper: !upper.isEmpty, hasLower: !lower.isEmpty, font: font)
             let x = origin.x + root.width
             if !upper.isEmpty {
-                draw(upper, at: CGPoint(x: x, y: origin.y - superscriptShift(font)),
+                draw(upper, at: CGPoint(x: x, y: origin.y - offsets.upperShift),
                      font: small, color: color)
             }
             if !lower.isEmpty {
-                draw(lower, at: CGPoint(x: x, y: origin.y + subscriptShift(font)),
+                draw(lower, at: CGPoint(x: x, y: origin.y + offsets.lowerShift),
                      font: small, color: color)
             }
 
@@ -374,39 +645,141 @@ public enum AorusAIMathTypesetter {
 
         case let .delimited(open, close, body):
             let inside = measure(body, font: font)
-            let scaled = scaledFont(height: inside.height, font: font, limit: 3.5)
-            let left = delimiterMetrics(open, height: inside.height, font: font)
-            // A grown delimiter is centred on the maths axis, like the content it holds.
-            let centre = origin.y - axis(for: font)
-            if !open.isEmpty {
-                drawText(open, at: CGPoint(x: origin.x, y: centre - scaled.lineHeight / 2),
-                         font: scaled, color: color)
-            }
+            let ax = axis(for: font)
+            let symmetricHeight = 2.0 * max(inside.ascent - ax, inside.descent + ax)
+            let delimHeight = max(inside.height, symmetricHeight)
+            let left = delimiterMetrics(open, height: delimHeight, font: font)
+            let right = delimiterMetrics(close, height: delimHeight, font: font)
+            let centre = origin.y - ax
+            drawDelimiter(open, x: origin.x, width: left.width, centreY: centre,
+                          height: delimHeight, font: font, color: color)
             draw(body, at: CGPoint(x: origin.x + left.width, y: origin.y), font: font, color: color)
-            if !close.isEmpty {
-                drawText(close,
-                         at: CGPoint(x: origin.x + left.width + inside.width,
-                                     y: centre - scaled.lineHeight / 2),
-                         font: scaled, color: color)
+            drawDelimiter(close, x: origin.x + left.width + inside.width, width: right.width,
+                          centreY: centre, height: delimHeight, font: font, color: color)
+
+        case let .stack(open, close, rows):
+            let layout = stackLayout(rows: rows, open: open, close: close, font: font)
+            let left = delimiterMetrics(open, height: layout.height, font: font)
+            let right = delimiterMetrics(close, height: layout.height, font: font)
+            let spacing = gap(for: font) * 0.75
+            let ax = axis(for: font)
+            let centre = origin.y - ax
+            let contentPad = (open.isEmpty && close.isEmpty) ? padding(for: font) * 0.25 : padding(for: font) * 0.5
+
+            drawDelimiter(open, x: origin.x, width: left.width, centreY: centre,
+                          height: layout.height, font: font, color: color)
+
+            var y = origin.y - layout.height / 2 - ax
+            let baseX = origin.x + left.width + contentPad
+            for (rIdx, cells) in layout.cellGrid.enumerated() {
+                let rowM = layout.rowMetrics[rIdx]
+                var colX = baseX
+                for (cIdx, cell) in cells.enumerated() {
+                    let colW = layout.colWidths[cIdx]
+                    let cellM = layout.cellMetrics[rIdx][cIdx]
+                    let alignOffset: CGFloat
+                    if layout.centerCells {
+                        alignOffset = (colW - cellM.width) * 0.5
+                    } else if open.isEmpty && close.isEmpty && layout.colWidths.count == 2 && cIdx == 0 {
+                        // In `aligned` (`a &= b`), right-align column 0 so `=` lines up vertically.
+                        alignOffset = colW - cellM.width
+                    } else {
+                        alignOffset = 0
+                    }
+                    if !cell.isEmpty {
+                        draw(cell, at: CGPoint(x: colX + alignOffset, y: y + rowM.ascent),
+                             font: font, color: color)
+                    }
+                    colX += colW + layout.colGap
+                }
+                y += rowM.height + spacing
             }
 
-        case let .stack(open, rows):
-            let layout = stackLayout(rows: rows, font: font)
-            let bracket = delimiterMetrics(open, height: layout.height, font: font)
-            let spacing = gap(for: font) * 0.5
-            if !open.isEmpty {
-                let scaled = scaledFont(height: layout.height, font: font, limit: 3.5)
-                drawText(open,
-                         at: CGPoint(x: origin.x,
-                                     y: origin.y - axis(for: font) - scaled.lineHeight / 2),
-                         font: scaled, color: color)
-            }
-            var y = origin.y - layout.height / 2 - axis(for: font)
-            for (offset, row) in rows.enumerated() {
-                let piece = layout.rows[offset]
-                draw(row, at: CGPoint(x: origin.x + bracket.width, y: y + piece.ascent),
-                     font: font, color: color)
-                y += piece.height + spacing
+            drawDelimiter(close, x: baseX + layout.width + contentPad, width: right.width,
+                          centreY: centre, height: layout.height, font: font, color: color)
+
+        case let .accent(kind, body):
+            let inside = measure(body, font: font)
+            let bar = rule(for: font)
+            let clearance = gap(for: font)
+            switch kind {
+            case .overline:
+                let x = origin.x + padding(for: font) * 0.2
+                draw(body, at: CGPoint(x: x, y: origin.y), font: font, color: color)
+                color.setFill()
+                UIRectFill(CGRect(x: x, y: origin.y - inside.ascent - clearance - bar,
+                                  width: inside.width, height: bar))
+            case .underline:
+                let x = origin.x + padding(for: font) * 0.2
+                draw(body, at: CGPoint(x: x, y: origin.y), font: font, color: color)
+                color.setFill()
+                UIRectFill(CGRect(x: x, y: origin.y + inside.descent + clearance,
+                                  width: inside.width, height: bar))
+            case .boxed:
+                let inset = padding(for: font) * 1.4
+                let x = origin.x + inset + bar
+                draw(body, at: CGPoint(x: x, y: origin.y), font: font, color: color)
+                let rect = CGRect(x: origin.x + bar * 0.5,
+                                  y: origin.y - inside.ascent - inset - bar * 0.5,
+                                  width: inside.width + inset * 2 + bar,
+                                  height: inside.height + inset * 2 + bar)
+                let path = UIBezierPath(roundedRect: rect, cornerRadius: max(2.0, bar * 1.5))
+                path.lineWidth = bar
+                color.setStroke()
+                path.stroke()
+            case .cancel:
+                let x = origin.x + padding(for: font) * 0.3
+                draw(body, at: CGPoint(x: x, y: origin.y), font: font, color: color)
+                let path = UIBezierPath()
+                path.move(to: CGPoint(x: x - bar, y: origin.y + inside.descent))
+                path.addLine(to: CGPoint(x: x + inside.width + bar, y: origin.y - inside.ascent))
+                path.lineWidth = bar
+                color.setStroke()
+                path.stroke()
+            case .vec:
+                let x = origin.x + padding(for: font) * 0.2
+                draw(body, at: CGPoint(x: x, y: origin.y), font: font, color: color)
+                let arrowY = origin.y - inside.ascent - clearance * 0.7 - max(font.pointSize * 0.10, 1.5)
+                let head = max(font.pointSize * 0.14, 2.5)
+                let path = UIBezierPath()
+                path.move(to: CGPoint(x: x, y: arrowY))
+                path.addLine(to: CGPoint(x: x + inside.width, y: arrowY))
+                path.move(to: CGPoint(x: x + inside.width - head, y: arrowY - head * 0.65))
+                path.addLine(to: CGPoint(x: x + inside.width, y: arrowY))
+                path.addLine(to: CGPoint(x: x + inside.width - head, y: arrowY + head * 0.65))
+                path.lineWidth = bar
+                path.lineCapStyle = .round
+                path.lineJoinStyle = .round
+                color.setStroke()
+                path.stroke()
+            case .hat:
+                let x = origin.x + padding(for: font) * 0.2
+                draw(body, at: CGPoint(x: x, y: origin.y), font: font, color: color)
+                let baseY = origin.y - inside.ascent - clearance * 0.6
+                let peak = max(font.pointSize * 0.20, 3.0)
+                let path = UIBezierPath()
+                path.move(to: CGPoint(x: x, y: baseY))
+                path.addLine(to: CGPoint(x: x + inside.width * 0.5, y: baseY - peak))
+                path.addLine(to: CGPoint(x: x + inside.width, y: baseY))
+                path.lineWidth = bar
+                path.lineCapStyle = .round
+                path.lineJoinStyle = .round
+                color.setStroke()
+                path.stroke()
+            case .tilde:
+                let x = origin.x + padding(for: font) * 0.2
+                draw(body, at: CGPoint(x: x, y: origin.y), font: font, color: color)
+                let midY = origin.y - inside.ascent - clearance * 0.7 - max(font.pointSize * 0.10, 1.5)
+                let amp = max(font.pointSize * 0.14, 2.2)
+                let path = UIBezierPath()
+                path.move(to: CGPoint(x: x, y: midY + amp * 0.4))
+                path.addCurve(to: CGPoint(x: x + inside.width, y: midY - amp * 0.4),
+                              controlPoint1: CGPoint(x: x + inside.width * 0.35, y: midY - amp * 1.4),
+                              controlPoint2: CGPoint(x: x + inside.width * 0.65, y: midY + amp * 1.4))
+                path.lineWidth = bar
+                path.lineCapStyle = .round
+                color.setStroke()
+                path.stroke()
             }
         }
     }

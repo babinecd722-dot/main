@@ -689,52 +689,66 @@ class AorusAIMentionTextView: UITextView, UIGestureRecognizerDelegate {
         return atoms.isEmpty ? nil : atoms
     }
 
+    /// Explicit body ink colour and base reading font size for saving formulas as images.
+    /// Reading `self.textColor` / `self.font` on an attributed `UITextView` returns character 0's
+    /// attributes — which turned saved formulas blue or 88pt when a message opened with a link or heading.
+    var aorusMathInkColor: UIColor?
+    var aorusMathBaseFontSize: CGFloat?
+
     /// Draws the formula again, large, and puts it in the photo library.
-    ///
-    /// Drawn rather than enlarged, so a fraction that runs the width of the screen is as sharp
-    /// saved as it is on screen: the tree is typeset a second time at four times the reading
-    /// size, on the page's own black, with room around it.
     func aorusSaveMathImage(in range: NSRange) {
-        guard let atoms = aorusMathAtoms(in: range) else { return }
-        let size = (self.font?.pointSize ?? 16.5) * 4.0
-        guard let image = AorusAIMathTypesetter.image(
-            for: atoms,
-            font: aorusUIFont(size),
-            // The page's ink and the page's colour. The text view's own background is clear —
-            // it is the page showing through — and filling with clear is what saved a
-            // transparent picture, which Photos shows as a white square.
-            color: self.textColor ?? .white,
-            background: self.aorusPageBackground,
-            // A frame round the formula, not a box it sits in the middle of: the picture is as
-            // wide as the formula and only a little taller.
-            padding: size * 0.22
-        ) else { return }
+        guard let atoms = aorusMathAtoms(in: range) else {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return
+        }
+        let rawBase = self.aorusMathBaseFontSize ?? self.font?.pointSize ?? 16.5
+        let basePointSize = min(max(rawBase, 14.0), 20.0)
+        let ink = self.aorusMathInkColor ?? self.textColor ?? .white
+        let bg = self.aorusPageBackground
+        // Try 4x reading size first; if a very wide matrix/equation exceeds the 8192px cap,
+        // step down cleanly instead of failing silently.
+        let scales: [CGFloat] = [4.0, 2.5, 1.5]
+        var rendered: UIImage?
+        for scale in scales {
+            let size = basePointSize * scale
+            if let candidate = AorusAIMathTypesetter.image(
+                for: atoms,
+                font: aorusUIFont(size),
+                color: ink,
+                background: bg,
+                padding: size * 0.22
+            ) {
+                rendered = candidate
+                break
+            }
+        }
+        guard let image = rendered else {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return
+        }
         UIImageWriteToSavedPhotosAlbum(image, self,
                                        #selector(aorusDidSaveMathImage(_:didFinishSavingWithError:contextInfo:)),
                                        nil)
     }
 
-    /// Saving is asynchronous and can be refused — the reader may never have been asked for the
-    /// photo library, or may have said no. Either way the tap has to answer for itself, so it
-    /// answers the way the rest of the app does: the same haptic Copy uses when it works, and a
-    /// different one when it does not.
     @objc private func aorusDidSaveMathImage(_ image: UIImage,
                                              didFinishSavingWithError error: Error?,
                                              contextInfo: UnsafeRawPointer?) {
         UINotificationFeedbackGenerator().notificationOccurred(error == nil ? .success : .error)
     }
 
-    /// Selects the formula that was held — the whole of it — with handles.
-    ///
-    /// A formula is one character, so the selection is exactly the formula, and its handles
-    /// drag out from there to take the `x +` in front of it or whatever follows. It used to
-    /// select the whole line the formula stood on, which is not what was held. The selection
-    /// is made and left there — a text view shows its own menu for a selection when it is
-    /// touched, and there is no supported way to open that menu from here.
     func aorusSelectFormula(_ range: NSRange) {
         guard range.length > 0, NSMaxRange(range) <= textStorage.length else { return }
         becomeFirstResponder()
         selectedRange = range
+        DispatchQueue.main.async { [weak self] in
+            guard let self, NSMaxRange(range) <= self.textStorage.length else { return }
+            if !self.isFirstResponder {
+                self.becomeFirstResponder()
+            }
+            self.selectedRange = range
+            self.aorusUpdateFormulaHighlight()
+        }
     }
 
     /// Where each drawn formula in `range` stands, in this view's coordinates, at its full
@@ -804,7 +818,7 @@ class AorusAIMentionTextView: UITextView, UIGestureRecognizerDelegate {
         self.layer.insertSublayer(layer, at: 0)
         return layer
     }()
-    private var aorusHoldsFormula = false
+    private(set) var aorusHoldsFormula = false
 
     /// The colour the system highlights a selection in: its tint, see-through.
     ///
@@ -1056,6 +1070,33 @@ class AorusAIMentionTextView: UITextView, UIGestureRecognizerDelegate {
         return try? NSRegularExpression(pattern: pattern)
     }()
 
+    /// True when a slash-separated match looks like mathematical notation rather than prose
+    /// (`yes/no`, `TCP/IP`, `km/h`, `и/или`) or a calendar date (`2026/12/16`).
+    private static func looksLikeMathFraction(_ text: String) -> Bool {
+        let parts = text
+            .replacingOccurrences(of: "\u{2044}", with: "/")
+            .replacingOccurrences(of: "\u{2215}", with: "/")
+            .split(separator: "/")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard parts.count >= 2 else { return false }
+        // Reject calendar dates like 2026/12/16 or 12/05/2024.
+        if parts.count == 3, parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }) {
+            return false
+        }
+        let mathChars = CharacterSet(charactersIn: "()^√π∞°′″\u{00B2}\u{00B3}\u{00B9}")
+        let hasMathMarker = parts.contains { part in
+            if part.rangeOfCharacter(from: mathChars) != nil { return true }
+            if part.contains(where: { $0.isNumber }) { return true }
+            if part.unicodeScalars.contains(where: { (0x2070...0x209F).contains($0.value) }) { return true }
+            return false
+        }
+        if hasMathMarker { return true }
+        // Pure-letter fractions like `a/b`, `x/y`, `dy/dx` are allowed; multi-letter prose
+        // word pairs like `yes/no`, `TCP/IP`, `km/h`, `и/или` are not.
+        let differentials: Set<String> = ["dx", "dy", "dz", "dt", "du", "dv", "dr", "ds"]
+        return parts.allSatisfy { $0.count == 1 || differentials.contains($0) }
+    }
+
     /// `range` grown so that no fraction written as text is cut: a selection that takes part
     /// of one — the word under a finger, a handle dragged into it — takes all of it.
     func aorusRangeCoveringFractions(_ range: NSRange) -> NSRange {
@@ -1072,6 +1113,8 @@ class AorusAIMentionTextView: UITextView, UIGestureRecognizerDelegate {
         for paragraph in (first == last ? [first] : [first, last]) {
             for match in expression.matches(in: string as String, range: paragraph) {
                 let fraction = match.range
+                let matchedText = string.substring(with: fraction)
+                guard Self.looksLikeMathFraction(matchedText) else { continue }
                 let overlaps = fraction.location < NSMaxRange(range) && NSMaxRange(fraction) > range.location
                 let contained = fraction.location >= range.location && NSMaxRange(fraction) <= NSMaxRange(range)
                 if overlaps && !contained {
@@ -1113,6 +1156,9 @@ class AorusAIMentionTextView: UITextView, UIGestureRecognizerDelegate {
     /// The width formulas were last fitted to.
     private var aorusFittedWidth: CGFloat = -1.0
 
+    /// Notified when scaling a wide formula changes intrinsic height so the hosting cell can re-measure.
+    var onFormulaBoundsChanged: (() -> Void)?
+
     override var attributedText: NSAttributedString! {
         didSet {
             self.aorusFittedWidth = -1.0
@@ -1121,12 +1167,6 @@ class AorusAIMentionTextView: UITextView, UIGestureRecognizerDelegate {
     }
 
     /// A formula wider than the text is drawn smaller, to fit it.
-    ///
-    /// A display equation — a fraction whose denominator holds a root over a sum and a log
-    /// over a product — is wider than a phone's line at reading size, and a drawing cannot
-    /// wrap: it ran off the edge and was cut there. It is scaled to the width it has instead,
-    /// every part of it together, so it is read whole; "Save as Image" draws it again at full
-    /// size for anyone who wants it larger. A formula that fits is left exactly as drawn.
     private func aorusFitFormulas() {
         let width = self.bounds.width - self.textContainerInset.left - self.textContainerInset.right - self.textContainer.lineFragmentPadding * 2.0
         guard width > 1.0, abs(width - self.aorusFittedWidth) > 0.5 else { return }
@@ -1138,7 +1178,10 @@ class AorusAIMentionTextView: UITextView, UIGestureRecognizerDelegate {
             guard let natural = (value as? NSValue)?.cgRectValue, natural.width > 0.0 else { return }
             for index in range.location ..< NSMaxRange(range) {
                 guard let attachment = storage.attribute(.attachment, at: index, effectiveRange: nil) as? NSTextAttachment else { continue }
-                let scale = min(1.0, width / natural.width)
+                let para = storage.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle
+                let indent = (para?.headIndent ?? 0.0) + ((para?.tailIndent ?? 0.0) < 0.0 ? -(para?.tailIndent ?? 0.0) : 0.0)
+                let available = max(1.0, width - indent)
+                let scale = min(1.0, available / natural.width)
                 let target = CGRect(x: 0.0, y: natural.minY * scale, width: natural.width * scale, height: natural.height * scale)
                 guard abs(attachment.bounds.width - target.width) > 0.5 || abs(attachment.bounds.height - target.height) > 0.5 else { continue }
                 attachment.bounds = target
@@ -1150,6 +1193,7 @@ class AorusAIMentionTextView: UITextView, UIGestureRecognizerDelegate {
             self.layoutManager.invalidateLayout(forCharacterRange: changed, actualCharacterRange: nil)
             self.layoutManager.invalidateDisplay(forCharacterRange: changed)
             self.invalidateIntrinsicContentSize()
+            self.onFormulaBoundsChanged?()
         }
     }
 
@@ -1221,57 +1265,49 @@ class AorusAIMentionTextView: UITextView, UIGestureRecognizerDelegate {
     /// rather than reimplemented.
     func aorusText(in range: NSRange, preferringLaTeX: Bool) -> String? {
         guard range.length > 0, NSMaxRange(range) <= textStorage.length else { return nil }
-        var carriesMention = false
+        var carriesSpecial = false
         var result = ""
         var cursor = range.location
         let end = NSMaxRange(range)
         let string = textStorage.string as NSString
         while cursor < end {
-            var effective = NSRange(location: 0, length: 0)
+            var latexEffective = NSRange(location: 0, length: 0)
+            var plainEffective = NSRange(location: 0, length: 0)
             // A drawn formula first: it is one character, and that character is OBJECT
             // REPLACEMENT. Copying it as itself is what puts an empty box on the pasteboard.
-            let latex = textStorage.attribute(.aorusAIMathLaTeX, at: cursor, effectiveRange: nil) as? String
-            let plain = textStorage.attribute(.aorusAIMathText, at: cursor, effectiveRange: nil) as? String
+            let latex = textStorage.attribute(.aorusAIMathLaTeX, at: cursor, effectiveRange: &latexEffective) as? String
+            let plain = textStorage.attribute(.aorusAIMathText, at: cursor, effectiveRange: &plainEffective) as? String
             if latex != nil || plain != nil {
-                carriesMention = true
+                carriesSpecial = true
                 result += (preferringLaTeX ? latex : plain) ?? plain ?? latex ?? ""
                 cursor += 1
                 continue
             }
+            // Stop before the next drawn formula so a plain-text run never jumps over `\u{FFFC}`.
+            let nextMathBoundary = min(NSMaxRange(latexEffective), NSMaxRange(plainEffective))
+            var effective = NSRange(location: 0, length: 0)
             let box = textStorage.attribute(.aorusAIMention, at: cursor, effectiveRange: &effective) as? AorusAIMentionBox
             if let box, box.renderedLength > 0 {
-                // The pill's own extent, which is not the whole attribute run: characters
-                // typed straight after a pill inherit its attributes and join the run, and
-                // those are the reader's own text.
                 let pill = NSRange(location: effective.location, length: min(box.renderedLength, effective.length))
                 if NSLocationInRange(cursor, pill) || cursor == pill.location {
-                    // ANY overlap is enough, and this is the correction.
-                    //
-                    // Long-pressing a mention selects the *word* — "Durov" — not the whole
-                    // pill, so a selection almost never begins on the attachment. Requiring
-                    // that it did meant the common case fell through and the drawn name went
-                    // to the pasteboard instead of the handle that was typed.
-                    carriesMention = true
+                    carriesSpecial = true
                     result += "@" + box.mention.username
                     cursor = min(NSMaxRange(pill), end)
-                    // A selection that ends inside the pill has now consumed all of it; the
-                    // handle is whole or it is nothing.
                     if cursor >= end { break }
                     continue
                 }
-                // Past the pill: the tail of the run is ordinary typed text.
-                let tail = min(NSMaxRange(effective), end)
+                let tail = min(min(NSMaxRange(effective), nextMathBoundary), end)
                 let taken = max(1, tail - cursor)
                 result += string.substring(with: NSRange(location: cursor, length: min(taken, end - cursor)))
                 cursor += min(taken, end - cursor)
                 continue
             }
-            let next = min(NSMaxRange(effective), end)
+            let next = min(min(NSMaxRange(effective), nextMathBoundary), end)
             let taken = max(1, next - cursor)
             result += string.substring(with: NSRange(location: cursor, length: min(taken, end - cursor)))
             cursor += min(taken, end - cursor)
         }
-        return carriesMention ? result : nil
+        return carriesSpecial ? result : nil
     }
 
     /// Raised when a pill is tapped, carrying the person it stands for.

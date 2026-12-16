@@ -24,6 +24,16 @@ public enum AorusAIMath {
     // MARK: - Model
 
     /// One piece of set maths. `text` is the only one that is never drawn.
+    public enum AccentKind: String, Equatable {
+        case overline
+        case underline
+        case boxed
+        case cancel
+        case vec
+        case hat
+        case tilde
+    }
+
     public indirect enum Atom: Equatable {
         case text(String)
         case fraction(numerator: [Atom], denominator: [Atom])
@@ -35,8 +45,12 @@ public enum AorusAIMath {
         case bigOperator(symbol: String, upper: [Atom], lower: [Atom])
         /// Brackets that grow to whatever they contain. `open`/`close` may be empty.
         case delimited(open: String, close: String, body: [Atom])
-        /// A system or a matrix. `open` is the bracket drawn down its left side, or empty.
-        case stack(open: String, rows: [[Atom]])
+        /// A system or a matrix. `open` and `close` are the brackets on its sides, or empty.
+        case stack(open: String, close: String, rows: [[Atom]])
+        /// Column separator (`&`) inside a `stack` row for 2D grid alignment.
+        case columnBreak
+        /// Overline, underline, box, cancel, or wide accent drawn over compound expressions.
+        case accent(kind: AccentKind, body: [Atom])
 
         public var isText: Bool {
             if case .text = self { return true }
@@ -126,6 +140,14 @@ public enum AorusAIMath {
             let line = lines[index]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("```") {
+                let afterFence = trimmed.dropFirst(3)
+                // An inline triple-backtick span on a single line (e.g. ```code```) is not a
+                // multi-line code fence and must not flip `inCodeBlock` for the rest of the message.
+                if !inCodeBlock && afterFence.contains("```") {
+                    result.append(line)
+                    index += 1
+                    continue
+                }
                 inCodeBlock.toggle()
                 result.append(line)
                 index += 1
@@ -262,8 +284,21 @@ public enum AorusAIMath {
 
     /// The pair of dollars, then the single dollar, compiled once: every formula in every
     /// answer passes through here each time the answer is drawn.
-    private static let mathDelimiterExpressions: [NSRegularExpression] = [#"\$\$([\s\S]+?)\$\$"#, #"(?<!\\)\$([^$\n]+)\$"#].compactMap {
-        try? NSRegularExpression(pattern: $0)
+    private static let displayDollarExpression = try? NSRegularExpression(pattern: #"(?<!\\)\$\$([\s\S]+?)(?<!\\)\$\$"#)
+    private static let inlineDollarExpression = try? NSRegularExpression(pattern: #"(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)(?<!\\)\$"#)
+
+    /// True when the span between two `$` signs is currency prose (like `$5 and $10`) rather than
+    /// inline maths (`$x + 1$`).
+    private static func looksLikeCurrencyRange(_ inner: String, trailingChar: Character?) -> Bool {
+        // `$5 and $10`: inner starts with digits and trailing char after closing `$` is also a digit.
+        guard let first = inner.first, first.isNumber else { return false }
+        if let trailing = trailingChar, trailing.isNumber { return true }
+        // Multi-word prose between two prices (spaces without any LaTeX backslash or math operator).
+        if inner.contains(" "), !inner.contains("\\"),
+           inner.rangeOfCharacter(from: CharacterSet(charactersIn: "=+-*/^_<>≤≥≠")) == nil {
+            return true
+        }
+        return false
     }
 
     /// `$$…$$` and `$…$` say "this is maths" and are not content. A lone `$` says five
@@ -276,11 +311,27 @@ public enum AorusAIMath {
         for delimiter in ["\\(", "\\)", "\\[", "\\]"] {
             value = value.replacingOccurrences(of: delimiter, with: "")
         }
-        for regex in mathDelimiterExpressions {
+        if let regex = displayDollarExpression {
+            let ns = value as NSString
             let text = NSMutableString(string: value)
-            let matches = regex.matches(in: value, range: NSRange(location: 0, length: (value as NSString).length))
+            let matches = regex.matches(in: value, range: NSRange(location: 0, length: ns.length))
             for match in matches.reversed() {
-                let inner = (value as NSString).substring(with: match.range(at: 1))
+                let inner = ns.substring(with: match.range(at: 1))
+                text.replaceCharacters(in: match.range, with: inner)
+            }
+            value = text as String
+        }
+        if let regex = inlineDollarExpression {
+            let ns = value as NSString
+            let text = NSMutableString(string: value)
+            let matches = regex.matches(in: value, range: NSRange(location: 0, length: ns.length))
+            for match in matches.reversed() {
+                let inner = ns.substring(with: match.range(at: 1))
+                let afterEnd = match.range.location + match.range.length
+                let trailing: Character? = afterEnd < ns.length
+                    ? ns.substring(with: NSRange(location: afterEnd, length: 1)).first
+                    : nil
+                if looksLikeCurrencyRange(inner, trailingChar: trailing) { continue }
                 text.replaceCharacters(in: match.range, with: inner)
             }
             value = text as String
@@ -292,7 +343,7 @@ public enum AorusAIMath {
     /// label, and the fallback for any caller without a typesetter.
     public static func plainText(_ atoms: [Atom]) -> String {
         var result = ""
-        for atom in atoms {
+        for (index, atom) in atoms.enumerated() {
             switch atom {
             case let .text(value):
                 result += value
@@ -308,8 +359,17 @@ public enum AorusAIMath {
                 result += symbol + scriptText(upper: plainText(upper), lower: plainText(lower))
             case let .delimited(open, close, body):
                 result += open + plainText(body) + close
-            case let .stack(_, rows):
+            case let .stack(_, _, rows):
                 result += rows.map { plainText($0) }.joined(separator: "\n")
+            case .columnBreak:
+                let prevSpace = result.last == " " || result.last == "\n" || result.isEmpty
+                var nextSpace = false
+                if index + 1 < atoms.count, case let .text(nextText) = atoms[index + 1] {
+                    nextSpace = nextText.first == " "
+                }
+                if !prevSpace && !nextSpace { result += " " }
+            case let .accent(_, body):
+                result += plainText(body)
             }
         }
         return result
@@ -351,14 +411,34 @@ public enum AorusAIMath {
                 result += "\\left" + (open.isEmpty ? "." : latexDelimiter(open))
                 result += latex(body)
                 result += "\\right" + (close.isEmpty ? "." : latexDelimiter(close))
-            case let .stack(open, rows):
-                let environment = stackEnvironments[open] ?? "matrix"
+            case let .stack(open, close, rows):
+                let environment = stackEnvironmentName(open: open, close: close, rows: rows)
                 result += "\\begin{" + environment + "}"
                 result += rows.map { latex($0) }.joined(separator: " \\\\ ")
                 result += "\\end{" + environment + "}"
+            case .columnBreak:
+                let trailingSpace = result.hasSuffix(" ")
+                result += trailingSpace ? "& " : " & "
+            case let .accent(kind, body):
+                result += "\\" + kind.rawValue + "{" + latex(body) + "}"
             }
         }
         return result
+    }
+
+    private static func stackEnvironmentName(open: String, close: String, rows: [[Atom]]) -> String {
+        switch (open, close) {
+        case ("{", ""): return "cases"
+        case ("", "}"): return "rcases"
+        case ("{", "}"): return "Bmatrix"
+        case ("(", ")"): return "pmatrix"
+        case ("[", "]"): return "bmatrix"
+        case ("|", "|"): return "vmatrix"
+        case ("‖", "‖"): return "Vmatrix"
+        default:
+            let hasColumns = rows.contains { $0.contains(.columnBreak) }
+            return hasColumns ? "aligned" : "matrix"
+        }
     }
 
     /// One run of set text, written back as source: the glyphs become their commands again,
@@ -445,10 +525,6 @@ public enum AorusAIMath {
         return table
     }()
 
-    private static let stackEnvironments: [String: String] = [
-        "{": "cases", "(": "pmatrix", "[": "bmatrix", "|": "vmatrix", "‖": "Vmatrix", "": "matrix",
-    ]
-
     private static let raisedCharacters: [Character: Character] = {
         var table: [Character: Character] = [:]
         for (plain, raised) in superscripts where table[raised] == nil { table[raised] = plain }
@@ -487,6 +563,13 @@ public enum AorusAIMath {
             return vulgar[top + "/" + bottom]
         case .radical, .stack:
             // A root needs its bar over the whole radicand, and a system needs its brace.
+            return nil
+        case .columnBreak:
+            return " "
+        case let .accent(kind, body):
+            if kind == .boxed, body.allSatisfy({ textFallback(for: $0) != nil }) {
+                return plainText(body)
+            }
             return nil
         case let .script(base, upper, lower):
             guard base.allSatisfy({ $0.isText }) else { return nil }
@@ -611,7 +694,7 @@ public enum AorusAIMath {
         static let cell = Stop(rawValue: 1 << 2)
     }
 
-    private static let maximumDepth = 10
+    private static let maximumDepth = 24
 
     // MARK: - Parser
 
@@ -624,7 +707,18 @@ public enum AorusAIMath {
                 run = ""
             }
         }
-        guard depth < maximumDepth else { return [] }
+        if depth >= maximumDepth {
+            var raw = ""
+            while let ch = scanner.peek() {
+                if stop.contains(.brace), ch == "}" { break }
+                if stop.contains(.cell), ch == "&" || scanner.matches("\\\\") { break }
+                if stop.contains(.right), scanner.matches("\\right") { break }
+                if scanner.matches("\\end") { break }
+                raw.append(ch)
+                scanner.advance()
+            }
+            return raw.isEmpty ? [] : [.text(raw)]
+        }
 
         while let character = scanner.peek() {
             if stop.contains(.brace), character == "}" { break }
@@ -636,6 +730,7 @@ public enum AorusAIMath {
                 if stop.contains(.right), scanner.matches("\\right") { break }
                 if scanner.matches("\\end") { break }
                 if scanner.consume("\\\\") {
+                    consumeLineBreakExtras(&scanner)
                     flush()
                     atoms.append(.text("\n"))
                     continue
@@ -691,12 +786,64 @@ public enum AorusAIMath {
         return atoms
     }
 
+    /// Consumes optional `*` and `[length]` after `\\` (e.g. `\\[4pt]`, `\\*`).
+    private static func consumeLineBreakExtras(_ scanner: inout Scanner) {
+        _ = scanner.consume("*")
+        let save = scanner.index
+        while scanner.peek() == " " { scanner.advance() }
+        if scanner.peek() == "[" {
+            scanner.advance()
+            while let ch = scanner.peek(), ch != "]" && ch != "\n" {
+                scanner.advance()
+            }
+            if !scanner.consume("]") {
+                scanner.index = save
+            }
+        } else {
+            scanner.index = save
+        }
+    }
+
+    /// True when the trailing token of `run` is a URL, `@mention`, or multi-letter snake_case
+    /// prose identifier that must not have `_` turned into a mathematical subscript.
+    private static func isProseUnderscoreToken(_ run: String) -> Bool {
+        var token = ""
+        for ch in run.reversed() {
+            if ch == " " || ch == "\t" || ch == "\n" || ch == "(" || ch == "[" || ch == "{" || ch == "," {
+                break
+            }
+            token.append(ch)
+        }
+        let word = String(token.reversed())
+        guard !word.isEmpty else { return false }
+        if word.hasPrefix("@") { return true }
+        let lower = word.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://")
+            || lower.hasPrefix("t.me/") || lower.hasPrefix("www.") || word.contains("://") {
+            return true
+        }
+        // Multi-letter ASCII identifier (e.g. `item_1`, `user_2`) unless it is a known math
+        // function name (`log_2`, `lim`, `max`, etc.) or already contains math symbols.
+        if word.count >= 2, word.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }) {
+            let clean = word.lowercased()
+            if !functions.contains(clean) && limitOperators[clean] == nil {
+                // Allow single-letter + digits (`x1`? no, `x_1` has `word == "x"` which has count 1).
+                let letters = word.filter { $0.isLetter }
+                if letters.count >= 2 { return true }
+            }
+        }
+        return false
+    }
+
     /// True when the `^` or `_` really was a script and has been consumed.
     private static func attachScript(isUpper: Bool, to atoms: inout [Atom], run: inout String,
                                      scanner: inout Scanner, depth: Int) -> Bool {
+        if !isUpper, !run.isEmpty, isProseUnderscoreToken(run) {
+            return false
+        }
         let save = scanner.index
         scanner.advance()
-        guard let argument = parseScriptArgument(&scanner, depth: depth) else {
+        guard let argument = parseScriptArgument(&scanner, isUpper: isUpper, depth: depth) else {
             scanner.index = save
             return false
         }
@@ -752,6 +899,22 @@ public enum AorusAIMath {
         let characters = Array(run)
         guard let last = characters.last else { return ("", run) }
         if last == " " || last == "\t" || last == "\n" { return ("", run) }
+        // `x'^2` / `f''^2`: keep trailing primes attached to the base character.
+        if last == "'" || last == "′" {
+            var index = characters.count - 1
+            while index > 0, characters[index - 1] == "'" || characters[index - 1] == "′" {
+                index -= 1
+            }
+            if index > 0 {
+                let prev = characters[index - 1]
+                if prev != " " && prev != "\t" && prev != "\n" {
+                    let prefix = splitBase(String(characters[..<index]))
+                    if !prefix.base.isEmpty {
+                        return (prefix.base + String(characters[index...]), prefix.remainder)
+                    }
+                }
+            }
+        }
         let closers: [Character: Character] = [")": "(", "]": "[", "}": "{"]
         if let opener = closers[last] {
             var depth = 0
@@ -797,7 +960,7 @@ public enum AorusAIMath {
         return "(" + inner + ")"
     }
 
-    private static func parseScriptArgument(_ scanner: inout Scanner, depth: Int) -> [Atom]? {
+    private static func parseScriptArgument(_ scanner: inout Scanner, isUpper: Bool, depth: Int) -> [Atom]? {
         guard let character = scanner.peek() else { return nil }
         if character == "{" {
             scanner.advance()
@@ -835,11 +998,16 @@ public enum AorusAIMath {
                 text.append(digit)
                 scanner.advance()
             }
-            return text.count > 1 ? [.text(text)] : nil
+            // Allow `0^+`, `H^+`, `Cl^-` as superscripts while keeping `_+` / `_-` conservative.
+            if text.count > 1 || isUpper {
+                return [.text(text)]
+            }
+            return nil
         }
         if character.isLetter {
-            // A letter followed by a letter is a word, not a script: `file_name` is a name.
-            if let next = scanner.peek(1), next.isLetter { return nil }
+            // For subscripts, a letter followed by a letter is a word (`file_name`), not a
+            // subscript; superscripts (`a^mb^n`) are never snake_case identifiers.
+            if !isUpper, let next = scanner.peek(1), next.isLetter { return nil }
             scanner.advance()
             return [.text(String(character))]
         }
@@ -852,22 +1020,22 @@ public enum AorusAIMath {
                                      depth: Int, stop: Stop) -> Atom? {
         switch name {
         case "frac", "dfrac", "tfrac", "cfrac":
-            guard let numerator = parseArgument(&scanner, depth: depth),
-                  let denominator = parseArgument(&scanner, depth: depth) else {
+            guard let numerator = parseArgument(&scanner, depth: depth, allowSingleToken: true),
+                  let denominator = parseArgument(&scanner, depth: depth, allowSingleToken: true) else {
                 // Half a call is not a fraction. It is left exactly as the author wrote it.
                 return .text(scanner.slice(from: start))
             }
             return .fraction(numerator: numerator, denominator: denominator)
         case "binom", "dbinom", "tbinom":
-            guard let top = parseArgument(&scanner, depth: depth),
-                  let bottom = parseArgument(&scanner, depth: depth) else {
+            guard let top = parseArgument(&scanner, depth: depth, allowSingleToken: true),
+                  let bottom = parseArgument(&scanner, depth: depth, allowSingleToken: true) else {
                 return .text(scanner.slice(from: start))
             }
             return .delimited(open: "(", close: ")",
-                              body: [.stack(open: "", rows: [top, bottom])])
+                              body: [.stack(open: "", close: "", rows: [top, bottom])])
         case "sqrt":
             let degree = parseOptionalArgument(&scanner, depth: depth) ?? []
-            guard let body = parseArgument(&scanner, depth: depth) else {
+            guard let body = parseArgument(&scanner, depth: depth, allowSingleToken: true) else {
                 return .text(scanner.slice(from: start))
             }
             return .radical(degree: degree, body: body)
@@ -884,6 +1052,37 @@ public enum AorusAIMath {
         case "right":
             // Unpaired: the delimiter is still the character the author meant.
             return .text(readDelimiter(&scanner))
+        case "operatorname":
+            let isLimits = scanner.consume("*")
+            guard let body = parseArgument(&scanner, depth: depth, allowSingleToken: false) else {
+                return .text(scanner.slice(from: start))
+            }
+            if isLimits {
+                return .bigOperator(symbol: plainText(body), upper: [], lower: [])
+            }
+            return body.count == 1 ? body[0] : .delimited(open: "", close: "", body: body)
+        case "substack":
+            return parseSubstack(&scanner, from: start, depth: depth)
+        case "xrightarrow", "xleftarrow":
+            let below = parseOptionalArgument(&scanner, depth: depth) ?? []
+            guard let above = parseArgument(&scanner, depth: depth, allowSingleToken: false) else {
+                return .text(scanner.slice(from: start))
+            }
+            return .bigOperator(symbol: name == "xrightarrow" ? "⟶" : "⟵", upper: above, lower: below)
+        case "int", "iint", "iiint", "oint":
+            let glyph = symbols[name] ?? "∫"
+            let save = scanner.index
+            while scanner.peek() == " " { scanner.advance() }
+            if scanner.consume("\\limits") {
+                return .bigOperator(symbol: glyph, upper: [], lower: [])
+            }
+            scanner.index = save
+            return .text(glyph)
+        case "hline", "hdashline":
+            return .text("")
+        case "cline":
+            _ = parseArgument(&scanner, depth: depth, allowSingleToken: false)
+            return .text("")
         default:
             break
         }
@@ -891,9 +1090,10 @@ public enum AorusAIMath {
             return .bigOperator(symbol: symbol, upper: [], lower: [])
         }
         if let arity = braceArity[name] {
+            let allowSingle = singleTokenCommands.contains(name)
             var arguments: [[Atom]] = []
             for _ in 0..<arity {
-                guard let argument = parseArgument(&scanner, depth: depth) else {
+                guard let argument = parseArgument(&scanner, depth: depth, allowSingleToken: allowSingle) else {
                     return .text(scanner.slice(from: start))
                 }
                 arguments.append(argument)
@@ -909,28 +1109,94 @@ public enum AorusAIMath {
         return .text("\\" + name + (readRawGroup(&scanner) ?? ""))
     }
 
-    private static func parseArgument(_ scanner: inout Scanner, depth: Int) -> [Atom]? {
+    private static func parseSubstack(_ scanner: inout Scanner, from start: Int, depth: Int) -> Atom {
         let save = scanner.index
         while scanner.peek() == " " { scanner.advance() }
         guard scanner.peek() == "{" else {
             scanner.index = save
-            return nil
+            return .text(scanner.slice(from: start))
         }
         scanner.advance()
-        let inner = parseAtoms(&scanner, depth: depth + 1, stop: [.brace])
+        var rows: [[Atom]] = []
+        var current: [Atom] = []
+        var guardCounter = 0
+        while !scanner.isAtEnd, guardCounter < 100 {
+            guardCounter += 1
+            if scanner.peek() == "}" { break }
+            current.append(contentsOf: parseAtoms(&scanner, depth: depth + 1, stop: [.brace, .cell]))
+            if scanner.consume("\\\\") {
+                consumeLineBreakExtras(&scanner)
+                rows.append(trimmed(current))
+                current = []
+                continue
+            }
+            if scanner.consume("&") {
+                current.append(.columnBreak)
+                continue
+            }
+            if scanner.peek() == "}" { break }
+            guard scanner.advance() != nil else { break }
+        }
+        let tail = trimmed(current)
+        if !tail.isEmpty { rows.append(tail) }
         guard scanner.consume("}") else {
+            scanner.index = save
+            return .text(scanner.slice(from: start))
+        }
+        return .stack(open: "", close: "", rows: rows.filter { !$0.isEmpty })
+    }
+
+    private static func parseArgument(_ scanner: inout Scanner, depth: Int, allowSingleToken: Bool = false) -> [Atom]? {
+        let save = scanner.index
+        while scanner.peek() == " " { scanner.advance() }
+        if scanner.peek() == "{" {
+            scanner.advance()
+            let inner = parseAtoms(&scanner, depth: depth + 1, stop: [.brace])
+            guard scanner.consume("}") else {
+                scanner.index = save
+                return nil
+            }
+            return inner
+        }
+        guard allowSingleToken, let ch = scanner.peek() else {
             scanner.index = save
             return nil
         }
-        return inner
+        if ch == "\\" {
+            let cmdStart = scanner.index
+            scanner.advance()
+            let cmdName = scanner.readCommandName()
+            guard !cmdName.isEmpty,
+                  let atom = parseCommand(cmdName, from: cmdStart, in: &scanner, depth: depth + 1, stop: []) else {
+                scanner.index = save
+                return nil
+            }
+            return [atom]
+        }
+        if ch.isASCII && (ch.isLetter || ch.isNumber) {
+            scanner.advance()
+            return [.text(String(ch))]
+        }
+        scanner.index = save
+        return nil
     }
 
     private static func parseOptionalArgument(_ scanner: inout Scanner, depth: Int) -> [Atom]? {
-        guard scanner.peek() == "[" else { return nil }
         let save = scanner.index
+        while scanner.peek() == " " { scanner.advance() }
+        guard scanner.peek() == "[" else {
+            scanner.index = save
+            return nil
+        }
         scanner.advance()
         var body = ""
-        while let character = scanner.peek(), character != "]" {
+        var bracketDepth = 1
+        while let character = scanner.peek() {
+            if character == "[" { bracketDepth += 1 }
+            else if character == "]" {
+                bracketDepth -= 1
+                if bracketDepth == 0 { break }
+            }
             body.append(character)
             scanner.advance()
         }
@@ -945,8 +1211,11 @@ public enum AorusAIMath {
         guard let name = readBracedWord(&scanner) else {
             return .text(scanner.slice(from: start))
         }
-        // `array` carries a column specification nobody needs to see.
-        if name.hasPrefix("array") { _ = parseArgument(&scanner, depth: depth) }
+        let baseName = name.replacingOccurrences(of: "*", with: "")
+        // `array` carries a column specification (`{ccc}`), and `alignat`/`flalign` may carry `{N}`.
+        if baseName == "array" || baseName == "alignat" || baseName == "xalignat" {
+            _ = parseArgument(&scanner, depth: depth, allowSingleToken: false)
+        }
         var rows: [[Atom]] = []
         var cells: [Atom] = []
         var guardCounter = 0
@@ -955,10 +1224,13 @@ public enum AorusAIMath {
             if scanner.matches("\\end") { break }
             cells.append(contentsOf: parseAtoms(&scanner, depth: depth + 1, stop: [.cell]))
             if scanner.consume("&") {
-                cells.append(.text(" "))
+                cells = trimmedTrailing(cells)
+                cells.append(.columnBreak)
+                while scanner.peek() == " " { scanner.advance() }
                 continue
             }
             if scanner.consume("\\\\") {
+                consumeLineBreakExtras(&scanner)
                 rows.append(trimmed(cells))
                 cells = []
                 continue
@@ -971,8 +1243,8 @@ public enum AorusAIMath {
         if !tail.isEmpty { rows.append(tail) }
         scanner.consume("\\end")
         _ = readBracedWord(&scanner)
-        let bracket = environmentBrackets[name.replacingOccurrences(of: "*", with: "")] ?? ""
-        return .stack(open: bracket, rows: rows.filter { !$0.isEmpty })
+        let pair = environmentBrackets[baseName] ?? ("", "")
+        return .stack(open: pair.0, close: pair.1, rows: rows.filter { !$0.isEmpty })
     }
 
     /// A `{…}` group exactly as written, braces included, honouring nesting.
@@ -1029,12 +1301,8 @@ public enum AorusAIMath {
         return character == "." ? "" : String(character)
     }
 
-    private static func trimmed(_ atoms: [Atom]) -> [Atom] {
+    private static func trimmedTrailing(_ atoms: [Atom]) -> [Atom] {
         var result = atoms
-        if case let .text(value) = result.first {
-            let head = String(value.drop(while: { $0 == " " || $0 == "\t" }))
-            if head.isEmpty { result.removeFirst() } else { result[0] = .text(head) }
-        }
         if case let .text(value) = result.last {
             var tail = value
             while tail.hasSuffix(" ") || tail.hasSuffix("\t") { tail.removeLast() }
@@ -1044,6 +1312,16 @@ public enum AorusAIMath {
                 result[result.count - 1] = .text(tail)
             }
         }
+        return result
+    }
+
+    private static func trimmed(_ atoms: [Atom]) -> [Atom] {
+        var result = atoms
+        if case let .text(value) = result.first {
+            let head = String(value.drop(while: { $0 == " " || $0 == "\t" }))
+            if head.isEmpty { result.removeFirst() } else { result[0] = .text(head) }
+        }
+        result = trimmedTrailing(result)
         return result
     }
 
@@ -1059,13 +1337,52 @@ public enum AorusAIMath {
         case "mathbb":
             let plain = plainText(body)
             return .text(doubleStruck[plain] ?? plain)
-        default:
-            if let mark = combining[name] {
-                // A mark belongs over ONE letter. Over a whole expression it lands on the
-                // first character and reads as a typo.
-                let plain = plainText(body)
-                return .text(plain.count == 1 ? plain + mark : plain)
+        case "textcolor":
+            let content = arguments[1]
+            if content.count == 1 { return content[0] }
+            return .delimited(open: "", close: "", body: content)
+        case "overset", "stackrel":
+            let top = arguments[0]
+            let base = arguments[1]
+            let baseText = plainText(base)
+            if base.allSatisfy({ $0.isText }) && !baseText.isEmpty {
+                return .bigOperator(symbol: baseText, upper: top, lower: [])
             }
+            return .stack(open: "", close: "", rows: [top, base])
+        case "underset":
+            let bottom = arguments[0]
+            let base = arguments[1]
+            let baseText = plainText(base)
+            if base.allSatisfy({ $0.isText }) && !baseText.isEmpty {
+                return .bigOperator(symbol: baseText, upper: [], lower: bottom)
+            }
+            return .stack(open: "", close: "", rows: [base, bottom])
+        case "pmod":
+            return .delimited(open: "", close: "", body: [.text(" (mod ")] + body + [.text(")")])
+        case "boxed":
+            return .accent(kind: .boxed, body: body)
+        case "underline":
+            return .accent(kind: .underline, body: body)
+        case "cancel", "bcancel", "xcancel":
+            return .accent(kind: .cancel, body: body)
+        case "overline":
+            let plain = plainText(body)
+            if body.allSatisfy({ $0.isText }) && plain.count == 1 {
+                return .text(plain + "\u{0304}")
+            }
+            return .accent(kind: .overline, body: body)
+        case "widehat", "widetilde", "vec", "hat", "bar", "tilde", "dot", "ddot":
+            let plain = plainText(body)
+            if let mark = combining[name], body.allSatisfy({ $0.isText }), plain.count == 1 {
+                return .text(plain + mark)
+            }
+            if name == "widehat" || name == "hat" { return .accent(kind: .hat, body: body) }
+            if name == "widetilde" || name == "tilde" { return .accent(kind: .tilde, body: body) }
+            if name == "vec" { return .accent(kind: .vec, body: body) }
+            if name == "bar" { return .accent(kind: .overline, body: body) }
+            if body.count == 1 { return body[0] }
+            return .delimited(open: "", close: "", body: body)
+        default:
             if body.count == 1 { return body[0] }
             return .delimited(open: "", close: "", body: body)
         }
@@ -1175,6 +1492,7 @@ public enum AorusAIMath {
 
     private static let doubleStruck: [String: String] = [
         "R": "ℝ", "N": "ℕ", "Z": "ℤ", "Q": "ℚ", "C": "ℂ", "P": "ℙ", "H": "ℍ",
+        "F": "𝔽", "E": "𝔼", "K": "𝕂", "A": "𝔸", "T": "𝕋",
     ]
 
     private static let combining: [String: String] = [
@@ -1183,9 +1501,14 @@ public enum AorusAIMath {
         "dot": "\u{0307}", "ddot": "\u{0308}",
     ]
 
-    private static let environmentBrackets: [String: String] = [
-        "cases": "{", "pmatrix": "(", "bmatrix": "[", "Bmatrix": "{",
-        "vmatrix": "|", "Vmatrix": "‖",
+    private static let environmentBrackets: [String: (String, String)] = [
+        "cases": ("{", ""), "dcases": ("{", ""), "rcases": ("", "}"),
+        "pmatrix": ("(", ")"), "bmatrix": ("[", "]"), "Bmatrix": ("{", "}"),
+        "vmatrix": ("|", "|"), "Vmatrix": ("‖", "‖"),
+    ]
+
+    private static let singleTokenCommands: Set<String> = [
+        "mathbb", "hat", "bar", "vec", "tilde", "dot", "ddot", "mathrm", "mathbf", "mathit",
     ]
 
     /// Operators whose limits are set above and below them.
@@ -1199,11 +1522,15 @@ public enum AorusAIMath {
 
     private static let braceArity: [String: Int] = [
         "text": 1, "textbf": 1, "textit": 1, "textrm": 1, "textsf": 1, "texttt": 1,
+        "textnormal": 1, "textup": 1, "textsl": 1, "emph": 1,
         "mathrm": 1, "mathbf": 1, "mathit": 1, "mathsf": 1, "mathtt": 1, "mathbb": 1,
-        "mathcal": 1, "mathfrak": 1, "operatorname": 1, "boxed": 1, "underline": 1,
-        "overline": 1, "widehat": 1, "widetilde": 1, "hat": 1, "bar": 1, "vec": 1,
+        "mathcal": 1, "mathfrak": 1, "mathscr": 1, "mathnormal": 1, "boldsymbol": 1, "bm": 1,
+        "mathclap": 1, "boxed": 1, "underline": 1, "overline": 1,
+        "cancel": 1, "bcancel": 1, "xcancel": 1, "underbrace": 1, "overbrace": 1, "pmod": 1,
+        "widehat": 1, "widetilde": 1, "hat": 1, "bar": 1, "vec": 1,
         "tilde": 1, "dot": 1, "ddot": 1, "phantom": 1, "hphantom": 1, "vphantom": 1,
-        "hspace": 1, "vspace": 1, "label": 1, "tag": 1, "substack": 1,
+        "hspace": 1, "vspace": 1, "label": 1, "tag": 1,
+        "overset": 2, "underset": 2, "stackrel": 2, "textcolor": 2,
     ]
 
     private static let functions: Set<String> = [

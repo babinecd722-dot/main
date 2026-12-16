@@ -51,9 +51,19 @@ public final class AorusAIStore {
         // A settings load replaces the history (AorusSettingsArchive); a save refused before it
         // is older than what it brings, and must not be written over it.
         _ = NotificationCenter.default.addObserver(forName: Notification.Name("aorusgram.settingsWillImport"), object: nil, queue: nil) { [weak self] _ in
-            self?.queue.sync {
-                self?.unsaved.removeAll()
-                self?.retryDelays.removeAll()
+            guard let self else { return }
+            self.pendingLock.lock()
+            let dropped = Array(self.pendingUpserts.values)
+            self.pendingUpserts.removeAll()
+            self.pendingLock.unlock()
+            for batch in dropped {
+                for completion in batch.completions {
+                    DispatchQueue.main.async { completion(false) }
+                }
+            }
+            self.queue.sync {
+                self.unsaved.removeAll()
+                self.retryDelays.removeAll()
             }
         }
     }
@@ -92,14 +102,25 @@ public final class AorusAIStore {
 
     public func load(accountId: Int64, completion: @escaping ([AorusAIConversation]) -> Void) {
         queue.async {
-            let result: [AorusAIConversation]
+            var merged: [UUID: AorusAIConversation] = [:]
             switch self.readAll(accountId: accountId) {
             case .missing, .corrupt, .incompatible, .unavailable:
-                // An empty list either way. Nothing that writes reads this answer: a save
-                // writes its own conversation's file and leaves every other one alone.
-                result = []
+                break
             case let .value(conversations):
-                result = conversations
+                for item in conversations { merged[item.id] = item }
+            }
+            if let pendingDisk = self.unsaved[accountId] {
+                for (id, item) in pendingDisk { merged[id] = item }
+            }
+            self.pendingLock.lock()
+            let pendingMemory = self.pendingUpserts[accountId]?.conversations
+            self.pendingLock.unlock()
+            if let pendingMemory {
+                for (id, item) in pendingMemory { merged[id] = item }
+            }
+            let result = merged.values.sorted { lhs, rhs in
+                if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+                return lhs.id.uuidString < rhs.id.uuidString
             }
             DispatchQueue.main.async { completion(result) }
         }

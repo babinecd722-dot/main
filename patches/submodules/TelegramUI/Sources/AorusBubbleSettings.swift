@@ -174,6 +174,7 @@ private final class AorusBubblePreviewItemNode: ListViewItemNode {
     private var shownTheme: PresentationTheme?
     private var shownStrings: PresentationStrings?
     private var shownClearGlass: Bool?
+    private var shownPresenceSeconds: Bool?
     /// The size the wallpaper was last laid out at: the height of the list the screen shows,
     /// so it looks as it does behind a chat and stands still while the rows around it change.
     private var backgroundSize: CGSize?
@@ -316,9 +317,10 @@ private final class AorusBubblePreviewItemNode: ListViewItemNode {
         // title shows it.
         let personChanged = self.shownSample.map { $0.index != sample.index || $0.name != sample.name || $0.nameColor != sample.nameColor } ?? true
         let themeChanged = self.shownTheme !== item.theme
+        let presenceSeconds = AorusPluginAppearanceValues.flag("presence.seconds", in: AorusPluginAppearanceValues.current()) ?? false
         // The status line counts on from what the person saw; told the same thing again, the
         // title keeps the text it has instead of starting it over.
-        if sampleChanged || themeChanged || self.shownStrings !== item.strings || self.shownClearGlass != clearGlass {
+        if sampleChanged || themeChanged || self.shownStrings !== item.strings || self.shownClearGlass != clearGlass || self.shownPresenceSeconds != presenceSeconds {
             let _ = self.titleView.update(context: item.context, theme: item.theme, preferClearGlass: clearGlass, wallpaper: item.wallpaper, strings: item.strings, dateTimeFormat: item.dateTimeFormat, nameDisplayOrder: item.nameDisplayOrder, content: content, transition: animated ? .spring(duration: 0.4) : .immediate, ignoreParentTransitionRequests: true)
         }
         if personChanged || themeChanged {
@@ -333,6 +335,7 @@ private final class AorusBubblePreviewItemNode: ListViewItemNode {
         self.shownTheme = item.theme
         self.shownStrings = item.strings
         self.shownClearGlass = clearGlass
+        self.shownPresenceSeconds = presenceSeconds
         self.layoutBar(transition: animated ? .animated(duration: 0.4, curve: .spring) : .immediate)
     }
 

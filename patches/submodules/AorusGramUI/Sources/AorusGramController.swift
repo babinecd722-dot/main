@@ -878,8 +878,8 @@ private func aorusPageEntries(_ page: AorusPage, state: AorusState, l10n: AorusL
             b.toggle("amoledMode", icon("moon.fill"), l10n.amoledMode, aorusL("Чисто чёрный фон в тёмной теме", "Pure black background in the dark theme"), \.amoledMode, state)
             b.block(aorusL("ВНЕШНИЙ ВИД", "LOOK"))
             b.screen("font", icon("textformat.size"), aorusL("Шрифт", "Font"), aorusL("Шрифт всего приложения", "The font across the app"), .font, isOn: state.fontIsCustom, value: state.fontTitle)
-            b.screen("bubbles", icon("bubble.left.fill"), aorusL("Пузыри сообщений", "Message Bubbles"), aorusL("Форма, стекло и цвета пузырей", "Shape, glass and colours of bubbles"), .bubbleSettings)
-            b.screen("messageSettings", icon("text.alignleft"), l10n.messageSettings, aorusL("Что показывать в сообщениях и превью", "What messages and previews show"), .messageSettings)
+            b.screen("bubbles", icon("bubble.left.fill"), l10n.bubbleSettings, aorusL("Стекло, форма, обводки и шапка чата", "Glass, shape, outlines and chat header"), .bubbleSettings)
+            b.screen("messageSettings", icon("text.alignleft"), l10n.messageSettings, aorusL("Форма, цвета, хвостик и вид сообщений", "Shape, colours, tails and style of messages"), .messageSettings)
             b.toggle("squareAvatars", icon("person.crop.square"), l10n.squareAvatars, aorusL("Квадратные аватарки вместо круглых", "Square avatars instead of round ones"), \.squareAvatars, state)
             b.screen("appBadge", icon("app.badge"), aorusL("Бейдж в статус-баре", "Status Bar Badge"), aorusL("Бейдж вверху экрана, рядом с камерой", "A badge at the top of the screen, beside the camera"), .appBadge, isOn: state.appBadge != "off", value: appBadgeLabel(state.appBadge, l10n))
         } else {

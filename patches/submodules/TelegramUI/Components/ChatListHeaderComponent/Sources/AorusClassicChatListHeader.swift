@@ -666,11 +666,11 @@ private final class AorusClassicChatListContentView: UIView {
         }
 
         let commonInset: CGFloat = max(leftOffset, size.width - rightOffset)
-        let remainingWidth = isMaxRootHeader ? max(1.0, rightOffset - (leftInset + 16.0)) : (size.width - commonInset * 2.0)
+        let remainingWidth = isMaxRootHeader ? max(1.0, rightOffset - leftInset) : (size.width - commonInset * 2.0)
 
         let titleTextSize = self.titleTextView.updateLayout(CGSize(width: remainingWidth, height: size.height))
 
-        let titleOriginX = isMaxRootHeader ? (leftInset + 16.0) : (floor((size.width - titleTextSize.width) / 2.0) + sideContentWidth)
+        let titleOriginX = isMaxRootHeader ? leftInset : (floor((size.width - titleTextSize.width) / 2.0) + sideContentWidth)
         let titleFrame = CGRect(origin: CGPoint(x: titleOriginX, y: floor((size.height - titleTextSize.height) / 2.0)), size: titleTextSize)
         if titleTextUpdated {
             self.titleTextView.frame = titleFrame
@@ -753,7 +753,7 @@ private final class AorusClassicChatListContentView: UIView {
             let chatListTitleOffset: CGFloat
             if AorusMaxInterface.isEnabled && backTitle == nil {
                 // AorusGram: MAX interface: left-aligned 22pt regular title on Chats & Contacts.
-                chatListTitleOffset = leftInset + 16.0 - titleContentRect.minX - floor((size.width - chatListTitleContentSize.width) / 2.0)
+                chatListTitleOffset = leftInset - titleContentRect.minX - floor((size.width - chatListTitleContentSize.width) / 2.0)
             } else if chatListTitle.activity {
                 chatListTitleOffset = 0.0
             } else {

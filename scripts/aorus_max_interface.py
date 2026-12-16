@@ -2988,7 +2988,18 @@ def patch_chat_header(tg: Path) -> None:
         text,
         "        let activitySize = self.activityNode.updateLayout(CGSize(width: size.width - titleSideInset * 2.0, height: size.height), alignment: .center)\n",
         "        let aorusLeadingTitle = AorusMaxInterface.isEnabled\n"
-        "        let activityWidth = aorusLeadingTitle ? max(0.0, size.width - leftIconWidth - 4.0) : (size.width - titleSideInset * 2.0)\n"
+        "        let activitySideInset: CGFloat = aorusLeadingTitle ? 0.0 : min(titleSideInset, 8.0)\n"
+        "        let activityWidth = aorusLeadingTitle ? max(1.0, size.width - leftIconWidth - 4.0) : max(1.0, size.width - activitySideInset * 2.0)\n"
+        "        if case let .info(infoString, infoType) = self.activityNode.state, infoType == .lastSeenTime, infoString.length > 0 {\n"
+        "            let measuredWidth = ceil(infoString.size().width)\n"
+        "            if measuredWidth > activityWidth {\n"
+        "                let baseSize = (infoString.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)?.pointSize ?? 13.0\n"
+        "                let fittedSize = max(8.5, floor((baseSize * (activityWidth / measuredWidth)) * 2.0) / 2.0)\n"
+        "                let fitted = NSMutableAttributedString(attributedString: infoString)\n"
+        "                fitted.addAttribute(.font, value: Font.regular(fittedSize), range: NSRange(location: 0, length: fitted.length))\n"
+        "                let _ = self.activityNode.transitionToState(.info(fitted, infoType), animation: .none)\n"
+        "            }\n"
+        "        }\n"
         "        let activitySize = self.activityNode.updateLayout(CGSize(width: activityWidth, height: size.height), alignment: aorusLeadingTitle ? .left : .center)\n",
         "MAX status alignment",
     )
@@ -3082,6 +3093,7 @@ def patch_chat_header(tg: Path) -> None:
         (
             "    public let activities: Activities?\n",
             "    private let aorusCentersTitle: Bool\n"
+            "    private let aorusPresenceSeconds: Bool\n"
             "    public let activities: Activities?\n",
         ),
         (
@@ -3092,12 +3104,15 @@ def patch_chat_header(tg: Path) -> None:
         ),
         (
             "        self.leadingIcon = leadingIcon\n        self.activities = activities\n",
-            "        self.leadingIcon = leadingIcon\n        self.aorusCentersTitle = aorusCentersTitle\n        self.activities = activities\n",
+            "        self.leadingIcon = leadingIcon\n"
+            "        self.aorusCentersTitle = aorusCentersTitle\n"
+            "        self.aorusPresenceSeconds = AorusPluginAppearanceValues.flag(\"presence.seconds\", in: AorusPluginAppearanceValues.current()) ?? false\n"
+            "        self.activities = activities\n",
         ),
         (
             "    public static func ==(lhs: ChatTitleComponent, rhs: ChatTitleComponent) -> Bool {\n",
             "    public static func ==(lhs: ChatTitleComponent, rhs: ChatTitleComponent) -> Bool {\n"
-            "        if lhs.aorusCentersTitle != rhs.aorusCentersTitle {\n"
+            "        if lhs.aorusCentersTitle != rhs.aorusCentersTitle || lhs.aorusPresenceSeconds != rhs.aorusPresenceSeconds {\n"
             "            return false\n"
             "        }\n",
         ),
@@ -3124,13 +3139,27 @@ def patch_chat_header(tg: Path) -> None:
         text,
         "            let containerSideInset: CGFloat = 14.0\n",
         "            let aorusLeading = AorusMaxInterface.isEnabled && !component.aorusCentersTitle\n"
-        "            let containerSideInset: CGFloat = aorusLeading ? 0.0 : min(14.0, max(0.0, (availableSize.width - 1.0) * 0.5))\n",
+        "            let containerSideInset: CGFloat = aorusLeading ? 0.0 : min(14.0, max(0.0, (availableSize.width - 1.0) * 0.5))\n"
+        "            let subtitleSideInset: CGFloat = aorusLeading ? 0.0 : (component.displayBackground && !AorusOldInterface.isEnabled ? min(8.0, containerSideInset) : 0.0)\n"
+        "            let subtitleMaxWidth = max(1.0, availableSize.width - subtitleSideInset * 2.0)\n",
         "MAX component zero leading container side inset",
     )
     text = _edit(
         text,
+        "            let _ = subtitleNode.transitionToState(state, animation: transition.animation.isImmediate ? .none : .slide)\n"
         "            let subtitleSize = subtitleNode.updateLayout(CGSize(width: availableSize.width - containerSideInset * 2.0, height: 100.0), alignment: .center)\n",
-        "            let subtitleSize = subtitleNode.updateLayout(CGSize(width: availableSize.width - containerSideInset * 2.0, height: 100.0), alignment: aorusLeading ? .left : .center)\n",
+        "            var resolvedSubtitleState = state\n"
+        "            if case let .info(infoString, infoType) = state, infoType == .lastSeenTime, infoString.length > 0 {\n"
+        "                let measuredWidth = ceil(infoString.size().width)\n"
+        "                if measuredWidth > subtitleMaxWidth {\n"
+        "                    let fittedSize = max(8.5, floor((12.0 * (subtitleMaxWidth / measuredWidth)) * 2.0) / 2.0)\n"
+        "                    let fitted = NSMutableAttributedString(attributedString: infoString)\n"
+        "                    fitted.addAttribute(.font, value: Font.regular(fittedSize), range: NSRange(location: 0, length: fitted.length))\n"
+        "                    resolvedSubtitleState = .info(fitted, infoType)\n"
+        "                }\n"
+        "            }\n"
+        "            let _ = subtitleNode.transitionToState(resolvedSubtitleState, animation: transition.animation.isImmediate ? .none : .slide)\n"
+        "            let subtitleSize = subtitleNode.updateLayout(CGSize(width: subtitleMaxWidth, height: 100.0), alignment: aorusLeading ? .left : .center)\n",
         "MAX component left-aligned subtitle layout",
     )
     text = _edit(
@@ -3138,6 +3167,13 @@ def patch_chat_header(tg: Path) -> None:
         "            let activityMeasureSubtitleSize = activityMeasureSubtitleNode.updateLayout(CGSize(width: availableSize.width - containerSideInset * 2.0, height: 100.0), alignment: .center)\n",
         "            let activityMeasureSubtitleSize = activityMeasureSubtitleNode.updateLayout(CGSize(width: availableSize.width - containerSideInset * 2.0, height: 100.0), alignment: aorusLeading ? .left : .center)\n",
         "MAX component left-aligned activity measure",
+    )
+    text = _edit(
+        text,
+        "            let containerSize = CGSize(width: contentSize.width + containerSideInset * 2.0, height: 44.0)\n",
+        "            let containerWidth = min(availableSize.width, max(contentSize.width + containerSideInset * 2.0, subtitleSize.width + subtitleSideInset * 2.0))\n"
+        "            let containerSize = CGSize(width: containerWidth, height: 44.0)\n",
+        "Fit exact online subtitle width without capsule clipping",
     )
     text = _edit(
         text,
@@ -4568,7 +4604,7 @@ func aorusMaxDisplayFilters(_ rawFilters: [ChatListFilter], accountId: Int64, la
         "                    NSAttributedString.Key.foregroundColor: updatedTitleState.color\n"
         "                ])\n"
         "                \n"
-        "                let aorusTitleMaxWidth = AorusMaxInterface.isEnabled ? max(140.0, component.maxTitleX - component.leftInset - 28.0) : max(0.0, component.maxTitleX - component.minTitleX - 46.0)\n"
+        "                let aorusTitleMaxWidth = AorusMaxInterface.isEnabled ? max(140.0, component.maxTitleX - component.leftInset - 12.0) : max(0.0, component.maxTitleX - component.minTitleX - 46.0)\n"
         "                let cachedLayout = TextNode.calculateLayout(attributedString: attributedText, minimumNumberOfLines: 1, maximumNumberOfLines: 1, truncationType: .end, backgroundColor: nil, constrainedSize: CGSize(width: aorusTitleMaxWidth, height: 100.0),",
         "MAX non-bold 22pt Chats header title & shimmer text color in StoryPeerListComponent",
     )
@@ -4603,12 +4639,12 @@ func aorusMaxDisplayFilters(_ rawFilters: [ChatListFilter], accountId: Int64, la
         "            }\n",
         "            var titleContentOffset: CGFloat\n"
         "            if AorusMaxInterface.isEnabled && self.sortedItems.isEmpty {\n"
-        "                titleContentOffset = component.leftInset + 16.0\n"
+        "                titleContentOffset = component.leftInset\n"
         "            } else if self.sortedItems.isEmpty {\n"
         "                titleContentOffset = collapsedTitleOffset\n"
         "            } else {\n"
-        "                let expandedTitleOrigin = AorusMaxInterface.isEnabled ? (component.leftInset + 16.0) : (StoryPeerListTitleLayout.expandedTitleOrigin(containerWidth: itemLayout.containerSize.width, titleWidth: titleWidth, minX: component.minTitleX, maxX: component.maxTitleX) + (self.expandedTitleOriginOffsetCurve?.value(at: CACurrentMediaTime()) ?? 0.0))\n"
-        "                let maxBaseOffset = AorusMaxInterface.isEnabled ? (component.leftInset + 16.0) : titleMinContentOffset\n"
+        "                let expandedTitleOrigin = AorusMaxInterface.isEnabled ? component.leftInset : (StoryPeerListTitleLayout.expandedTitleOrigin(containerWidth: itemLayout.containerSize.width, titleWidth: titleWidth, minX: component.minTitleX, maxX: component.maxTitleX) + (self.expandedTitleOriginOffsetCurve?.value(at: CACurrentMediaTime()) ?? 0.0))\n"
+        "                let maxBaseOffset = AorusMaxInterface.isEnabled ? component.leftInset : titleMinContentOffset\n"
         "                titleContentOffset = maxBaseOffset.interpolate(to: expandedTitleOrigin, amount: min(1.0, collapsedState.maxFraction) * (1.0 - collapsedState.activityFraction))\n"
         "                titleContentOffset += -expandBoundsFraction * 4.0\n"
         "            }\n",

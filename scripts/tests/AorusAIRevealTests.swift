@@ -143,6 +143,30 @@ private func neverCutsAFormulaInHalf() {
         expect(length >= 0 && length <= limit && length <= mixed.count,
                "the length is a prefix of the text at \(limit)")
     }
+
+    // Inline code containing `$` or `\frac` must never freeze reveal.
+    let inlineCode = #"Пиши `$x` и `\frac{a}` спокойно."#
+    expect(AorusAIReveal.safeLength(of: inlineCode, atMost: inlineCode.count), inlineCode.count,
+           "inline code with math tokens releases cleanly")
+
+    // Backslash math delimiters `\[...\]` and `\(...\)` are held until closed.
+    let bracketMath = #"Ответ \[x + 1\] готов"#
+    expect(AorusAIReveal.safeLength(of: bracketMath, atMost: 10), 6,
+           "a cut inside \\[...\\] falls back before \\[")
+    expect(AorusAIReveal.safeLength(of: bracketMath, atMost: bracketMath.count), bracketMath.count,
+           "and releases once \\] closes")
+
+    // Nested `\frac{\frac{a}{b}}{c}` must not release before `{c}` arrives.
+    let nestedFrac = #"x = \frac{\frac{a}{b}}{c}!"#
+    expect(AorusAIReveal.safeLength(of: nestedFrac, atMost: 22), 4,
+           "nested fraction holds until outer denominator closes")
+    expect(AorusAIReveal.safeLength(of: nestedFrac, atMost: nestedFrac.count), nestedFrac.count,
+           "nested fraction releases when complete")
+
+    // A stray currency dollar `$5` must not freeze the rest of the answer.
+    let currency = "Цена $5 за штуку.\nСледующая строка."
+    expect(AorusAIReveal.safeLength(of: currency, atMost: currency.count), currency.count,
+           "currency dollar never freezes reveal")
 }
 
 private func revealsMonotonically() {

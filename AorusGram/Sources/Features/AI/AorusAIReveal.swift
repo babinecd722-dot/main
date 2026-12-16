@@ -68,6 +68,8 @@ public enum AorusAIReveal {
         var braceDepth = 0
         var dollarRun = 0          // consecutive dollars, to tell `$` from `$$`
         var openDollars = 0        // dollar delimiters still waiting to be closed
+        var openBracketMath = false // `\[ ... \]`
+        var openParenMath = false   // `\( ... \)`
         var backtickRun = 0
         var openFence = false
         // Whether the opening fence's own line has ended. Until it has there is no code yet,
@@ -75,21 +77,24 @@ public enum AorusAIReveal {
         var fenceBodyStarted = false
         var inlineCodeOpen = false
         var environmentDepth = 0
-        // A command whose arguments have not all arrived. `\frac{x+1}` has a closing brace
-        // and a brace depth of zero and is still half a fraction — without this it was shown
-        // as source for a frame and then rewritten, which is worse than showing nothing.
-        var pendingArguments = 0
+        // Commands whose arguments have not all arrived, keyed by the brace depth at which
+        // each command started so nested `\frac{\frac{a}{b}}{c}` does not clobber the outer
+        // command's remaining argument count.
+        var pendingArguments: [Int: Int] = [:]
         var index = 0
         var safe = 0
+
+        func isWhole() -> Bool {
+            return braceDepth == 0 && openDollars == 0 && !openBracketMath && !openParenMath
+                && environmentDepth == 0 && pendingArguments.isEmpty
+                && !openFence && !inlineCodeOpen && dollarRun == 0 && backtickRun == 0
+        }
 
         while index < ceiling {
             let character = characters[index]
 
             // Inside a fenced block nothing is LaTeX: a brace is a brace, a dollar is a
             // dollar, and the code is typed out a character at a time like everything else.
-            // Holding the whole block back until its closing fence arrived was the one place
-            // an answer still appeared all at once — and a fifty-line listing is exactly
-            // where waiting is most obvious.
             if openFence {
                 if character == "`" {
                     backtickRun += 1
@@ -98,10 +103,7 @@ public enum AorusAIReveal {
                         if backtickRun >= 3 {
                             openFence = false
                             fenceBodyStarted = false
-                            if braceDepth == 0, openDollars == 0, environmentDepth == 0,
-                               pendingArguments == 0, !inlineCodeOpen {
-                                safe = index
-                            }
+                            if isWhole() { safe = index }
                         }
                         backtickRun = 0
                     }
@@ -112,6 +114,23 @@ public enum AorusAIReveal {
                 // Not before the fence's own line has ended, and never in the middle of a
                 // run of backticks that may turn out to be the closing fence.
                 if fenceBodyStarted { safe = index }
+                continue
+            }
+
+            // Inside an inline code span, `$`, `\`, `{`, and `}` are literal code characters.
+            if inlineCodeOpen {
+                if character == "`" {
+                    inlineCodeOpen = false
+                    index += 1
+                    if isWhole() { safe = index }
+                    continue
+                }
+                if character == "\n" {
+                    // Single-line inline code does not span across paragraphs.
+                    inlineCodeOpen = false
+                }
+                index += 1
+                if isWhole() { safe = index }
                 continue
             }
 
@@ -126,16 +145,31 @@ public enum AorusAIReveal {
                     if name == "end" { environmentDepth = max(environmentDepth - 1, 0) }
                     var look = cursor
                     while look < characters.count, characters[look] == " " { look += 1 }
+                    if look < characters.count, characters[look] == "[" {
+                        // Optional argument before the required `{...}`, e.g. `\sqrt[3]{8}`.
+                        var opt = look + 1
+                        while opt < characters.count, characters[opt] != "]", characters[opt] != "\n" { opt += 1 }
+                        if opt < characters.count, characters[opt] == "]" {
+                            look = opt + 1
+                            while look < characters.count, characters[look] == " " { look += 1 }
+                        }
+                    }
                     if look < characters.count, characters[look] == "{" {
-                        pendingArguments = twoArgumentCommands.contains(name) ? 2 : 1
+                        pendingArguments[braceDepth] = twoArgumentCommands.contains(name) ? 2 : 1
                     }
                 } else if cursor < characters.count {
+                    let next = characters[cursor]
+                    if next == "[" { openBracketMath = true }
+                    else if next == "]" { openBracketMath = false }
+                    else if next == "(" { openParenMath = true }
+                    else if next == ")" { openParenMath = false }
                     cursor += 1
                 }
                 guard cursor <= ceiling else { break }
                 index = cursor
                 dollarRun = 0
                 backtickRun = 0
+                if isWhole() { safe = index }
                 continue
             }
 
@@ -144,8 +178,30 @@ public enum AorusAIReveal {
                 index += 1
                 // `$$` is one delimiter, not two: only close the run when it ends.
                 if index >= ceiling || characters[index] != "$" {
-                    openDollars = openDollars == 0 ? dollarRun : 0
+                    if openDollars == 0 {
+                        // A single `$` immediately followed by a digit and no closing `$` on
+                        // the same line is currency (`$5`), not inline maths.
+                        if dollarRun == 1, index < characters.count, characters[index].isNumber {
+                            var look = index
+                            var foundClose = false
+                            while look < characters.count, characters[look] != "\n" {
+                                if characters[look] == "$" && characters[look - 1] != "\\" {
+                                    foundClose = true
+                                    break
+                                }
+                                look += 1
+                            }
+                            if foundClose {
+                                openDollars = 1
+                            }
+                        } else {
+                            openDollars = dollarRun
+                        }
+                    } else if dollarRun == openDollars || (openDollars == 1 && dollarRun == 1) {
+                        openDollars = 0
+                    }
                     dollarRun = 0
+                    if isWhole() { safe = index }
                 }
                 continue
             }
@@ -160,21 +216,30 @@ public enum AorusAIReveal {
                         inlineCodeOpen.toggle()
                     }
                     backtickRun = 0
+                    if isWhole() { safe = index }
                 }
                 continue
+            }
+
+            if character == "\n", openDollars == 1 {
+                // Inline `$...$` never crosses a line break; a stray `$` on the line was currency.
+                openDollars = 0
             }
 
             if character == "{" { braceDepth += 1 }
             if character == "}" {
                 braceDepth = max(braceDepth - 1, 0)
-                if braceDepth == 0, pendingArguments > 0 { pendingArguments -= 1 }
+                if let remaining = pendingArguments[braceDepth] {
+                    if remaining <= 1 {
+                        pendingArguments.removeValue(forKey: braceDepth)
+                    } else {
+                        pendingArguments[braceDepth] = remaining - 1
+                    }
+                }
             }
             index += 1
 
-            let whole = braceDepth == 0 && openDollars == 0 && environmentDepth == 0
-                && pendingArguments == 0
-                && !openFence && !inlineCodeOpen && dollarRun == 0 && backtickRun == 0
-            if whole { safe = index }
+            if isWhole() { safe = index }
         }
         return safe
     }
@@ -182,6 +247,7 @@ public enum AorusAIReveal {
     /// The commands that are only whole once TWO groups have arrived.
     private static let twoArgumentCommands: Set<String> = [
         "frac", "dfrac", "tfrac", "cfrac", "binom", "dbinom", "tbinom",
+        "overset", "underset", "stackrel", "textcolor",
     ]
 
     /// The text to show, given how much of it has been revealed.

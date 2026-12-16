@@ -2,7 +2,7 @@ import Foundation
 
 // Compile the installed reducer with the network events used by ShareItems.
 enum AorusSharePacket {
-    enum Kind { case file, photo, text }
+    enum Kind { case file, photo, video, text }
     struct Item {
         let kind: Kind
         let data: Data
@@ -21,6 +21,7 @@ let limit = 1_572_864
 precondition(!AorusShareUpload(items: [.init(limit)]).showsProgress)
 precondition(AorusShareUpload(items: [.init(limit + 1)]).showsProgress)
 precondition(AorusShareUpload(items: [.init(1024, .photo)]).showsProgress)
+precondition(AorusShareUpload(items: [.init(1024, .video)]).showsProgress)
 precondition(!AorusShareUpload(items: [.init(limit * 2, .text)]).showsProgress)
 private let batch = AorusShareUpload(items: [.init(3_000_000), .init(1_000_000), .init(100, .text)])
 precondition(batch.aggregate([.preparing(true), .preparing(false), .done(["caption"])]) == .preparing(true))

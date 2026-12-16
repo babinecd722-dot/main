@@ -134,16 +134,58 @@ enum AorusAIConversationPDF {
                     pieces.append(.box(Box(text: quoted, maximumWidth: width * 0.66, alignment: .trailing, insets: UIEdgeInsets(top: 4.0, left: 12.0, bottom: 4.0, right: 4.0), bar: style.accent, hugsText: true)))
                     pieces.append(.gap(6.0))
                 }
-                let text = AorusAIMarkdown.attributed(raw, color: style.text, accent: style.accent, font: bodyFont)
-                pieces.append(.box(Box(
-                    text: text,
-                    maximumWidth: width * 0.66,
-                    alignment: .trailing,
-                    insets: UIEdgeInsets(top: 11.0, left: 16.0, bottom: 11.0, right: 16.0),
-                    fill: style.bubble,
-                    cornerRadius: 20.0,
-                    hugsText: true
-                )))
+                var firstUserBlock = true
+                for block in AorusAIMarkdown.blocks(raw) {
+                    if !firstUserBlock {
+                        pieces.append(.gap(6.0))
+                    }
+                    firstUserBlock = false
+                    switch block {
+                    case let .text(value):
+                        let text = AorusAIMarkdown.attributed(value, color: style.text, accent: style.accent, font: bodyFont)
+                        pieces.append(.box(Box(
+                            text: text,
+                            maximumWidth: width * 0.66,
+                            alignment: .trailing,
+                            insets: UIEdgeInsets(top: 11.0, left: 16.0, bottom: 11.0, right: 16.0),
+                            fill: style.bubble,
+                            cornerRadius: 20.0,
+                            hugsText: true
+                        )))
+                    case let .quote(value):
+                        let text = AorusAIMarkdown.attributed(value, color: style.secondary, accent: style.accent, font: bodyFont)
+                        pieces.append(.box(Box(
+                            text: text,
+                            maximumWidth: width * 0.66,
+                            alignment: .trailing,
+                            insets: UIEdgeInsets(top: 6.0, left: 14.0, bottom: 6.0, right: 14.0),
+                            fill: style.bubble,
+                            cornerRadius: 14.0,
+                            bar: style.accent,
+                            hugsText: true
+                        )))
+                    case let .code(language, code):
+                        pieces.append(.box(Box(
+                            text: codeText(language: language, code: code, style: style),
+                            maximumWidth: width * 0.72,
+                            alignment: .trailing,
+                            insets: UIEdgeInsets(top: 12.0, left: 14.0, bottom: 12.0, right: 14.0),
+                            fill: style.codeBackground,
+                            cornerRadius: 14.0
+                        )))
+                    case let .table(table):
+                        pieces.append(.box(Box(
+                            text: tableText(table, style: style),
+                            maximumWidth: width * 0.85,
+                            alignment: .trailing,
+                            insets: UIEdgeInsets(top: 12.0, left: 14.0, bottom: 12.0, right: 14.0),
+                            fill: style.codeBackground,
+                            cornerRadius: 14.0
+                        )))
+                    case .separator:
+                        pieces.append(.rule)
+                    }
+                }
             case .assistant:
                 guard !raw.isEmpty || !message.artifacts.isEmpty else { continue }
                 pieces.append(.gap(24.0))
@@ -198,11 +240,6 @@ enum AorusAIConversationPDF {
             .foregroundColor: style.text,
             .kern: 0.4
         ])
-        // The real AorusGram mark, in full colour: the white glow on a dark page, the inked
-        // violet on a light one. It is already a concrete raster, so, unlike a PDF-backed
-        // template, it exports its own alpha rather than a rectangular tint mask. The generic
-        // in-app glyph, tinted to the accent, is kept only as a fallback if the mark cannot
-        // be decoded — that generic glyph was the "plain square" this export used to show.
         let icon = AorusAIBrandLogo.image(dark: style.isDark).map { mark in
             AorusMaxInterface.isEnabled ? rasterIcon(mark, color: style.accent) : mark
         }
@@ -241,33 +278,57 @@ enum AorusAIConversationPDF {
         return result
     }
 
-    /// A table as an aligned grid of monospaced text: the header in bold, a rule under it.
+    /// A table with cleaned maths/inline markdown and no destructive 40-char truncation.
     private static func tableText(_ table: AorusAIMarkdownTable, style: AorusAIPDFStyle) -> NSAttributedString {
         let columns = max(table.headers.count, table.rows.map { $0.count }.max() ?? 0)
         guard columns > 0 else { return NSAttributedString() }
+        func cleanCell(_ raw: String) -> String {
+            let mathClean = AorusAIMath.inlineText(raw.trimmingCharacters(in: .whitespaces))
+            return mathClean
+                .replacingOccurrences(of: "**", with: "")
+                .replacingOccurrences(of: "__", with: "")
+                .replacingOccurrences(of: "`", with: "")
+        }
         func cell(_ row: [String], _ index: Int) -> String {
-            return index < row.count ? row[index].trimmingCharacters(in: .whitespaces) : ""
+            return index < row.count ? cleanCell(row[index]) : ""
         }
         var widths = Array(repeating: 0, count: columns)
-        for row in [table.headers] + table.rows {
+        let allRows = [table.headers] + table.rows
+        for row in allRows {
             for index in 0 ..< columns {
-                widths[index] = min(40, max(widths[index], cell(row, index).count))
+                widths[index] = max(widths[index], cell(row, index).count)
             }
         }
-        func line(_ row: [String]) -> String {
-            return (0 ..< columns).map { index -> String in
-                let value = String(cell(row, index).prefix(40))
-                return value + String(repeating: " ", count: max(0, widths[index] - value.count))
-            }.joined(separator: "   ")
-        }
-        let regular = UIFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
-        let bold = UIFont.monospacedSystemFont(ofSize: 12.5, weight: .semibold)
+        let maxTotalChars = 76
+        let naturalTotal = widths.reduce(0, +) + max(0, columns - 1) * 3
+        let regular = UIFont.monospacedSystemFont(ofSize: 12.0, weight: .regular)
+        let bold = UIFont.monospacedSystemFont(ofSize: 12.0, weight: .semibold)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = 5.0
-        let result = NSMutableAttributedString(string: line(table.headers) + "\n", attributes: [.font: bold, .foregroundColor: style.text, .paragraphStyle: paragraph])
-        let ruleLength = widths.reduce(0, +) + max(0, columns - 1) * 3
-        result.append(NSAttributedString(string: String(repeating: "─", count: ruleLength) + "\n", attributes: [.font: regular, .foregroundColor: style.tertiary, .paragraphStyle: paragraph]))
-        result.append(NSAttributedString(string: table.rows.map(line).joined(separator: "\n"), attributes: [.font: regular, .foregroundColor: style.text, .paragraphStyle: paragraph]))
+        if naturalTotal <= maxTotalChars {
+            func line(_ row: [String]) -> String {
+                return (0 ..< columns).map { index -> String in
+                    let value = cell(row, index)
+                    return value + String(repeating: " ", count: max(0, widths[index] - value.count))
+                }.joined(separator: "   ")
+            }
+            let result = NSMutableAttributedString(string: line(table.headers) + "\n", attributes: [.font: bold, .foregroundColor: style.text, .paragraphStyle: paragraph])
+            let ruleLength = min(maxTotalChars, widths.reduce(0, +) + max(0, columns - 1) * 3)
+            result.append(NSAttributedString(string: String(repeating: "─", count: ruleLength) + "\n", attributes: [.font: regular, .foregroundColor: style.tertiary, .paragraphStyle: paragraph]))
+            result.append(NSAttributedString(string: table.rows.map(line).joined(separator: "\n"), attributes: [.font: regular, .foregroundColor: style.text, .paragraphStyle: paragraph]))
+            return result
+        }
+        // Wide table: render cleanly with ` | ` separators so text wraps naturally without dropping any content.
+        let bodyFont = aorusUIFont(13.0)
+        let headerFont = aorusUIFont(13.0, weight: .semibold)
+        let result = NSMutableAttributedString()
+        let headerLine = (0 ..< columns).map { cell(table.headers, $0) }.joined(separator: "  ·  ")
+        result.append(NSAttributedString(string: headerLine + "\n", attributes: [.font: headerFont, .foregroundColor: style.text, .paragraphStyle: paragraph]))
+        result.append(NSAttributedString(string: String(repeating: "─", count: 48) + "\n", attributes: [.font: regular, .foregroundColor: style.tertiary, .paragraphStyle: paragraph]))
+        for (idx, row) in table.rows.enumerated() {
+            let rowLine = (0 ..< columns).map { cell(row, $0) }.joined(separator: "  ·  ")
+            result.append(NSAttributedString(string: rowLine + (idx + 1 < table.rows.count ? "\n" : ""), attributes: [.font: bodyFont, .foregroundColor: style.text, .paragraphStyle: paragraph]))
+        }
         return result
     }
 
@@ -278,7 +339,7 @@ enum AorusAIConversationPDF {
         /// The storage is held here because nothing else holds it: a layout manager keeps only
         /// an unowned reference to the text it lays out.
         case glyphs(NSTextStorage, NSLayoutManager, NSTextContainer, NSRange, CGPoint)
-        case text(NSAttributedString, CGPoint)
+        case text(NSAttributedString, CGRect)
         case rule(CGRect)
     }
 
@@ -286,6 +347,23 @@ enum AorusAIConversationPDF {
         let rect: CGRect
         let used: CGRect
         let glyphs: NSRange
+    }
+
+    /// Scales any drawn formula attachments wider than `maxWidth` proportionally so they never clip
+    /// off the right margin of exported PDF pages.
+    private static func scaleWideAttachments(in storage: NSTextStorage, maxWidth: CGFloat) {
+        guard storage.length > 0, maxWidth > 1.0 else { return }
+        storage.enumerateAttribute(.aorusAIMathBounds, in: NSRange(location: 0, length: storage.length), options: []) { value, range, _ in
+            guard let natural = (value as? NSValue)?.cgRectValue, natural.width > 0.0 else { return }
+            for index in range.location ..< NSMaxRange(range) {
+                guard let attachment = storage.attribute(.attachment, at: index, effectiveRange: nil) as? NSTextAttachment else { continue }
+                let para = storage.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle
+                let indent = para?.headIndent ?? 0.0
+                let available = max(1.0, maxWidth - indent)
+                let scale = min(1.0, available / natural.width)
+                attachment.bounds = CGRect(x: 0.0, y: natural.minY * scale, width: natural.width * scale, height: natural.height * scale)
+            }
+        }
     }
 
     /// Every slide's drawing, in order.
@@ -323,16 +401,19 @@ enum AorusAIConversationPDF {
                 add(.rule(CGRect(x: left, y: y + 9.0, width: right - left, height: 1.0)))
                 y += 20.0
             case let .title(title, subtitle):
-                let titleHeight = ceil(title.boundingRect(with: CGSize(width: right - left, height: 200.0), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).height)
-                add(.text(title, CGPoint(x: left, y: y)))
+                let titleWidth = right - left
+                let titleHeight = ceil(title.boundingRect(with: CGSize(width: titleWidth, height: 240.0), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).height)
+                add(.text(title, CGRect(x: left, y: y, width: titleWidth, height: titleHeight)))
                 y += titleHeight + 6.0
-                add(.text(subtitle, CGPoint(x: left, y: y)))
-                y += 18.0 + 18.0
-                add(.rule(CGRect(x: left, y: y, width: right - left, height: 1.0)))
+                let subtitleHeight = ceil(subtitle.boundingRect(with: CGSize(width: titleWidth, height: 60.0), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).height)
+                add(.text(subtitle, CGRect(x: left, y: y, width: titleWidth, height: subtitleHeight)))
+                y += subtitleHeight + 18.0
+                add(.rule(CGRect(x: left, y: y, width: titleWidth, height: 1.0)))
                 y += 8.0
             case let .box(box):
                 let textWidth = max(10.0, box.maximumWidth - box.insets.left - box.insets.right)
                 let storage = NSTextStorage(attributedString: box.text)
+                scaleWideAttachments(in: storage, maxWidth: textWidth)
                 let manager = NSLayoutManager()
                 let container = NSTextContainer(size: CGSize(width: textWidth, height: CGFloat.greatestFiniteMagnitude))
                 container.lineFragmentPadding = 0.0
@@ -402,8 +483,8 @@ enum AorusAIConversationPDF {
             case let .rule(rect):
                 style.hairline.setFill()
                 UIRectFill(CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: 1.0))
-            case let .text(text, point):
-                text.draw(at: point)
+            case let .text(text, rect):
+                text.draw(with: rect, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
             case let .glyphs(_, manager, container, range, origin):
                 manager.drawBackground(forGlyphRange: range, at: origin)
                 manager.drawGlyphs(forGlyphRange: range, at: origin)
