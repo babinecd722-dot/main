@@ -334,6 +334,32 @@ def patch_round_editor(tg: Path) -> None:
         maxDimensions = CGSizeMake(MIN(maxDimensions.width, 640.0), MIN(maxDimensions.height, 640.0));
     }''', 2)
     replace(converter, '    if ([adjustments trimApplied] || [adjustments cropAppliedForAvatar:false] || adjustments.sendAsGif || [adjustments toolsApplied] || [adjustments hasPainting])', '    if (adjustments.aorusRoundVideo || [adjustments trimApplied] || [adjustments cropAppliedForAvatar:false] || adjustments.sendAsGif || [adjustments toolsApplied] || [adjustments hasPainting])')
+    replace(converter, '    if (CMTimeCompare(frameDuration, frameDuration30FPS) && preset != TGMediaVideoConversionPresetCompressedVeryHigh) {', '    if (CMTimeCompare(frameDuration, frameDuration30FPS) && (adjustments.aorusRoundVideo || preset != TGMediaVideoConversionPresetCompressedVeryHigh)) {')
+    replace(converter, '    NSDictionary *settings = [TGMediaVideoConversionPresetSettings videoSettingsForPreset:preset dimensions:outputDimensions frameRate:(int32_t)fps];', '''    NSDictionary *settings = [TGMediaVideoConversionPresetSettings videoSettingsForPreset:preset dimensions:outputDimensions frameRate:(int32_t)fps];
+    // Telegram strips round_message when a video note exceeds ~10-12 MB; CompressedVeryHigh's
+    // 6.6 Mbps 1080p bitrate crossed that ceiling around 25s. Cap bitrate dynamically to keep
+    // any circle up to 59.5s safely under 10 MB while keeping short 640x640 circles crisp.
+    if (adjustments.aorusRoundVideo) {
+        double aorusDuration = CMTIME_IS_NUMERIC(timeRange.duration) ? CMTimeGetSeconds(timeRange.duration) : 0.0;
+        if (!isfinite(aorusDuration) || aorusDuration < 1.0) {
+            aorusDuration = 60.0;
+        }
+        NSInteger aorusMaxVideoBitrate = (NSInteger)floor((9000000.0 * 8.0) / aorusDuration) - 64000;
+        aorusMaxVideoBitrate = MIN(2200000, MAX(400000, aorusMaxVideoBitrate));
+        NSMutableDictionary *aorusSettings = [settings mutableCopy];
+        NSMutableDictionary *aorusCompression = [settings[AVVideoCompressionPropertiesKey] mutableCopy];
+        NSInteger aorusCurrentBitrate = [aorusCompression[AVVideoAverageBitRateKey] integerValue];
+        if (aorusCurrentBitrate <= 0 || aorusCurrentBitrate > aorusMaxVideoBitrate) {
+            aorusCompression[AVVideoAverageBitRateKey] = @(aorusMaxVideoBitrate);
+            aorusSettings[AVVideoCompressionPropertiesKey] = aorusCompression;
+            settings = aorusSettings;
+        }
+    }''')
+    replace(converter, '        timeRange = CMTimeRangeMake(CMTimeAdd(timeRange.start, CMTimeMake(10, 100)), CMTimeSubtract(timeRange.duration, CMTimeMake(10, 100)));', '''        timeRange = CMTimeRangeMake(CMTimeAdd(timeRange.start, CMTimeMake(10, 100)), CMTimeSubtract(timeRange.duration, CMTimeMake(10, 100)));
+        if (adjustments.aorusRoundVideo && CMTIME_IS_NUMERIC(timeRange.duration) && CMTimeGetSeconds(timeRange.duration) > AorusRoundVideoMaximumDuration) {
+            timeRange = CMTimeRangeMake(timeRange.start, CMTimeMakeWithSeconds(AorusRoundVideoMaximumDuration, NSEC_PER_SEC));
+        }''')
+    replace(converter, '            NSDictionary *audioSettings = [TGMediaVideoConversionPresetSettings audioSettingsForPreset:preset];', '            NSDictionary *audioSettings = [TGMediaVideoConversionPresetSettings audioSettingsForPreset:adjustments.aorusRoundVideo ? TGMediaVideoConversionPresetVideoMessage : preset];')
     replace(lc / 'Sources/TGMediaPickerGalleryInterfaceView.m', '        [_portraitToolbarView setQualityButtonIsPhoto:isPhoto highQuality:isHd videoPreset:preset];', '''        if (aorusVideo.aorusRoundVideo) preset = preset == TGMediaVideoConversionPresetCompressedVeryLow ? TGMediaVideoConversionPresetCompressedMedium : (TGMediaVideoConversionPreset)640;
         [_portraitToolbarView setQualityButtonIsPhoto:isPhoto highQuality:isHd videoPreset:preset];''')
     toolbar = tg / 'submodules/MediaPickerUI/Sources/MediaPickerPhotoToolbarView.swift'
@@ -434,6 +460,9 @@ def patch_enqueue(tg: Path) -> None:
     if new not in fragment:
         if fragment.count(marker) != 1: raise RuntimeError('RoundVideo: video attribute anchor moved')
         fragment = fragment.replace(marker, new)
+    fragment = fragment.replace('TGMediaVideoConverter.estimatedSize(for: preset, duration: finalDuration, hasAudio: !asAnimation)', 'TGMediaVideoConverter.estimatedSize(for: aorusRound ? TGMediaVideoConversionPresetVideoMessage : preset, duration: finalDuration, hasAudio: !asAnimation)')
+    fragment = fragment.replace('if estimatedSize > 10 * 1024 * 1024 {', 'if !aorusRound && estimatedSize > 10 * 1024 * 1024 {')
+    fragment = fragment.replace('fileAttributes.append(.Video(duration: finalDuration, size: PixelDimensions(finalDimensions), flags: flags, preloadSize: nil, coverTime: nil, videoCodec: nil))', 'fileAttributes.append(.Video(duration: aorusRound ? min(finalDuration, 59.5) : finalDuration, size: PixelDimensions(finalDimensions), flags: flags, preloadSize: nil, coverTime: nil, videoCodec: nil))')
     fragment = fragment.replace('localGroupingKey: item.groupedId', 'localGroupingKey: aorusRound ? nil : item.groupedId')
     fragment = fragment.replace('convertMarkdownToAttributes(caption ?? NSAttributedString())', 'convertMarkdownToAttributes(aorusRound ? NSAttributedString() : (caption ?? NSAttributedString()))')
     picker.write_text(text[:start] + fragment + text[end:])
@@ -669,14 +698,14 @@ def verify_round_video(tg: Path) -> list[str]:
         'LegacyComponents/Sources/PGPhotoEditor.m': ['[result aorusCopyRoundModeFrom:initialAdjustments]', 'self.cropRotation = videoAdjustments.cropRotation;'],
         'LegacyComponents/Sources/TGPhotoEditorPreviewView.m': ['self.layer.cornerRadius = self.aorusRoundVideo'],
         'LegacyComponents/Sources/TGPhotoDrawingController.m': ['if (_photoEditor.aorusRoundVideo)', '_scrollContainerView.layer.mask = circle'],
-        'LegacyComponents/Sources/TGMediaVideoConverter.m': ['MIN(maxDimensions.width, 640.0)', 'if (adjustments.aorusRoundVideo || [adjustments trimApplied]'],
+        'LegacyComponents/Sources/TGMediaVideoConverter.m': ['MIN(maxDimensions.width, 640.0)', 'if (adjustments.aorusRoundVideo || [adjustments trimApplied]', 'aorusMaxVideoBitrate', 'adjustments.aorusRoundVideo ? TGMediaVideoConversionPresetVideoMessage : preset'],
         'TelegramUI/Components/Resources/FetchVideoMediaResource/Sources/FetchVideoMediaResource.swift': ['if alwaysUseModernPipeline && !legacyAdjustments.aorusRoundVideo'],
         'TelegramCore/Sources/PendingMessages/PendingMessageUploadedContent.swift': ['cachedFile.isInstantVideo == file.isInstantVideo'],
         'LegacyComponents/Sources/TGMediaPickerGalleryVideoItemView.m': ['- (void)aorusToggleRoundVideo', '_playerView.layer.cornerRadius', 'TGMediaVideoConversionPresetCompressedVeryHigh', 'static CGRect AorusRoundVideoZoomCrop(', 'aorusPinchRoundVideo:', '_aorusRoundPinch.delegate = self;', '_aorusZoomAdjustments = nil;'],
         'LegacyComponents/Sources/TGPhotoEditorTabController.m': ['bool aorusRound = !forAvatar', 'if (!aorusRound && [editorValues cropAppliedForAvatar:forAvatar])'],
         'LegacyComponents/Sources/TGMediaPickerGalleryInterfaceView.m': ['_aorusRoundButton.frame = CGRectOffset(_muteButton.frame, 48.0, 0.0)', 'if (tab == TGPhotoEditorRealisticSendingTab)'],
         'MediaPickerUI/Sources/MediaPickerPhotoToolbarView.swift': ['.qualityTab,\n    .realisticSendingTab,\n    .timerTab,', 'case 640:\n            label = "640"'],
-        'LegacyMediaPickerUI/Sources/LegacyMediaPickers.swift': ['[.instantRoundVideo, .supportsStreaming]', 'localGroupingKey: aorusRound ? nil : item.groupedId'],
+        'LegacyMediaPickerUI/Sources/LegacyMediaPickers.swift': ['[.instantRoundVideo, .supportsStreaming]', 'localGroupingKey: aorusRound ? nil : item.groupedId', 'if !aorusRound && estimatedSize > 10 * 1024 * 1024 {'],
         'TelegramCore/Sources/PendingMessages/EnqueueMessage.swift': ['round.started(at: Date().timeIntervalSince1970)'],
         'TelegramCore/Sources/State/PendingMessageManager.swift': ['aorusRoundVideoRecordingSignal(round: round', 'activity: .recordingInstantVideo, aorusRoundVideoRecording: true', 'aorusRoundVideoUploadSignal(originalUploadSignal, round: round, queue: strongSelf.queue)', 'context.aorusRecordingDisposable.dispose()'],
         'TelegramCore/Sources/State/ManagedLocalInputActivities.swift': ['aorusRoundVideoRecording && activity == .recordingInstantVideo', 'aorusGhostActive && !aorusPublishRecording', 'TelegramUser, !aorusPublishRecording'],
