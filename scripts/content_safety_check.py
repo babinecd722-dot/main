@@ -99,6 +99,9 @@ def main() -> None:
         raise SystemExit("FFmpeg must limit probing before opening codecs for both known and newly discovered streams")
     if "navigationItem.titleView = modeSwitch" not in plugin_controller.read_text():
         raise SystemExit("The plugin switcher must live in the navigation title")
+    tlottie = (sources / "tlottie/TLottieAnimation.mm").read_text()
+    if "frameRate > 360.0f" not in tlottie:
+        raise SystemExit("TLottieAnimation must allow Telegram's 360 fps animations (BinRed.json)")
     for search in (chat_search, contacts_search):
         source = search.read_text()
         for token in ("aorusRevealsPeerResults", "cached.query == query", ".AnimateInsertion", "UIAccessibility.isReduceMotionEnabled"):

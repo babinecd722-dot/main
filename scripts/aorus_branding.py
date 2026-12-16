@@ -33854,6 +33854,8 @@ def main() -> None:
         patch_profile_v2_native_appearance, patch_telegram135_classic_screens,
     )
     patch_camera_selection(tg)
+    from aorus_round_video_fixes import patch_round_video_fixes
+    patch_round_video_fixes(tg)
     patch_bazel9_imports(tg)
     patch_telegram135_classic_screens(tg)
     patch_profile_v2_native_appearance(tg)

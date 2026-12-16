@@ -390,7 +390,7 @@ def _lottie(source: str) -> str:
         const uint32_t width = tlottie_width(_instance);
         const uint32_t height = tlottie_height(_instance);
         if (frameCount == 0 || frameCount > 18000 || !std::isfinite(frameRate) ||
-            frameRate <= 0.0f || frameRate > 240.0f || width == 0 || height == 0 ||
+            frameRate <= 0.0f || frameRate > 360.0f || width == 0 || height == 0 ||
             width > 8192 || height > 8192 || (uint64_t)width * height > 16 * 1024 * 1024) {
             return nil;
         }
@@ -423,7 +423,7 @@ def _sticker_source(source: str) -> str:
         guard data.count >= 20 else { return nil }
 ''')
     source = _edit(source, "        self.bytesPerRow = bytesPerRow\n", """        guard let minimumBytes = aorusStickerYUVAByteCount(width: width, height: height),
-              (1 ... 240).contains(frameRate), (1 ... 18000).contains(frameCount),
+              (1 ... 360).contains(frameRate), (1 ... 18000).contains(frameCount),
               bytesPerRow >= width * 2, bytesPerRow <= width * 4 + 128,
               bytesPerRow * height >= minimumBytes else { return nil }
         self.bytesPerRow = bytesPerRow
@@ -640,7 +640,7 @@ def _video_sticker(source: str) -> str:
                       var offset = Int32(exactly: currentSize), var length = Int32(exactly: compressedData.count),
                       length > 0, Int64(offset) + Int64(length) <= 100 * 1024 * 1024 else { return }
 """)
-    return _edit(source, "        if frameRate < 0 {\n", "        if frameRate < 0 || frameRate > 240 {\n")
+    return _edit(source, "        if frameRate < 0 {\n", "        if frameRate < 0 || frameRate > 360 {\n")
 
 
 def _video_cache(source: str) -> str:

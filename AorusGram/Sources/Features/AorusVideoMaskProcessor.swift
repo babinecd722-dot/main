@@ -122,6 +122,7 @@ public final class AorusVideoMaskProcessor: NSObject {
     private var frameGeometry: FrameGeometry?
     private var processingEnabled = false
     private var hasRenderedMaskedFrame = false
+    private var hasConfirmedNoFace = false
     private var publishesPreview = true
     private var lastPreset = ""
     private var templates: [String: CIImage] = [:]
@@ -191,7 +192,7 @@ public final class AorusVideoMaskProcessor: NSObject {
         guard enabled else { return false }
 
         self.stateLock.lock()
-        let result = self.processingEnabled && !self.hasRenderedMaskedFrame
+        let result = self.processingEnabled && !self.hasRenderedMaskedFrame && !self.hasConfirmedNoFace
         self.stateLock.unlock()
         return result
     }
@@ -205,6 +206,7 @@ public final class AorusVideoMaskProcessor: NSObject {
         self.lastSuccessfulDetectionTime = 0.0
         self.lastDetectionTime = 0.0
         self.hasRenderedMaskedFrame = false
+        self.hasConfirmedNoFace = false
         if clearGeometry {
             self.frameGeometry = nil
         }
@@ -784,6 +786,9 @@ public final class AorusVideoMaskProcessor: NSObject {
 
     private func registerMiss() {
         self.missedDetections += 1
+        if !self.hasRenderedMaskedFrame && self.missedDetections >= 3 {
+            self.hasConfirmedNoFace = true
+        }
         let elapsed = CACurrentMediaTime() - self.lastSuccessfulDetectionTime
         // A blur is there to hide the face: it stays where the face was for longer than a
         // mask does, so a face turned away for a moment is not shown when it turns back.
