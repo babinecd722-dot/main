@@ -320,7 +320,7 @@ enum AorusAIConversationPDF {
         }
         // Wide table: render cleanly with ` | ` separators so text wraps naturally without dropping any content.
         let bodyFont = aorusUIFont(13.0)
-        let headerFont = aorusUIFont(13.0, weight: .semibold)
+        let headerFont = aorusUIFont(13.0, .semibold)
         let result = NSMutableAttributedString()
         let headerLine = (0 ..< columns).map { cell(table.headers, $0) }.joined(separator: "  ·  ")
         result.append(NSAttributedString(string: headerLine + "\n", attributes: [.font: headerFont, .foregroundColor: style.text, .paragraphStyle: paragraph]))
