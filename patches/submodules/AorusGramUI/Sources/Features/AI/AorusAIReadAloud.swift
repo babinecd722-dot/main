@@ -781,7 +781,7 @@ final class AorusAIReadAloudPanel: UIView {
             glass = nil
             classicBackground = BlurredBackgroundView(color: nil)
         } else {
-            glass = AorusAIGlassView(interactive: false)
+            glass = AorusAIGlassView(interactive: true)
             classicBackground = nil
         }
         super.init(frame: frame)

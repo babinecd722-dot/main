@@ -4672,12 +4672,13 @@ def main() -> None:
             # A hidden glass bar of Telegram's still shows its back capsule, a second arrow
             # over the screen's own: Interface 2.0 builds no bar at all.
             ("super.init(navigationBarPresentationData: AorusOldInterface.isEnabled ? aorusAINavigationBarPresentationData(presentationData) : nil)", "AorusAI: a hidden Telegram bar draws a second back arrow"),
-            # The glass of Interface 2.0's toasts, not frosted regular glass.
-            ("let effect = UIGlassEffect(style: .clear)", "AorusAI: the glass is frosted rather than clear"),
-            # The old interface has no glass: the system's is never made there, the title is the
-            # bar's own text, the composer is 12.0's input panel, the button over the thread is
-            # 12.0's, the user's turn is a flat card and the dialogs are Telegram's own.
-            ("if #available(iOS 26.0, *), !AorusOldInterface.isEnabled {", "AorusAI: the old interface still makes the system's glass"),
+            # Native clear Liquid Glass through Telegram's GlassBackgroundView (luminance-clamped
+            # and gently tinted darker so scrolling text never turns capsules white), with the old
+            # interface staying non-glass.
+            ("GlassBackgroundView(frame: CGRect(), aorusUsesNativeAppearance: !AorusOldInterface.isEnabled)", "AorusAI: glass must use native GlassBackgroundView when not in old interface"),
+            ("GlassBackgroundView.TintColor(kind: .custom(style: .clear, color: tint))", "AorusAI: glass must keep clear Liquid Glass style with darkened tint"),
+            ("self.glassView = AorusOldInterface.isEnabled ? nil : AorusAIGlassView(interactive: true)", "AorusAI: centered header capsule must be interactive native glass"),
+            ("glassView.contentView.addSubview(titleLabel)", "AorusAI: centered header labels must sit inside glassView.contentView"),
             ("private func layoutClassicTitle(hasStatus: Bool, transition: ComponentTransition)", "AorusAI: the old interface's title sits in a capsule"),
             ("private func updateClassicLayout(size: CGSize, panel: BlurredBackgroundView, transition: ContainedViewLayoutTransition)", "AorusAI: the old interface's composer is not 12.0's input panel"),
             ("composer.classicPanelExtension = max(0.0, layout.size.height - composerFrame.maxY)", "AorusAI: the old interface's input panel stops short of the screen's edge"),

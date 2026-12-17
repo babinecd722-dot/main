@@ -47,56 +47,58 @@ private func aorusAINavigationBarPresentationData(_ presentationData: Presentati
 ///
 /// Regular glass frosts what it sees, and over AorusAI's flat page that read as matte plates.
 /// Telegram's glass view holds what the glass sees to one fixed brightness on the light side,
-/// which is matte again. This is the clear effect alone, untinted, in the theme's appearance.
-/// Before iOS 26 there is no such glass, and Telegram's clear glass stands in for it.
+/// Telegram's native clear Liquid Glass (`GlassBackgroundView` with `EffectSettingsContainerView`
+/// luminance clamping) tinted slightly darker / less transparent so scrolling conversation text
+/// behind capsules never washes them out bright white while preserving genuine interactive glass.
 ///
-/// The old interface has no glass at all: there Telegram's glass view is drawn as a 12.0 panel,
-/// so it stands in on every system, and the system's own glass is never made.
+/// The old interface has no glass at all: there `aorusUsesNativeAppearance` is false so Telegram's
+/// glass view draws its 12.0 panel instead.
 final class AorusAIGlassView: UIView {
-    private let effectView: UIVisualEffectView?
-    private let fallbackView: GlassBackgroundView?
+    private let glassView: GlassBackgroundView
     private let isInteractiveGlass: Bool
     /// What is drawn on the glass. Inside the effect, so a touch on it is the glass's own.
-    let contentView: UIView
+    var contentView: UIView { self.glassView.contentView }
 
     init(interactive: Bool) {
         self.isInteractiveGlass = interactive
-        if #available(iOS 26.0, *), !AorusOldInterface.isEnabled {
-            let effect = UIGlassEffect(style: .clear)
-            effect.isInteractive = interactive
-            let effectView = UIVisualEffectView(effect: effect)
-            effectView.layer.cornerCurve = .continuous
-            self.effectView = effectView
-            self.fallbackView = nil
-            self.contentView = effectView.contentView
-        } else {
-            let fallbackView = GlassBackgroundView(frame: CGRect())
-            self.effectView = nil
-            self.fallbackView = fallbackView
-            self.contentView = fallbackView.contentView
-        }
+        self.glassView = GlassBackgroundView(frame: CGRect(), aorusUsesNativeAppearance: !AorusOldInterface.isEnabled)
         super.init(frame: CGRect())
-        if let effectView {
-            addSubview(effectView)
-        }
-        if let fallbackView {
-            addSubview(fallbackView)
-        }
+        addSubview(self.glassView)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard isUserInteractionEnabled, !isHidden, alpha > 0.01, self.point(inside: point, with: event) else {
+            return nil
+        }
+        if let hit = super.hitTest(point, with: event) {
+            return hit
+        }
+        if isInteractiveGlass || !(gestureRecognizers ?? []).isEmpty {
+            return self
+        }
+        return nil
+    }
+
     func update(size: CGSize, cornerRadius: CGFloat, isDark: Bool, transition: ComponentTransition) {
         let bounds = CGRect(origin: CGPoint(), size: size)
-        if let effectView {
-            effectView.overrideUserInterfaceStyle = isDark ? .dark : .light
-            transition.setFrame(view: effectView, frame: bounds)
-            transition.setCornerRadius(layer: effectView.layer, cornerRadius: cornerRadius)
+        transition.setFrame(view: glassView, frame: bounds)
+        let tintColor: GlassBackgroundView.TintColor
+        if AorusOldInterface.isEnabled {
+            tintColor = GlassBackgroundView.TintColor(kind: .clear)
+        } else {
+            let tint = isDark ? UIColor(white: 0.04, alpha: 0.48) : UIColor(white: 0.96, alpha: 0.42)
+            tintColor = GlassBackgroundView.TintColor(kind: .custom(style: .clear, color: tint))
         }
-        if let fallbackView {
-            transition.setFrame(view: fallbackView, frame: bounds)
-            fallbackView.update(size: size, cornerRadius: cornerRadius, isDark: isDark, tintColor: GlassBackgroundView.TintColor(kind: .clear), isInteractive: isInteractiveGlass, transition: transition)
-        }
+        glassView.update(
+            size: size,
+            cornerRadius: cornerRadius,
+            isDark: isDark,
+            tintColor: tintColor,
+            isInteractive: isInteractiveGlass,
+            transition: transition
+        )
     }
 }
 
@@ -165,12 +167,15 @@ final class AorusAITopBar: UIView {
     static let contentHeight: CGFloat = 60.0
     private static let sideInset: CGFloat = 16.0
 
+    private let glassContainer = GlassBackgroundContainerView(aorusUsesNativeAppearance: !AorusOldInterface.isEnabled)
+    private var isDarkAppearance = false
+
     let backButton = AorusAIGlassIconButton(symbol: "chevron.left", accessibilityLabel: aorusAILocalized("Назад", "Back"))
     var trailingButton: AorusAIGlassIconButton? {
         didSet {
             oldValue?.removeFromSuperview()
             if let trailingButton {
-                addSubview(trailingButton)
+                glassContainer.contentView.addSubview(trailingButton)
             }
             setNeedsLayout()
         }
@@ -179,7 +184,7 @@ final class AorusAITopBar: UIView {
         didSet {
             oldValue?.removeFromSuperview()
             if let titleView {
-                addSubview(titleView)
+                glassContainer.contentView.addSubview(titleView)
             }
             setNeedsLayout()
         }
@@ -194,14 +199,17 @@ final class AorusAITopBar: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        addSubview(backButton)
+        addSubview(glassContainer)
+        glassContainer.contentView.addSubview(backButton)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     func configure(theme: PresentationTheme) {
+        isDarkAppearance = theme.overallDarkAppearance
         backButton.configure(theme: theme)
         trailingButton?.configure(theme: theme)
+        setNeedsLayout()
     }
 
     /// Whether `controller` has a screen to go back to: a tab's root, as AorusAI is when it is
@@ -223,6 +231,8 @@ final class AorusAITopBar: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        glassContainer.frame = bounds
+        glassContainer.update(size: bounds.size, isDark: isDarkAppearance, transition: .immediate)
         let size = AorusAIGlassIconButton.size
         let y = statusBarHeight + floor((AorusAITopBar.contentHeight - size) / 2.0)
         let leading = AorusAITopBar.sideInset + leftInset
@@ -237,8 +247,11 @@ final class AorusAITopBar: UIView {
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         // Only the capsules take touches; the conversation passing under the bar keeps the rest.
-        for view in [backButton, trailingButton, titleView].compactMap({ $0 }) where !view.isHidden && view.frame.contains(point) {
-            return true
+        for view in [backButton, trailingButton, titleView].compactMap({ $0 }) where !view.isHidden {
+            let local = convert(point, to: view)
+            if view.point(inside: local, with: event) {
+                return true
+            }
         }
         return false
     }
@@ -1987,6 +2000,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     /// final result it delivers afterwards would otherwise arrive as new spoken text and be
     /// written into the input the user just decided not to dictate into.
     private var dictationCancelled = false
+    private var dictationFailed = false
     private var headerView: AorusAINavigationTitleView?
     /// The sent message being edited, while it is.
     private var editingMessageId: UUID?
@@ -2531,9 +2545,20 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     }
 
     @objc private func appDidEnterBackground() {
+        if dictation.isActive || composer.isDictating {
+            let draft = dictationDraft()
+            dictation.cancel()
+            dictationCancelled = false
+            dictationFailed = false
+            dictationSendsWhenFinished = false
+            dictationSpokenText = ""
+            composer.isDictating = false
+            composer.text = draft
+            dictationBaseText = draft
+            updateComposer()
+        }
         conversation.draft = editingMessageId == nil ? composer.text : (editStash?.draft ?? "")
         persist(force: true)
-        if dictation.isActive { dictation.stop() }
         // The turn is no longer killed on the way out. The app is given the documented
         // extra runtime instead, so an answer that is a second away from finishing does
         // finish, and only an expiring background task ends it — with its text kept.
@@ -2678,7 +2703,14 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     }
 
     private func send() {
-        if dictation.isActive { dictation.stop() }
+        if dictation.isActive || composer.isDictating {
+            dictation.cancel()
+            dictationCancelled = false
+            dictationFailed = false
+            dictationSendsWhenFinished = false
+            dictationSpokenText = ""
+            composer.isDictating = false
+        }
         // While a sent message is being edited, send saves the edit.
         if editingMessageId != nil {
             commitEdit()
@@ -4002,7 +4034,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     /// The header carries the state of the turn, so the user can tell a working assistant
     /// from an idle one without hunting for a spinner inside the last bubble.
     private func updateHeaderStatus(quotaBlocked: Bool) {
-        if dictation.isActive {
+        if dictation.isListening && composer.isDictating {
             headerView?.setStatus(aorusAILocalized("слушаю…", "listening…"))
             return
         }
@@ -4025,11 +4057,13 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     /// Ends the run and throws away what it heard, putting the input back exactly as it
     /// was before the microphone opened.
     private func cancelDictation() {
-        guard dictation.isActive else { return }
+        guard dictation.isActive || composer.isDictating else { return }
         dictationCancelled = true
+        dictationFailed = false
         dictationSendsWhenFinished = false
         dictationSpokenText = ""
-        dictation.stop()
+        dictation.cancel()
+        dictationCancelled = false
         composer.isDictating = false
         composer.text = dictationBaseText
         textViewDidChangeSilently()
@@ -4042,6 +4076,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
             // stops where it is while the last words arrive.
             composer.beginFinishingDictation()
             dictation.stop()
+            updateComposer()
             return
         }
         guard !isTurnLive else { return }
@@ -4049,10 +4084,10 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
         dictationBaseText = composer.text
         dictationSpokenText = ""
         dictationCancelled = false
+        dictationFailed = false
         dictationSendsWhenFinished = false
         let locale = AorusAIDictation.locale(for: presentationData.strings.baseLanguageCode)
         composer.isDictating = true
-        updateComposer()
         dictation.start(locale: locale, onText: { [weak self] text in
             guard let self, !self.dictationCancelled else { return }
             // Kept, not shown. While the microphone is open the panel is the wave, and the
@@ -4063,6 +4098,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
             self?.composer.updateDictationLevel(level)
         }, onFailure: { [weak self] failure in
             guard let self, !self.dictationCancelled else { return }
+            self.dictationFailed = true
             self.dictationSpokenText = ""
             self.dictationSendsWhenFinished = false
             self.composer.isDictating = false
@@ -4070,10 +4106,19 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
             self.presentError(failure.message)
         }, onFinish: { [weak self] in
             guard let self else { return }
-            // The run the user abandoned has already put the input back; the recogniser's
-            // last word arrives after that and must not be typed into it.
-            guard !self.dictationCancelled else {
+            // The run the user abandoned has already put the input back; still refresh
+            // the header so "listening…" can never linger.
+            if self.dictationCancelled {
                 self.dictationCancelled = false
+                self.dictationFailed = false
+                self.composer.isDictating = false
+                self.updateComposer()
+                return
+            }
+            if self.dictationFailed {
+                self.dictationFailed = false
+                self.composer.isDictating = false
+                self.updateComposer()
                 return
             }
             // The panel goes back to being a text field first, so the words are typed into
@@ -4094,6 +4139,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
                 self.updateComposer()
             }
         })
+        updateComposer()
     }
 
     /// The send button while dictating: ends the run and sends what was heard as soon as
@@ -4106,6 +4152,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
         dictationSendsWhenFinished = true
         composer.beginFinishingDictation()
         dictation.stop()
+        updateComposer()
     }
 
     /// What the input is given when the run ends: whatever was already typed, then
@@ -5462,7 +5509,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     }
 }
 
-private final class AorusAIComposerView: UIView {
+private final class AorusAIComposerView: UIView, UIGestureRecognizerDelegate {
     let textView = AorusAIMentionTextView.make()
     /// Under the old interface the composer is 12.0's input panel rather than a capsule of
     /// glass: a full-width panel in the panel colour over its blur, with the hairline along its
@@ -5639,19 +5686,19 @@ private final class AorusAIComposerView: UIView {
         addSubview(container)
         // A tap anywhere on the capsule is a tap on the input, as it is in every messenger.
         if let containerGlass {
-            containerGlass.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(focusInput)))
+            let focusTap = UITapGestureRecognizer(target: self, action: #selector(focusInput))
+            focusTap.cancelsTouchesInView = false
+            focusTap.delegate = self
+            containerGlass.addGestureRecognizer(focusTap)
             container.addSubview(containerGlass)
+            [referenceView, dictationWave, dictationCancel, textView, dictationButton, sendButton].forEach { containerGlass.contentView.addSubview($0) }
         } else {
             classicField.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(focusInput)))
             container.addSubview(classicField)
-        }
-        [referenceView, dictationWave, dictationCancel, textView, dictationButton].forEach { container.addSubview($0) }
-        // On the classic panel send stands beside the field, outside it, and has to be the
-        // panel's own subview to be touched there.
-        if isClassic {
+            [referenceView, dictationWave, dictationCancel, textView, dictationButton].forEach { container.addSubview($0) }
+            // On the classic panel send stands beside the field, outside it, and has to be the
+            // panel's own subview to be touched there.
             addSubview(sendButton)
-        } else {
-            container.addSubview(sendButton)
         }
         referenceView.addSubview(referenceLine)
         referenceView.addSubview(referenceLabel)
@@ -6250,6 +6297,16 @@ private final class AorusAIComposerView: UIView {
     @objc private func focusInput() {
         guard !isDictating else { return }
         textView.becomeFirstResponder()
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if touch.view is UIControl {
+            return false
+        }
+        if let view = touch.view, view.isDescendant(of: textView) {
+            return false
+        }
+        return true
     }
 }
 
@@ -7771,27 +7828,39 @@ private final class AorusAINavigationTitleView: UIView {
     private var isDarkAppearance = false
 
     init(theme: PresentationTheme) {
-        self.glassView = AorusOldInterface.isEnabled ? nil : AorusAIGlassView(interactive: false)
+        self.glassView = AorusOldInterface.isEnabled ? nil : AorusAIGlassView(interactive: true)
         super.init(frame: .zero)
-        glassView?.isUserInteractionEnabled = false
         titleLabel.text = "AorusAI"
         titleLabel.font = isClassic ? aorusUIFont(17.0, .semibold) : aorusUIFont(16.0, .semibold)
         titleLabel.textAlignment = .center
+        titleLabel.isUserInteractionEnabled = false
         statusLabel.font = isClassic ? aorusUIFont(13.0, .regular) : aorusUIFont(12.0, .regular)
         statusLabel.textAlignment = .center
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.alpha = 0.0
+        statusLabel.isUserInteractionEnabled = false
         if let glassView {
+            glassView.isUserInteractionEnabled = true
             addSubview(glassView)
+            glassView.contentView.addSubview(titleLabel)
+            glassView.contentView.addSubview(statusLabel)
+        } else {
+            addSubview(titleLabel)
+            addSubview(statusLabel)
         }
-        addSubview(titleLabel)
-        addSubview(statusLabel)
         isAccessibilityElement = true
         accessibilityLabel = "AorusAI"
         update(theme: theme)
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        if let glassView {
+            return glassView.frame.contains(point)
+        }
+        return super.point(inside: point, with: event)
+    }
 
     func update(theme: PresentationTheme) {
         isDarkAppearance = theme.overallDarkAppearance
@@ -7840,9 +7909,9 @@ private final class AorusAINavigationTitleView: UIView {
         glassView.update(size: frame.size, cornerRadius: height / 2.0, isDark: isDarkAppearance, transition: transition)
 
         let titleHeight: CGFloat = 20.0
-        let titleY = hasStatus ? frame.minY + 5.0 : frame.minY + floor((height - titleHeight) / 2.0)
-        transition.setFrame(view: titleLabel, frame: CGRect(x: frame.minX + Self.horizontalPadding, y: titleY, width: max(0.0, width - Self.horizontalPadding * 2.0), height: titleHeight))
-        transition.setFrame(view: statusLabel, frame: CGRect(x: frame.minX + Self.horizontalPadding, y: frame.minY + 24.0, width: max(0.0, width - Self.horizontalPadding * 2.0), height: 15.0))
+        let titleY = hasStatus ? 5.0 : floor((height - titleHeight) / 2.0)
+        transition.setFrame(view: titleLabel, frame: CGRect(x: Self.horizontalPadding, y: titleY, width: max(0.0, width - Self.horizontalPadding * 2.0), height: titleHeight))
+        transition.setFrame(view: statusLabel, frame: CGRect(x: Self.horizontalPadding, y: 24.0, width: max(0.0, width - Self.horizontalPadding * 2.0), height: 15.0))
         transition.setAlpha(view: statusLabel, alpha: hasStatus ? 1.0 : 0.0)
     }
 

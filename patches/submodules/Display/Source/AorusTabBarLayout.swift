@@ -117,31 +117,28 @@ public enum AorusTabBarSettings {
     private static let lock = NSLock()
     private static var previous: Data?
     private static var cached = AorusTabBarLayout()
-    private static var maxRunLatched = false
-    /// Whether this run draws the MAXimal interface: latches true once the entitlement authority
-    /// is installed while continuing to require live entitlement so revocation takes effect immediately.
+    private static var maxRunLatched: Bool?
+    /// Whether this run draws the MAXimal interface: latches both true and false once unlocked
+    /// so switching MAX on/off without restarting never corrupts the running tab bar, while
+    /// continuing to require live entitlement so revocation takes effect immediately.
     private static var isMaxRun: Bool {
         let defaults = UserDefaults.standard
         if defaults.bool(forKey: "a7f3d9e1-4b82-4c60-9a15-6f8e2d7c1b04") {
             return false
         }
         lock.lock()
-        let latched = maxRunLatched
-        lock.unlock()
-        if latched {
-            return true
-        }
-        if defaults.bool(forKey: "aorusgram_max_interface") {
-            lock.lock()
-            maxRunLatched = true
+        if let latched = maxRunLatched {
             lock.unlock()
-            return true
+            return latched
         }
-        return false
+        let maxOn = defaults.bool(forKey: "aorusgram_max_interface")
+        maxRunLatched = maxOn
+        lock.unlock()
+        return maxOn
     }
-    public static var current: AorusTabBarLayout {
-        // The MAXimal interface's tab bar is MAX's own: its order, colours, titles and counters.
-        if isMaxRun { return AorusTabBarLayout() }
+    /// The saved tab bar layout independent of MAX override, used by Tab Settings and `update(_:)`
+    /// so editing settings after disabling MAX without restarting never wipes stored customisations.
+    public static var stored: AorusTabBarLayout {
         if UserDefaults.standard.bool(forKey: "a7f3d9e1-4b82-4c60-9a15-6f8e2d7c1b04") { return AorusTabBarLayout() }
         let data = UserDefaults.standard.data(forKey: key)
         lock.lock()
@@ -152,12 +149,18 @@ public enum AorusTabBarSettings {
         }
         return cached
     }
+    public static var current: AorusTabBarLayout {
+        // The MAXimal interface's tab bar is MAX's own: its order, colours, titles and counters.
+        if isMaxRun { return AorusTabBarLayout() }
+        return stored
+    }
     public static func update(_ transform: (inout AorusTabBarLayout) -> Void) {
         assert(Thread.isMainThread)
-        var value = current
+        let base = stored
+        var value = base
         transform(&value)
         value = value.sanitized()
-        guard value != current, let data = try? JSONEncoder().encode(value) else { return }
+        guard value != base, let data = try? JSONEncoder().encode(value) else { return }
         UserDefaults.standard.set(data, forKey: key)
         NotificationCenter.default.post(name: changedNotification, object: nil)
     }

@@ -174,7 +174,7 @@ private func aorusTabSettingsController(context: AccountContext) -> ViewControll
     let signal = combineLatest(context.sharedContext.presentationData, revision) |> deliverOnMainQueue |> map { data, revision -> (ItemListControllerState, (ItemListNodeState, Any)) in
         screen.theme = data.theme
         let items = AorusTabBarCatalogue.items(account: context.account.peerId.toInt64())
-        let settings = AorusTabBarSettings.current
+        let settings = AorusTabBarSettings.stored
         var entries: [AorusTabEntry] = []
         func row(_ section: ItemListSectionId, _ kind: AorusTabEntry.Kind, _ title: String = "") {
             entries.append(AorusTabEntry(stableId: Int32(entries.count), section: section, kind: kind, title: title, theme: data.theme, strings: data.strings, settings: settings, revision: revision, items: items, selectedIdentifier: AorusTabBarCatalogue.selectedIdentifier(account: context.account.peerId.toInt64())))

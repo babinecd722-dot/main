@@ -175,9 +175,17 @@ private final class AorusBubblePreviewItemNode: ListViewItemNode {
     private var shownStrings: PresentationStrings?
     private var shownClearGlass: Bool?
     private var shownPresenceSeconds: Bool?
+    private var shownNativeGlassPreview: Bool?
     /// The size the wallpaper was last laid out at: the height of the list the screen shows,
     /// so it looks as it does behind a chat and stands still while the rows around it change.
     private var backgroundSize: CGSize?
+
+    /// Whether the preview should draw a native glass navigation bar even though this process
+    /// started in MAX / Old Interface (e.g. the user turned MAX or Old Interface off and enabled
+    /// Interface 2.0 or Standard without restarting yet).
+    private static var wantsNativeGlassPreview: Bool {
+        return AorusOldInterface.isEnabled && !AorusOldInterface.isRequested && !AorusMaxInterface.isRequested
+    }
 
     init() {
         self.cardNode = ASDisplayNode()
@@ -267,19 +275,29 @@ private final class AorusBubblePreviewItemNode: ListViewItemNode {
         }
         let dark = item.theme.overallDarkAppearance
         let clearGlass = dark && self.backgroundNode?.contentStats?.isSaturated == true
+        let nativeGlassPreview = AorusBubblePreviewItemNode.wantsNativeGlassPreview
+
+        if let current = self.navigationBar, self.shownNativeGlassPreview != nil && self.shownNativeGlassPreview != nativeGlassPreview {
+            current.item = nil
+            current.previousItem = nil
+            current.removeFromSupernode()
+            self.navigationBar = nil
+        }
 
         let bar: NavigationBar
         if let current = self.navigationBar {
             bar = current
             if self.shownTheme !== item.theme || self.shownStrings !== item.strings || self.shownClearGlass != clearGlass {
-                bar.updatePresentationData(AorusBubblePreviewItemNode.barData(item: item, clearGlass: clearGlass), transition: .immediate)
+                bar.updatePresentationData(AorusBubblePreviewItemNode.barData(item: item, clearGlass: clearGlass, nativeGlassPreview: nativeGlassPreview), transition: .immediate)
             }
         } else {
-            // The bar this run gives a chat -- the glass one, or 12.0's under the old interface.
-            let barData = AorusBubblePreviewItemNode.barData(item: item, clearGlass: clearGlass)
+            // The bar for the preview: glass when running a glass interface or when the user
+            // switched from MAX / Old Interface to a glass interface without restarting yet.
+            let barData = AorusBubblePreviewItemNode.barData(item: item, clearGlass: clearGlass, nativeGlassPreview: nativeGlassPreview)
             bar = defaultNavigationBarImpl?(barData) ?? NavigationBarNode(presentationData: barData)
             // A picture of a header: it scrolls with the list and nothing in it is pressed.
             bar.isUserInteractionEnabled = false
+            self.titleView.aorusCentersTitle = true
             self.barItem.titleView = self.titleView
             self.barItem.rightBarButtonItem = UIBarButtonItem(customDisplayNode: self.avatarNode)!
             bar.item = self.barItem
@@ -320,7 +338,8 @@ private final class AorusBubblePreviewItemNode: ListViewItemNode {
         let presenceSeconds = AorusPluginAppearanceValues.flag("presence.seconds", in: AorusPluginAppearanceValues.current()) ?? false
         // The status line counts on from what the person saw; told the same thing again, the
         // title keeps the text it has instead of starting it over.
-        if sampleChanged || themeChanged || self.shownStrings !== item.strings || self.shownClearGlass != clearGlass || self.shownPresenceSeconds != presenceSeconds {
+        if sampleChanged || themeChanged || self.shownStrings !== item.strings || self.shownClearGlass != clearGlass || self.shownPresenceSeconds != presenceSeconds || self.shownNativeGlassPreview != nativeGlassPreview {
+            self.titleView.aorusCentersTitle = true
             let _ = self.titleView.update(context: item.context, theme: item.theme, preferClearGlass: clearGlass, wallpaper: item.wallpaper, strings: item.strings, dateTimeFormat: item.dateTimeFormat, nameDisplayOrder: item.nameDisplayOrder, content: content, transition: animated ? .spring(duration: 0.4) : .immediate, ignoreParentTransitionRequests: true)
         }
         if personChanged || themeChanged {
@@ -336,23 +355,34 @@ private final class AorusBubblePreviewItemNode: ListViewItemNode {
         self.shownStrings = item.strings
         self.shownClearGlass = clearGlass
         self.shownPresenceSeconds = presenceSeconds
+        self.shownNativeGlassPreview = nativeGlassPreview
         self.layoutBar(transition: animated ? .animated(duration: 0.4, curve: .spring) : .immediate)
     }
 
-    private static func barData(item: AorusBubblePreviewItem, clearGlass: Bool) -> NavigationBarPresentationData {
+    private static func barData(item: AorusBubblePreviewItem, clearGlass: Bool, nativeGlassPreview: Bool) -> NavigationBarPresentationData {
         // As a chat builds its own: glass, no edge fading into the list, clear glass on a dark
-        // saturated wallpaper.
-        let theme = NavigationBarTheme(rootControllerTheme: item.theme, hideBadge: false, edgeEffectColor: .clear, glassStyle: clearGlass ? .clear : .default)
-        return NavigationBarPresentationData(theme: theme, strings: NavigationBarStrings(presentationStrings: item.strings))
+        // saturated wallpaper. When MAX is still latched but the user switched to Old Interface
+        // without restarting, substitute Telegram 12.0's translucent bar colour rather than MAX's
+        // opaque black header.
+        let theme = NavigationBarTheme(rootControllerTheme: item.theme, hideBadge: false, edgeEffectColor: .clear, glassStyle: clearGlass ? .clear : .default, aorusUsesNativeAppearance: nativeGlassPreview)
+        if !nativeGlassPreview && AorusMaxInterface.isEnabled && !AorusMaxInterface.isRequested {
+            let dark = item.theme.overallDarkAppearance
+            theme.aorusClassicBackgroundColor = dark ? UIColor(rgb: 0x1c1c1e, alpha: 0.92) : UIColor(rgb: 0xf7f7f7, alpha: 0.92)
+            theme.aorusClassicSeparatorColor = dark ? UIColor(white: 1.0, alpha: 0.14) : UIColor(white: 0.0, alpha: 0.14)
+        }
+        return NavigationBarPresentationData(theme: theme, strings: NavigationBarStrings(presentationStrings: item.strings), aorusUsesNativeAppearance: nativeGlassPreview)
     }
 
     private func layoutBar(transition: ContainedViewLayoutTransition) {
         guard let bar = self.navigationBar, let params = self.params else {
             return
         }
-        let barFrame = CGRect(x: 0.0, y: AorusBubblePreviewItemNode.barTop, width: params.width, height: 60.0)
+        let isClassicBar = bar is AorusClassicNavigationBar
+        let barY: CGFloat = isClassicBar ? 0.0 : AorusBubblePreviewItemNode.barTop
+        let barHeight: CGFloat = isClassicBar ? 56.0 : 60.0
+        let barFrame = CGRect(x: 0.0, y: barY, width: params.width, height: barHeight)
         bar.frame = barFrame
-        bar.updateLayout(size: barFrame.size, defaultHeight: 60.0, additionalTopHeight: 0.0, additionalContentHeight: 0.0, additionalBackgroundHeight: 0.0, leftInset: params.leftInset, rightInset: params.rightInset, appearsHidden: false, transition: transition)
+        bar.updateLayout(size: barFrame.size, defaultHeight: barHeight, additionalTopHeight: 0.0, additionalContentHeight: 0.0, additionalBackgroundHeight: 0.0, leftInset: params.leftInset, rightInset: params.rightInset, appearsHidden: false, transition: transition)
     }
 
     /// The rounded card and the separators, as the list draws its own rows.
@@ -397,7 +427,8 @@ private final class AorusBubblePreviewItemNode: ListViewItemNode {
         self.cardNode.frame = cardRect
         self.cardNode.bounds = cardRect
         // Rounded where the row's block is, by its radius, under the native corner mask.
-        self.cardNode.cornerRadius = hasCorners && (hasTopCorners || hasBottomCorners) ? (AorusOldInterface.isEnabled ? 11.0 : 26.0) : 0.0
+        let usesClassicCorners = AorusOldInterface.isEnabled && !AorusBubblePreviewItemNode.wantsNativeGlassPreview
+        self.cardNode.cornerRadius = hasCorners && (hasTopCorners || hasBottomCorners) ? (usesClassicCorners ? 11.0 : 26.0) : 0.0
         self.cardNode.layer.maskedCorners = aorusPreviewCardCorners(top: hasTopCorners, bottom: hasBottomCorners)
         self.cardNode.layer.cornerCurve = .circular
         self.maskNode.frame = CGRect(x: params.leftInset, y: 0.0, width: max(0.0, params.width - params.leftInset * 2.0), height: contentSize.height)
@@ -1133,9 +1164,25 @@ private func aorusGlassDefaultHex(_ key: String, dark: Bool) -> String {
     }
 }
 
+private func aorusBubbleSettingsGlassValues() -> [String: Any] {
+    if !AorusMaxInterface.isEnabled {
+        return AorusPluginAppearanceValues.glassSnapshot().values
+    }
+    var values = (UserDefaults.standard.dictionary(forKey: AorusPluginAppearanceValues.defaultsKey) ?? [:]).filter { $0.key.hasPrefix("glass.") }
+    let own = AorusGlassLook.stored()
+    if !own.isEmpty {
+        for key in own.keys where !key.contains("@") {
+            values[key + "@dark"] = nil
+            values[key + "@light"] = nil
+        }
+        values.merge(own, uniquingKeysWith: { _, own in own })
+    }
+    return values
+}
+
 private func aorusBubbleSettingsEntries(presentationData: PresentationData, sample: AorusBubbleSample) -> [AorusBubbleSettingsEntry] {
     let dark = presentationData.theme.overallDarkAppearance
-    let values = AorusPluginAppearanceValues.glassSnapshot().values
+    let values = aorusBubbleSettingsGlassValues()
     let stored = AorusGlassLook.stored()
     var entries: [AorusBubbleSettingsEntry] = []
 
@@ -1160,7 +1207,13 @@ private func aorusBubbleSettingsEntries(presentationData: PresentationData, samp
     }
     let roundness = AorusPluginAppearanceValues.number("glass.roundness", in: values) ?? 1.0
     entries.append(.roundness(aorusL("Скругление", "Roundness"), max(0.0, min(1.0, roundness))))
-    if AorusOldInterface.isEnabled {
+    if AorusMaxInterface.isEnabled && !AorusMaxInterface.isRequested {
+        entries.append(.materialFooter(aorusL("Новый интерфейс заработает после перезапуска приложения — тогда же применятся эти настройки стекла.", "The new interface will take effect after restarting the app, along with these glass settings.")))
+    } else if AorusMaxInterface.isEnabled {
+        entries.append(.materialFooter(aorusL("Включён MAXимальный интерфейс: стекла нет, панели оформлены как в MAX. Эти настройки вернутся, когда вы его выключите и перезапустите приложение.", "The MAXimal interface is on: there is no glass, and panels follow MAX. These settings return after turning it off and restarting.")))
+    } else if AorusOldInterface.isEnabled && !AorusOldInterface.isRequested {
+        entries.append(.materialFooter(aorusL("Новый интерфейс заработает после перезапуска приложения — тогда же применятся эти настройки стекла.", "The new interface will take effect after restarting the app, along with these glass settings.")))
+    } else if AorusOldInterface.isEnabled {
         // The old interface draws every pane as a flat panel; what is chosen here waits for it
         // to be turned off.
         entries.append(.materialFooter(aorusL("Включён старый интерфейс: стекла нет, панели плоские, как в Telegram 12.0. Эти настройки вернутся, когда вы его выключите.", "The old interface is on: there is no glass, and panels are flat as in Telegram 12.0. These settings return when you turn it off.")))
@@ -1324,7 +1377,7 @@ private func aorusGlassStoreColor(_ row: AorusLookColorRow, _ hex: String?, dark
 
 /// The glass's material as it is drawn now, for the appearance in use.
 private func aorusGlassMaterialNow(dark: Bool) -> String {
-    return AorusPluginAppearanceValues.string("glass.style", dark: dark, in: AorusPluginAppearanceValues.glassSnapshot().values) ?? "regular"
+    return AorusPluginAppearanceValues.string("glass.style", dark: dark, in: aorusBubbleSettingsGlassValues()) ?? "regular"
 }
 
 /// The pixel material is the whole pixel look, the icons with it: choosing it draws every icon

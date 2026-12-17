@@ -2365,9 +2365,21 @@ private enum AorusMessageSettingsEntry: ItemListNodeEntry, Equatable {
     }
 }
 
+private func aorusMessageSettingsValues() -> [String: Any] {
+    if !AorusMaxInterface.isEnabled {
+        return AorusPluginAppearanceValues.current()
+    }
+    var values = UserDefaults.standard.dictionary(forKey: AorusPluginAppearanceValues.defaultsKey) ?? [:]
+    let own = AorusMessageLook.stored()
+    if !own.isEmpty {
+        values.merge(own, uniquingKeysWith: { _, own in own })
+    }
+    return values
+}
+
 private func aorusMessageSettingsEntries(presentationData: PresentationData, previewTheme: PresentationTheme, state: AorusMessageSettingsState, revision: Int) -> [AorusMessageSettingsEntry] {
     let dark = presentationData.theme.overallDarkAppearance
-    let values = AorusPluginAppearanceValues.current()
+    let values = aorusMessageSettingsValues()
     let stored = AorusMessageLook.stored()
     // The look as it is kept now, ahead of the rest of the app while a slider moves: the
     // corners and the text size read from it as the app reads them.

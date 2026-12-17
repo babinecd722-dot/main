@@ -27514,28 +27514,24 @@ private enum AorusRuntimeFont {
     private static var didRegisterImported = false
     private static let choiceLock = NSLock()
     private static var didProbeKeychain = false
-    private static var maxRunLatched = false
-    // The MAXimal interface draws in the system font, as MAX does. Latches true once the
-    // entitlement authority is installed while continuing to check live entitlement so
-    // revocation or forged preferences cannot keep MAX overrides active.
+    private static var maxRunLatched: Bool?
+    // The MAXimal interface draws in the system font, as MAX does. Latches both true and false
+    // once unlocked so toggling MAX without restarting never drops custom fonts mid-run, while
+    // continuing to check live entitlement.
     private static var isMaxRun: Bool {
         let defaults = UserDefaults.standard
         if defaults.bool(forKey: "a7f3d9e1-4b82-4c60-9a15-6f8e2d7c1b04") {
             return false
         }
         choiceLock.lock()
-        let latched = maxRunLatched
-        choiceLock.unlock()
-        if latched {
-            return true
-        }
-        if defaults.bool(forKey: "aorusgram_max_interface") {
-            choiceLock.lock()
-            maxRunLatched = true
+        if let latched = maxRunLatched {
             choiceLock.unlock()
-            return true
+            return latched
         }
-        return false
+        let maxOn = defaults.bool(forKey: "aorusgram_max_interface")
+        maxRunLatched = maxOn
+        choiceLock.unlock()
+        return maxOn
     }
 
     private struct ImportedFontRecord: Codable {

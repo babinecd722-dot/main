@@ -87,6 +87,9 @@ final class AorusAIDictation {
 
     private(set) var isRunning = false
     var isActive: Bool { self.isStarting || self.isRunning }
+    /// True only while the microphone is actively open (starting or capturing audio), not during
+    /// the brief post-stop drain while waiting for the final transcription.
+    var isListening: Bool { self.isStarting || (self.isRunning && !self.hasEndedAudio) }
 
     /// The transcription of the current run only, so the caller can append it to
     /// whatever the user had already typed instead of replacing it.
@@ -257,15 +260,17 @@ final class AorusAIDictation {
                           self.runIdentifier == expectedRunIdentifier else { return }
                     if let result {
                         let text = result.bestTranscription.formattedString
-                        if text != self.transcript {
+                        // Avoid wiping an already-recognised transcript if iOS delivers an empty
+                        // trailing/final transcription after audio ends.
+                        if (!text.isEmpty || self.transcript.isEmpty), text != self.transcript {
                             self.transcript = text
                             onText(text)
                         }
                         if result.isFinal {
                             self.tearDown()
                             self.finishRun()
+                            return
                         }
-                        return
                     }
                     guard error != nil else { return }
                     // A run the user ended after speaking reports an error too, and its text
@@ -282,19 +287,13 @@ final class AorusAIDictation {
         }
     }
 
-    /// Watches for the two things that silently kill a running microphone.
+    /// Watches for the things that silently kill a running microphone.
     ///
-    /// An incoming call interrupts the audio session; unplugging headphones or a Bluetooth
-    /// device changes the engine's configuration. In both cases the tap simply stops firing:
-    /// nothing throws, no callback arrives, and the run stays "live" forever with the wave on
-    /// screen, the header saying it is listening, and the send button out of reach. There was
-    /// no watchdog either, because the only one is armed by `stop()`. The run is ended here
-    /// instead, with the same failure the microphone reports when it cannot be opened.
+    /// An incoming call interrupts the audio session; unplugging headphones, changing session
+    /// category, or connecting a Bluetooth device changes the engine's configuration. In these
+    /// cases the tap simply stops firing: nothing throws, no callback arrives, and the run stays
+    /// "live" forever with the wave on screen and the header saying it is listening.
     private func observeInterruptions(runIdentifier expected: Int, onFailure: @escaping (Failure) -> Void) {
-        // Only the reasons that genuinely end the recording. A route change fires for
-        // ordinary things — including activating the session at the start of this very run —
-        // so only "the device we were recording from is gone" counts, and an interruption
-        // only when it begins.
         let handler: (Notification) -> Void = { [weak self] note in
             guard let self, self.runIdentifier == expected, self.isRunning, !self.hasEndedAudio else { return }
             switch note.name {
@@ -303,7 +302,10 @@ final class AorusAIDictation {
                 guard raw == AVAudioSession.InterruptionType.began.rawValue else { return }
             case AVAudioSession.routeChangeNotification:
                 let raw = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue
-                guard raw == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+                guard raw == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+                    || raw == AVAudioSession.RouteChangeReason.categoryChange.rawValue else { return }
+            case .AVAudioEngineConfigurationChange:
+                guard !self.engine.isRunning else { return }
             default:
                 break
             }
@@ -321,6 +323,7 @@ final class AorusAIDictation {
         ] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main, using: handler))
         }
+        observers.append(NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: self.engine, queue: .main, using: handler))
     }
 
     private func removeObservers() {
@@ -334,6 +337,14 @@ final class AorusAIDictation {
         guard let handler = self.finishHandler else { return }
         self.finishHandler = nil
         handler()
+    }
+
+    /// Immediately aborts the run without waiting for a final transcription or invoking `onFinish`.
+    /// Used when the user cancels dictation, leaves the screen, backgrounds the app, or sends.
+    func cancel() {
+        self.runIdentifier += 1
+        self.finishHandler = nil
+        self.tearDown()
     }
 
     /// Ends the run. The recognizer delivers its final result through the callback
@@ -360,10 +371,7 @@ final class AorusAIDictation {
         guard !self.hasEndedAudio else { return }
         // The microphone is released here, not three seconds later when the final result
         // arrives. The tap comes off first so no buffer can reach an ended request, then the
-        // audio stops, and only the recogniser is left running to deliver what it heard. It
-        // used to leave the tap installed, the engine paused and the session recording for
-        // the whole of that wait — the orange microphone indicator stayed lit and a second
-        // tap on the button ended the audio twice.
+        // audio stops, and only the recogniser is left running to deliver what it heard.
         self.hasEndedAudio = true
         if self.isTapInstalled {
             self.engine.inputNode.removeTap(onBus: 0)
@@ -372,12 +380,12 @@ final class AorusAIDictation {
         // `isRunning` deliberately stays set: the recognition callback checks it, and the
         // whole point of the wait is to receive the final transcription.
         self.audioFeed?.close(finish: true)
+        self.task?.finish()
         self.engine.stop()
         self.deactivateSessionIfNeeded()
-        // `endAudio()` normally draws a final result out of the recognizer, and that is
-        // what ends the run. If it never arrives — a dropped connection, a task the system
-        // cancelled — the overlay would stay up over the chat forever, so close the run
-        // here instead. The identifier keeps a stale watchdog from ending a later run.
+        // `endAudio()` + `task.finish()` normally draw a final result out of the recognizer,
+        // and that is what ends the run. If it never arrives — a dropped connection, a task
+        // the system cancelled — close the run via the watchdog instead.
         let expected = self.runIdentifier
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
             guard let self, self.runIdentifier == expected, self.finishHandler != nil else { return }
@@ -408,6 +416,7 @@ final class AorusAIDictation {
         if self.engine.isRunning {
             self.engine.stop()
         }
+        self.engine.reset()
         self.task?.cancel()
         self.task = nil
         self.request = nil
