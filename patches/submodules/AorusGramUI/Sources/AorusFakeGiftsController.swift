@@ -73,7 +73,19 @@ private enum FakeGiftsEntry: ItemListNodeEntry {
         }
     }
 
-    var stableId: Int32 {
+    var stableId: String {
+        switch self {
+        case .enable:      return "0"
+        case .enableInfo:  return "1"
+        case .showAll:     return "2"
+        case .showAllInfo: return "3"
+        case .listHeader:  return "4"
+        case .empty:       return "5"
+        case let .gift(_, _, stored, _, _): return "g_\(stored.instanceId)"
+        }
+    }
+
+    private var sortOrder: Int32 {
         switch self {
         case .enable:      return 0
         case .enableInfo:  return 1
@@ -86,7 +98,7 @@ private enum FakeGiftsEntry: ItemListNodeEntry {
     }
 
     static func < (lhs: FakeGiftsEntry, rhs: FakeGiftsEntry) -> Bool {
-        return lhs.stableId < rhs.stableId
+        return lhs.sortOrder < rhs.sortOrder
     }
 
     static func == (lhs: FakeGiftsEntry, rhs: FakeGiftsEntry) -> Bool {

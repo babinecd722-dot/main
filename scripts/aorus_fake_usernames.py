@@ -71,7 +71,7 @@ def patch(tg: Path) -> None:
                     if let entry = AorusFakeUsernamesStore.visibleEntries(account: peerId.toInt64(), existing: (peer?.usernames.map { $0.username } ?? []) + [peer?.addressName].compactMap { $0 }, activeCollectibleCount: peer?.usernames.filter { $0.isActive && !$0.flags.contains(.isEditable) }.count ?? 0).first(where: { $0.username == AorusFakeUsernamesStore.normalize(username) }) {
                         // A consistent local USD equivalent at 2 USD/TON. Native text keeps
                         // both price fields in sync without floating-point overflow.
-                        let info = TelegramCollectibleItemInfo(subject: .username(entry.username), purchaseDate: entry.date, currency: "USD", currencyAmount: entry.price / 5_000_000, cryptoCurrency: "TON", cryptoCurrencyAmount: entry.price, url: "https://fragment.com/username/" + entry.username)
+                        let info = TelegramCollectibleItemInfo(subject: .username(entry.username), purchaseDate: entry.date, currency: "USD", currencyAmount: max(1, entry.price / 5_000_000), cryptoCurrency: "TON", cryptoCurrencyAmount: entry.price, url: "https://fragment.com/username/" + entry.username)
                         return .single(InitialData(peer: peer, subject: .username(ResolvedSubject.Username(username: entry.username, info: info))))
                     }
                     return context.engine.peers.getCollectibleUsernameInfo(username: username)

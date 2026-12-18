@@ -171,9 +171,18 @@ DispatchQueue.concurrentPerform(iterations: 100) { _ in precondition(AorusFakeSt
 expect(AorusFakeStarsStore.amount == 100, "concurrent credits do not lose stars")
 let rows = AorusFakeStarsStore.nativeTransactions(accountPeerId: own, mode: .incoming, transaction: Transaction())
 expect(rows.count == 101 && Set(rows.map { $0.id }).count == 101, "one persistent receipt per successful credit")
+let pmId = MessageId(peerId: other, namespace: 1, id: 42)
+expect(AorusFakeStarsStore.spend(15), "spend for paid message")
+AorusFakeStarsStore.recordPaidMessage(accountPeerId: own, peerId: other, amount: 15, count: 3, messageId: pmId)
+let paidOut = AorusFakeStarsStore.nativeTransactions(accountPeerId: own, mode: .outgoing, transaction: Transaction())
+expect(paidOut.first?.flags.contains(.isPaidMessage) == true && paidOut.first?.count.amount.value == -15 && paidOut.first?.paidMessageCount == 3 && paidOut.first?.paidMessageId == pmId, "paid message receipt carries native flag, negative amount, count and messageId")
+AorusFakeStarsStore.credit(85)
+AorusFakeStarsStore.recordGiftConversion(accountPeerId: own, peerId: own, amount: 85, gift: .generic(.init(slug: "conv")))
+let convIn = AorusFakeStarsStore.nativeTransactions(accountPeerId: own, mode: .incoming, transaction: Transaction())
+expect(convIn.first?.flags.contains(.isGift) == true && convIn.first?.count.amount.value == 85, "gift conversion creates a positive incoming receipt")
 AorusFakeStarsStore.setEnabled(false)
-expect(!AorusFakeStarsStore.topUp(accountPeerId: own, count: 100) && AorusFakeStarsStore.amount == 100, "turning off local mode cannot fall through to a real payment")
-print("Local Stars top-up ledger: \(checks) checks and 100 concurrent credits passed")
+expect(!AorusFakeStarsStore.topUp(accountPeerId: own, count: 100) && AorusFakeStarsStore.amount == 170, "turning off local mode cannot fall through to a real payment")
+print("Local Stars top-up, paid-message & conversion ledger: \(checks) checks and 100 concurrent credits passed")
 '''
 
 

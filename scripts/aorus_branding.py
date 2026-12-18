@@ -2219,30 +2219,56 @@ def _inject_ghost_guard(candidates: list, anchors: list, label: str,
 
 
 def patch_block_ads(tg: Path) -> None:
-    """Skip the sponsored message request while the client's entitlement is active."""
+    """Skip sponsored message and search-ad requests while the client's entitlement is active."""
     path = tg / "submodules/TelegramCore/Sources/TelegramEngine/Messages/AdMessages.swift"
     text = path.read_text(encoding="utf-8")
     marker = "// AorusGram: licensed sponsored message filter"
-    if marker in text:
-        return
-    text = text.replace(
-        "\n        // AorusGram: block sponsored ads — no server request, always empty\n"
-        "        guard !self.isActivated else { return }",
-        "",
-        1,
-    )
-    anchor = "    func activate() {\n        if self.isActivated {"
-    if text.count(anchor) != 1:
-        raise RuntimeError("BlockAds: sponsored message activation anchor missing")
-    text = text.replace(anchor, (
-        "    func activate() {\n"
-        f"        {marker}\n"
-        "        guard !AorusProtectedAccess.isAllowed else { return }\n"
-        "        if self.isActivated {"
-    ), 1)
+    if marker not in text:
+        text = text.replace(
+            "\n        // AorusGram: block sponsored ads — no server request, always empty\n"
+            "        guard !self.isActivated else { return }",
+            "",
+            1,
+        )
+        anchor = "    func activate() {\n        if self.isActivated {"
+        if text.count(anchor) != 1:
+            raise RuntimeError("BlockAds: sponsored message activation anchor missing")
+        text = text.replace(anchor, (
+            "    func activate() {\n"
+            f"        {marker}\n"
+            "        guard !AorusProtectedAccess.isAllowed else { return }\n"
+            "        if self.isActivated {"
+        ), 1)
+    cached_old = "        if messageId == nil {\n            self.state.set(CachedState.getCached("
+    cached_new = "        if messageId == nil && !AorusProtectedAccess.isAllowed {\n            self.state.set(CachedState.getCached("
+    if cached_new not in text:
+        if text.count(cached_old) != 1:
+            raise RuntimeError("BlockAds: cached sponsored message anchor missing")
+        text = text.replace(cached_old, cached_new, 1)
     if "import AorusFeatureAccess\n" not in text:
         text = "import AorusFeatureAccess\n" + text
     path.write_text(text, encoding="utf-8")
+
+    # Telegram 13.5 sponsored search results (contacts.getSponsoredPeers).
+    ad_peers = tg / "submodules/TelegramCore/Sources/TelegramEngine/Peers/AdPeers.swift"
+    if ad_peers.is_file():
+        ptext = ad_peers.read_text(encoding="utf-8")
+        pmarker = "// AorusGram: licensed sponsored search peer filter"
+        if pmarker not in ptext:
+            panchor = "func _internal_searchAdPeers(account: Account, query: String) -> Signal<[AdPeer], NoError> {\n"
+            if ptext.count(panchor) != 1:
+                raise RuntimeError("BlockAds: AdPeers search anchor missing")
+            ptext = ptext.replace(panchor, (
+                panchor
+                + f"    {pmarker}\n"
+                + "    if AorusProtectedAccess.isAllowed {\n"
+                + "        return .single([])\n"
+                + "    }\n"
+            ), 1)
+            if "import AorusFeatureAccess\n" not in ptext:
+                ptext = "import AorusFeatureAccess\n" + ptext
+            ad_peers.write_text(ptext, encoding="utf-8")
+            print("BlockAds: patched AdPeers.swift (suppress sponsored search peers)")
 
 
 # Whether Ghost Mode holds this peer's typing, read receipts, story views or listening back. The
@@ -9968,6 +9994,7 @@ def patch_local_premium(tg: Path) -> None:
         "public enum AorusGramPremium {\n"
         "    private static let lock = NSLock()\n"
         "    private static var accountPeerRawIds = Set<Int64>()\n"
+        "    private static var serverPremiumRawIds = Set<Int64>()\n"
         "    private struct GiftedPremium: Codable {\n"
         "        let peerId: Int64\n"
         "        var untilDate: Int32\n"
@@ -9989,6 +10016,23 @@ def patch_local_premium(tg: Path) -> None:
         "        lock.lock()\n"
         "        accountPeerRawIds.insert(rawId)\n"
         "        lock.unlock()\n"
+        "    }\n"
+        "\n"
+        "    public static func setHasServerPremium(_ rawId: Int64, _ value: Bool) {\n"
+        "        lock.lock()\n"
+        "        if value {\n"
+        "            serverPremiumRawIds.insert(rawId)\n"
+        "        } else {\n"
+        "            serverPremiumRawIds.remove(rawId)\n"
+        "        }\n"
+        "        lock.unlock()\n"
+        "    }\n"
+        "\n"
+        "    public static func hasServerPremium(_ rawId: Int64) -> Bool {\n"
+        "        lock.lock()\n"
+        "        let result = serverPremiumRawIds.contains(rawId)\n"
+        "        lock.unlock()\n"
+        "        return result\n"
         "    }\n"
         "\n"
         "    public static func isOwnAccount(_ rawId: Int64) -> Bool {\n"
@@ -10054,6 +10098,7 @@ def patch_local_premium(tg: Path) -> None:
         "    }\n"
         "\n"
         "    public static func isLocallyPremium(_ rawId: Int64) -> Bool {\n"
+        "        guard isEnabled else { return false }\n"
         "        if isOwnAccount(rawId) { return true }\n"
         "        guard let untilDate = giftedPremiumExpirations()[rawId] else { return false }\n"
         "        return untilDate == Int32.max || untilDate > Int32(Date().timeIntervalSince1970)\n"
@@ -10068,6 +10113,14 @@ def patch_local_premium(tg: Path) -> None:
         "    // user sync — otherwise the next sync would clear the worn gift.\n"
         "    private static func emojiStatusKey(_ rawId: Int64) -> String {\n"
         "        return \"aorusgram_emoji_status_\\(rawId)\"\n"
+        "    }\n"
+        "\n"
+        "    private static func wornStatusFlagKey(_ rawId: Int64) -> String {\n"
+        "        return \"aorusgram_emoji_status_worn_gift_\\(rawId)\"\n"
+        "    }\n"
+        "\n"
+        "    private static func isStoredStatusFromWornGift(_ rawId: Int64) -> Bool {\n"
+        "        return UserDefaults.standard.bool(forKey: wornStatusFlagKey(rawId))\n"
         "    }\n"
         "\n"
         "    // MARK: Keychain mirror (generic password items; survive uninstall/reinstall).\n"
@@ -10169,19 +10222,28 @@ def patch_local_premium(tg: Path) -> None:
         "        keychainLock.unlock()\n"
         "    }\n"
         "\n"
-        "    public static func persistEmojiStatus(_ status: PeerEmojiStatus?, rawId: Int64) {\n"
+        "    public static func persistEmojiStatus(_ status: PeerEmojiStatus?, rawId: Int64, isWornGift: Bool = false) {\n"
         "        let key = emojiStatusKey(rawId)\n"
         "        if let status, let data = try? JSONEncoder().encode(status) {\n"
         "            UserDefaults.standard.set(data, forKey: key)\n"
+        "            UserDefaults.standard.set(isWornGift, forKey: wornStatusFlagKey(rawId))\n"
         "            keychainSet(data, account: key)\n"
         "        } else {\n"
         "            UserDefaults.standard.removeObject(forKey: key)\n"
+        "            UserDefaults.standard.removeObject(forKey: wornStatusFlagKey(rawId))\n"
         "            keychainDelete(account: key)\n"
         "        }\n"
         "    }\n"
         "\n"
         "    public static func persistedEmojiStatus(_ rawId: Int64) -> PeerEmojiStatus? {\n"
-        "        guard isEnabled else { return nil }\n"
+        "        let wornFakeGift = AorusFakeGiftsStore.wornGift() != nil\n"
+        "        let wornFakeGiftActive = AorusFakeGiftsStore.isEnabled && wornFakeGift\n"
+        "        guard isEnabled || wornFakeGiftActive else { return nil }\n"
+        "        // Real server-Premium accounts sync their genuine emoji status across devices\n"
+        "        // unless they are actively wearing a local fake gift.\n"
+        "        if hasServerPremium(rawId) && !wornFakeGiftActive {\n"
+        "            return nil\n"
+        "        }\n"
         "        let key = emojiStatusKey(rawId)\n"
         "        var data = UserDefaults.standard.data(forKey: key)\n"
         "        if data == nil, let recovered = keychainGet(account: key) {\n"
@@ -10196,10 +10258,13 @@ def patch_local_premium(tg: Path) -> None:
         "        // A status worn off a local gift is only as real as the local gifts are. With the\n"
         "        // switch off the gift is no longer on the profile, so the badge it put next to the\n"
         "        // name cannot stay either: what is left is whatever the account really has, which on\n"
-        "        // a premium account is the plain star. Which of the two kinds this persisted status\n"
-        "        // is, the store knows — it marks the gift it is wearing and clears that mark the\n"
-        "        // moment a real gift or a plain emoji takes the status over.\n"
-        "        if !AorusFakeGiftsStore.isEnabled, AorusFakeGiftsStore.wornGift() != nil {\n"
+        "        // a premium account is the plain star.\n"
+        "        if !AorusFakeGiftsStore.isEnabled && (wornFakeGift || isStoredStatusFromWornGift(rawId)) {\n"
+        "            return nil\n"
+        "        }\n"
+        "        // If the persisted status belonged to a worn fake gift that was since deleted or\n"
+        "        // transferred, do not keep re-applying the orphaned badge.\n"
+        "        if isStoredStatusFromWornGift(rawId) && !wornFakeGift {\n"
         "            return nil\n"
         "        }\n"
         "        return status\n"
@@ -10218,7 +10283,10 @@ def patch_local_premium(tg: Path) -> None:
         "    }\n"
         "\n"
         "    // Server-sync hook: keep a persisted worn fake gift instead of the server value.\n"
-        "    public static func resolveEmojiStatus(forRawId rawId: Int64, server: PeerEmojiStatus?) -> PeerEmojiStatus? {\n"
+        "    public static func resolveEmojiStatus(forRawId rawId: Int64, server: PeerEmojiStatus?, serverIsPremium: Bool? = nil) -> PeerEmojiStatus? {\n"
+        "        if let serverIsPremium {\n"
+        "            setHasServerPremium(rawId, serverIsPremium)\n"
+        "        }\n"
         "        if let persisted = persistedEmojiStatus(rawId) {\n"
         "            return persisted\n"
         "        }\n"
@@ -10238,21 +10306,19 @@ def patch_local_premium(tg: Path) -> None:
         "        }).startStandalone()\n"
         "    }\n"
         "\n"
-        "    // The local gifts switch has to be able to take a worn gift out of the badge next to\n"
-        "    // the name, and to put it back. That badge is a field on the peer, and nothing re-reads\n"
-        "    // the local override between server syncs, so the switch moving is the moment to write\n"
-        "    // it — otherwise a worn fake gift keeps showing as «Носится» with the gifts switched\n"
-        "    // off, until some unrelated sync happens to refresh the own user.\n"
+        "    // The local gifts switch (or removing/transferring a worn fake gift) has to be able\n"
+        "    // to take a worn gift out of the badge next to the name, and to put it back.\n"
         "    public static func reconcileEmojiStatus(account: Account) {\n"
         "        let rawId = account.peerId.id._internalGetInt64Value()\n"
-        "        // Only a status this fork put there is ours to move. A worn local gift is the one\n"
-        "        // thing that says the override belongs to a fake gift rather than to a real one:\n"
-        "        // wearing a real gift or a plain emoji clears the worn mark.\n"
-        "        guard let stored = storedEmojiStatus(rawId), AorusFakeGiftsStore.wornGift() != nil else {\n"
+        "        let wornNow = AorusFakeGiftsStore.wornGift() != nil\n"
+        "        let wasWornGift = isStoredStatusFromWornGift(rawId)\n"
+        "        guard let stored = storedEmojiStatus(rawId), (wornNow || wasWornGift) else {\n"
         "            return\n"
         "        }\n"
-        "        // nil with the switch off — the native premium star, exactly what taking a real\n"
-        "        // gift off leaves behind.\n"
+        "        if !wornNow && wasWornGift {\n"
+        "            persistEmojiStatus(nil, rawId: rawId)\n"
+        "        }\n"
+        "        // nil with the switch off or after gift removal — leaves the native star.\n"
         "        let target = persistedEmojiStatus(rawId)\n"
         "        let _ = (account.postbox.transaction { transaction -> Void in\n"
         "            guard let peer = transaction.getPeer(account.peerId) as? TelegramUser else {\n"
@@ -10348,7 +10414,7 @@ def patch_local_premium(tg: Path) -> None:
         "    }\n"
         "\n"
         "    private static func storedAppearance(_ rawId: Int64) -> StoredAppearance? {\n"
-        "        guard isEnabled else { return nil }\n"
+        "        guard isEnabled, !hasServerPremium(rawId) else { return nil }\n"
         "        let key = appearanceKey(rawId)\n"
         "        var data = UserDefaults.standard.data(forKey: key)\n"
         "        if data == nil, let recovered = keychainGet(account: key) {\n"
@@ -10418,8 +10484,8 @@ def patch_local_premium(tg: Path) -> None:
         elif anchor in t:
             injected = (
                 "    var isPremium: Bool {\n"
-                "        // AorusGram local premium — the user's own account(s) always read as premium.\n"
-                "        if AorusGramPremium.isLocallyPremium(self.id.id._internalGetInt64Value()) {\n"
+                "        // AorusGram local premium — cloud users only (never collide with channel/group raw IDs).\n"
+                "        if self.id.namespace == Namespaces.Peer.CloudUser, AorusGramPremium.isLocallyPremium(self.id.id._internalGetInt64Value()) {\n"
                 "            return true\n"
                 "        }\n"
                 "        switch self {\n"
@@ -10543,6 +10609,10 @@ def patch_local_premium(tg: Path) -> None:
                 live_method = (
                     "    // AorusGram: rebuild Telegram's own premium-dependent subscriptions.\n"
                     "    private func aorusRefreshLocalPremiumState() {\n"
+                    "        let aorusOwnRawId = self.account.peerId.id._internalGetInt64Value()\n"
+                    "        self.isPremium = AorusGramPremium.isEnabled || AorusGramPremium.hasServerPremium(aorusOwnRawId)\n"
+                    "        AorusGramPremium.reconcileEmojiStatus(account: self.account)\n"
+                    "        AorusGramPremium.restoreAppearance(account: self.account)\n"
                     "        self.userLimitsConfigurationDisposable?.dispose()\n"
                     "        self.userLimitsConfigurationDisposable = (self.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: self.account.peerId))\n"
                     "        |> mapToSignal { peer -> Signal<(Bool, EngineConfiguration.UserLimits), NoError> in\n"
@@ -10626,9 +10696,9 @@ def patch_local_premium(tg: Path) -> None:
         if t.count(set_anchor) != 1:
             raise RuntimeError("Premium: 13.2 emoji status setter anchor not found")
         t = t.replace(set_anchor, local_apply + set_anchor + (
-            "    // AorusGram: under local Premium the status is stored at once and kept; the server is\n"
-            "    // told, and its refusal (an account that is not really Premium) takes nothing back.\n"
-            "    if AorusGramPremium.isOwnAccount(peerId.id._internalGetInt64Value()) {\n"
+            "    // AorusGram: under local Premium (on a non-server-Premium account) the status is\n"
+            "    // stored at once and kept; real server-Premium accounts keep native cross-device sync.\n"
+            "    if AorusGramPremium.isOwnAccount(peerId.id._internalGetInt64Value()) && !AorusGramPremium.hasServerPremium(peerId.id._internalGetInt64Value()) {\n"
             "        AorusGramPremium.persistEmojiStatus(emojiStatus, rawId: peerId.id._internalGetInt64Value())\n"
             "        let remoteApply: Signal<Never, SetEmojiStatusError> = account.network.request(Api.functions.account.updateEmojiStatus(emojiStatus: apiEmojiStatus), tag: AccountEmojiStatusRequestDependencyTag())\n"
             "        |> `catch` { _ -> Signal<Api.Bool, NoError> in .single(.boolFalse) }\n"
@@ -10645,7 +10715,7 @@ def patch_local_premium(tg: Path) -> None:
             "            // AorusGram: a worn local gift survives restarts and is never sent: the server\n"
             "            // knows nothing of it. A real or cleared status drops the local override.\n"
             "            if AorusFakeGiftsStore.contains(.unique(starGift)) {\n"
-            "                AorusGramPremium.persistEmojiStatus(emojiStatus, rawId: self.account.peerId.id._internalGetInt64Value())\n"
+            "                AorusGramPremium.persistEmojiStatus(emojiStatus, rawId: self.account.peerId.id._internalGetInt64Value(), isWornGift: true)\n"
             "                AorusFakeGiftsStore.setWorn(.unique(starGift), true)\n"
             "                return aorusApplyLocalEmojiStatus(account: self.account, emojiStatus: emojiStatus, files: [file, patternFile], recentFile: nil)\n"
             "            }\n"
@@ -10655,7 +10725,16 @@ def patch_local_premium(tg: Path) -> None:
         emoji_anchor = "            return _internal_setAccountEmojiStatus(account: self.account, apiEmojiStatus: apiEmojiStatus, emojiStatus: emojiStatus, files: file.map { [$0] } ?? [], recentFile: file)\n"
         if t.count(emoji_anchor) != 1:
             raise RuntimeError("Premium: 13.2 emoji status anchor not found")
-        t = t.replace(emoji_anchor, "            AorusFakeGiftsStore.clearWorn() // AorusGram: a plain status takes a worn local gift off\n" + emoji_anchor, 1)
+        t = t.replace(emoji_anchor, (
+            "            // AorusGram: taking off a worn local fake gift clears it locally without\n"
+            "            // sending emojiStatusEmpty to Telegram (which would wipe a real Premium status).\n"
+            "            if file == nil && AorusFakeGiftsStore.wornGift() != nil {\n"
+            "                AorusGramPremium.persistEmojiStatus(nil, rawId: self.account.peerId.id._internalGetInt64Value())\n"
+            "                AorusFakeGiftsStore.clearWorn()\n"
+            "                return aorusApplyLocalEmojiStatus(account: self.account, emojiStatus: nil, files: [], recentFile: nil)\n"
+            "            }\n"
+            "            AorusFakeGiftsStore.clearWorn() // AorusGram: a plain status takes a worn local gift off\n"
+        ) + emoji_anchor, 1)
         eng.write_text(t, encoding="utf-8")
         print("Premium: patched TelegramEngineAccountData (persist worn fake gift)")
     elif eng.is_file():
@@ -10672,7 +10751,7 @@ def patch_local_premium(tg: Path) -> None:
                 "            // AorusGram: persist a worn fake gift so it survives restarts; a real or\n"
                 "            // cleared status drops the local override so the server value wins again.\n"
                 "            if AorusFakeGiftsStore.contains(.unique(starGift)), let aorusEmojiStatus = emojiStatus {\n"
-                "                AorusGramPremium.persistEmojiStatus(aorusEmojiStatus, rawId: peerId.id._internalGetInt64Value())\n"
+                "                AorusGramPremium.persistEmojiStatus(aorusEmojiStatus, rawId: peerId.id._internalGetInt64Value(), isWornGift: true)\n"
                 "                AorusFakeGiftsStore.setWorn(.unique(starGift), true)\n"
                 "            } else {\n"
                 "                AorusGramPremium.persistEmojiStatus(nil, rawId: peerId.id._internalGetInt64Value())\n"
@@ -10752,7 +10831,7 @@ def patch_local_premium(tg: Path) -> None:
                 "emojiStatus: emojiStatus.flatMap(PeerEmojiStatus.init(apiStatus:)), usernames: lhs.usernames"
             )
             merge_api_new = (
-                "emojiStatus: AorusGramPremium.resolveEmojiStatus(forRawId: lhs.id.id._internalGetInt64Value(), server: emojiStatus.flatMap(PeerEmojiStatus.init(apiStatus:))), usernames: lhs.usernames"
+                "emojiStatus: AorusGramPremium.resolveEmojiStatus(forRawId: lhs.id.id._internalGetInt64Value(), server: emojiStatus.flatMap(PeerEmojiStatus.init(apiStatus:)), serverIsPremium: userFlags.contains(.isPremium)), usernames: lhs.usernames"
             )
             if merge_api in t:
                 t = t.replace(merge_api, merge_api_new, 1)
@@ -10764,7 +10843,7 @@ def patch_local_premium(tg: Path) -> None:
                 "emojiStatus: emojiStatus, usernames: lhs.usernames, storiesHidden: storiesHidden"
             )
             merge_local_new = (
-                "emojiStatus: AorusGramPremium.resolveEmojiStatus(forRawId: lhs.id.id._internalGetInt64Value(), server: emojiStatus), usernames: lhs.usernames, storiesHidden: storiesHidden"
+                "emojiStatus: AorusGramPremium.resolveEmojiStatus(forRawId: lhs.id.id._internalGetInt64Value(), server: emojiStatus, serverIsPremium: userFlags.contains(.isPremium)), usernames: lhs.usernames, storiesHidden: storiesHidden"
             )
             if merge_local in t:
                 t = t.replace(merge_local, merge_local_new, 1)
@@ -10778,7 +10857,7 @@ def patch_local_premium(tg: Path) -> None:
                 "emojiStatus: emojiStatus.flatMap(PeerEmojiStatus.init(apiStatus:)), usernames: usernames?.map(TelegramPeerUsername.init(apiUsername:))"
             )
             init_api_new = (
-                "emojiStatus: AorusGramPremium.resolveEmojiStatus(forRawId: id, server: emojiStatus.flatMap(PeerEmojiStatus.init(apiStatus:))), usernames: usernames?.map(TelegramPeerUsername.init(apiUsername:))"
+                "emojiStatus: AorusGramPremium.resolveEmojiStatus(forRawId: id, server: emojiStatus.flatMap(PeerEmojiStatus.init(apiStatus:)), serverIsPremium: userFlags.contains(.isPremium)), usernames: usernames?.map(TelegramPeerUsername.init(apiUsername:))"
             )
             if init_api in t:
                 t = t.replace(init_api, init_api_new, 1)
@@ -10835,8 +10914,8 @@ def patch_local_premium(tg: Path) -> None:
         if t.count(anchor) != 1:
             raise RuntimeError("Premium: 13.2 peer colour anchor not found")
         t = t.replace(anchor, anchor + (
-            "    // AorusGram: under local Premium the appearance is the account's own, stored here at once.\n"
-            "    if AorusGramPremium.isOwnAccount(peerId.id._internalGetInt64Value()) {\n"
+            "    // AorusGram: under local Premium (non-server-Premium account) the appearance is stored here at once.\n"
+            "    if AorusGramPremium.isOwnAccount(peerId.id._internalGetInt64Value()) && !AorusGramPremium.hasServerPremium(peerId.id._internalGetInt64Value()) {\n"
             "        AorusGramPremium.persistAppearance(nameColor: nameColorValue, backgroundEmojiId: backgroundEmojiIdValue, profileColor: profileColor, profileBackgroundEmojiId: profileBackgroundEmojiId, rawId: peerId.id._internalGetInt64Value())\n"
             "        let localApply = postbox.transaction { transaction -> Void in\n"
             "            if let peer = transaction.getPeer(peerId) as? TelegramUser {\n"
@@ -11337,15 +11416,29 @@ public enum AorusFakeGiftsStore {
 
     // Posted on every mutation so live UI (avatar cover, lists) can refresh.
     public static let changedNotification = Notification.Name("AorusGramFakeGiftsChanged")
+    private static let storeLock = NSRecursiveLock()
+
+    private static func postChanged() {
+        if Thread.isMainThread {
+            NotificationCenter.default.post(name: changedNotification, object: nil)
+        } else {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: changedNotification, object: nil)
+            }
+        }
+    }
 
     public static var isEnabled: Bool {
+        if UserDefaults.standard.bool(forKey: "a7f3d9e1-4b82-4c60-9a15-6f8e2d7c1b04") {
+            return false
+        }
         // Fresh/reinstalled app: no UserDefaults entry yet — re-seed from the Keychain
         // mirror so the toggle state survives a reinstall.
         if UserDefaults.standard.object(forKey: enabledKey) == nil {
             if let data = aorusKeychainGet(account: keychainEnabledAccount), let flag = data.first {
                 let value = flag != 0
                 UserDefaults.standard.set(value, forKey: enabledKey)
-                return value
+                return !UserDefaults.standard.bool(forKey: "a7f3d9e1-4b82-4c60-9a15-6f8e2d7c1b04") && value
             }
             return false
         }
@@ -11353,9 +11446,10 @@ public enum AorusFakeGiftsStore {
     }
 
     public static func setEnabled(_ value: Bool) {
-        UserDefaults.standard.set(value, forKey: enabledKey)
-        aorusKeychainSet(Data([value ? 1 : 0]), account: keychainEnabledAccount)
-        NotificationCenter.default.post(name: changedNotification, object: nil)
+        let effectiveValue = UserDefaults.standard.bool(forKey: "a7f3d9e1-4b82-4c60-9a15-6f8e2d7c1b04") ? false : value
+        UserDefaults.standard.set(effectiveValue, forKey: enabledKey)
+        aorusKeychainSet(Data([effectiveValue ? 1 : 0]), account: keychainEnabledAccount)
+        postChanged()
     }
 
     // "Show all gifts" (the fake gifts screen): the gift marketplace's whole catalogue, every gift
@@ -11435,6 +11529,8 @@ public enum AorusFakeGiftsStore {
     }
 
     public static func all() -> [AorusStoredGift] {
+        storeLock.lock()
+        defer { storeLock.unlock() }
         if let data = UserDefaults.standard.data(forKey: listKey) {
             let (gifts, migratedData) = decoded(data)
             if let migratedData {
@@ -11460,11 +11556,17 @@ public enum AorusFakeGiftsStore {
     }
 
     private static func persist(_ gifts: [AorusStoredGift]) {
+        storeLock.lock()
         if let data = try? JSONEncoder().encode(gifts) {
             UserDefaults.standard.set(data, forKey: listKey)
             aorusKeychainSet(data, account: keychainListAccount)
+            decodedLock.lock()
+            decodedData = data
+            decodedGifts = gifts
+            decodedLock.unlock()
         }
-        NotificationCenter.default.post(name: changedNotification, object: nil)
+        storeLock.unlock()
+        postChanged()
     }
 
     // MARK: Keychain mirror helpers (generic password items; persist across reinstall).
@@ -11605,15 +11707,16 @@ public enum AorusFakeGiftsStore {
     }
 
     public static func setPinned(_ gift: StarGift, reference: StarGiftReference?, _ value: Bool) {
+        storeLock.lock()
         var gifts = all()
         let target = stored(for: gift, reference: reference)
-        if let target, let index = gifts.firstIndex(where: { $0.instanceId == target.instanceId }) {
+        if let target, let index = gifts.firstIndex(where: { $0.instanceId == target.instanceId }), !gifts[index].convertedLocally {
             gifts[index].pinnedToTop = value
             if value {
                 gifts[index].showInProfile = true
                 // Append to the end of the pinned sequence: 1, 2, 3, … so the first
                 // pinned gift stays first in the list.
-                let maxOrder = gifts.filter { $0.ownerPeerId == 0 && $0.pinnedToTop && $0.instanceId != target.instanceId }.map { $0.pinnedOrder }.max() ?? 0
+                let maxOrder = gifts.filter { $0.ownerPeerId == 0 && !$0.convertedLocally && $0.pinnedToTop && $0.instanceId != target.instanceId }.map { $0.pinnedOrder }.max() ?? 0
                 gifts[index].pinnedOrder = maxOrder + 1
             } else {
                 gifts[index].pinnedOrder = 0
@@ -11621,23 +11724,26 @@ public enum AorusFakeGiftsStore {
             }
             persist(gifts)
         }
+        storeLock.unlock()
     }
 
     @discardableResult
     public static func setPinned(reference: StarGiftReference, _ value: Bool) -> Bool {
-        guard let target = stored(reference: reference) else { return false }
+        storeLock.lock()
+        guard let target = stored(reference: reference) else { storeLock.unlock(); return false }
         var gifts = all()
-        guard let index = gifts.firstIndex(where: { $0.instanceId == target.instanceId }) else { return false }
+        guard let index = gifts.firstIndex(where: { $0.instanceId == target.instanceId }), !gifts[index].convertedLocally else { storeLock.unlock(); return false }
         gifts[index].pinnedToTop = value
         if value {
             gifts[index].showInProfile = true
-            let maxOrder = gifts.filter { $0.ownerPeerId == 0 && $0.pinnedToTop && $0.instanceId != target.instanceId }.map { $0.pinnedOrder }.max() ?? 0
+            let maxOrder = gifts.filter { $0.ownerPeerId == 0 && !$0.convertedLocally && $0.pinnedToTop && $0.instanceId != target.instanceId }.map { $0.pinnedOrder }.max() ?? 0
             gifts[index].pinnedOrder = maxOrder + 1
         } else {
             gifts[index].pinnedOrder = 0
             gifts[index].displayPositions.removeValue(forKey: "pins")
         }
         persist(gifts)
+        storeLock.unlock()
         return true
     }
 
@@ -11645,10 +11751,11 @@ public enum AorusFakeGiftsStore {
     // ProfileGiftsContext. This also enforces the app-config pin cap after drag/reorder.
     public static func updatePinnedReferences(_ references: [StarGiftReference], maxCount: Int) {
         guard isEnabled else { return }
+        storeLock.lock()
         let positions = referencePositions(references.prefix(max(0, maxCount)))
         var gifts = all()
         var changed = false
-        for index in gifts.indices where gifts[index].ownerPeerId == 0 {
+        for index in gifts.indices where gifts[index].ownerPeerId == 0 && !gifts[index].convertedLocally {
             let position = profileOrderReference(gifts[index]).flatMap { positions[$0] }
             let order = position.map { Int32(clamping: $0 + 1) } ?? 0
             let pinned = position != nil
@@ -11667,6 +11774,7 @@ public enum AorusFakeGiftsStore {
             }
         }
         if changed { persist(gifts) }
+        storeLock.unlock()
     }
 
     private static func profileOrderReference(_ stored: AorusStoredGift) -> StarGiftReference? {
@@ -11681,11 +11789,11 @@ public enum AorusFakeGiftsStore {
     }
 
     public static func localProfileReferences() -> Set<StarGiftReference> {
-        return Set(all().lazy.filter { $0.ownerPeerId == 0 }.compactMap { profileOrderReference($0) })
+        return Set(all().lazy.filter { $0.ownerPeerId == 0 && !$0.convertedLocally }.compactMap { profileOrderReference($0) })
     }
 
     public static var hasPinnedProfileGifts: Bool {
-        return isEnabled && all().contains { $0.ownerPeerId == 0 && $0.showInProfile && $0.pinnedToTop }
+        return isEnabled && all().contains { $0.ownerPeerId == 0 && !$0.convertedLocally && $0.showInProfile && $0.pinnedToTop }
     }
 
     private static func referencePositions(_ references: ArraySlice<StarGiftReference>) -> [StarGiftReference: Int] {
@@ -11772,9 +11880,10 @@ public enum AorusFakeGiftsStore {
 
     @discardableResult
     public static func setProfileVisibility(reference: StarGiftReference, _ visible: Bool) -> Bool {
-        guard let target = stored(reference: reference) else { return false }
+        storeLock.lock()
+        guard let target = stored(reference: reference) else { storeLock.unlock(); return false }
         var gifts = all()
-        guard let index = gifts.firstIndex(where: { $0.instanceId == target.instanceId }) else { return false }
+        guard let index = gifts.firstIndex(where: { $0.instanceId == target.instanceId }), !gifts[index].convertedLocally else { storeLock.unlock(); return false }
         gifts[index].showInProfile = visible
         if !visible {
             gifts[index].pinnedToTop = false
@@ -11782,6 +11891,7 @@ public enum AorusFakeGiftsStore {
             gifts[index].displayPositions.removeValue(forKey: "pins")
         }
         persist(gifts)
+        storeLock.unlock()
         return true
     }
 
@@ -11909,14 +12019,16 @@ public enum AorusFakeGiftsStore {
     }
 
     public static func profileWrappers(ownerPeerId: Int64, senderPeer: EnginePeer? = nil) -> [ProfileGiftsContext.State.StarGift] {
-        let visible = all().filter { $0.showInProfile && $0.ownerPeerId == ownerPeerId }
+        guard isEnabled else { return [] }
+        let visible = all().filter { $0.showInProfile && !$0.convertedLocally && $0.ownerPeerId == ownerPeerId }
         let pinned = visible.filter { $0.pinnedToTop }.sorted { $0.pinnedOrder < $1.pinnedOrder }
         let unpinned = visible.filter { !$0.pinnedToTop }
         return (pinned + unpinned).compactMap { wrapper(for: $0, senderPeer: senderPeer) }
     }
 
     public static func hasProfileGift(ownerPeerId: Int64) -> Bool {
-        return all().contains(where: { $0.showInProfile && $0.ownerPeerId == ownerPeerId })
+        guard isEnabled else { return false }
+        return all().contains(where: { $0.showInProfile && !$0.convertedLocally && $0.ownerPeerId == ownerPeerId })
     }
 
     public static func hasLocalCollectible(_ gift: StarGift.UniqueGift, accountPeerId: PeerId, ownerPeerId: PeerId) -> Bool {
@@ -12080,28 +12192,29 @@ public enum AorusFakeGiftsStore {
             }
             if var attributes = value["attributes"] as? [[String: Any]],
                let ownerId = (value["ownerPeerId"] as? NSNumber)?.int64Value,
-               !preservePurchasedCollectibleProvenance,
-               (renderedSenderPeerId != 0 || !stored.comment.isEmpty) {
+               !preservePurchasedCollectibleProvenance {
                 // Drop any pre-existing originalInfo (type 3) so the original owner's
-                // sender/recipient does not leak through, then add ours.
+                // sender/recipient never leaks through, even when Anonymous + empty comment.
                 attributes.removeAll { (($0["type"] as? NSNumber)?.intValue ?? -1) == 3 }
-                var originalInfo: [String: Any] = [
-                    "type": 3,
-                    "recipientPeerId": ownerId,
-                    "date": Int(stored.date)
-                ]
-                if renderedSenderPeerId != 0 {
-                    originalInfo["sendPeerId"] = renderedSenderPeerId
-                }
-                if !stored.comment.isEmpty {
-                    originalInfo["text"] = stored.comment
-                    if !stored.commentEntities.isEmpty,
-                       let data = try? JSONEncoder().encode(stored.commentEntities),
-                       let entities = try? JSONSerialization.jsonObject(with: data) {
-                        originalInfo["entities"] = entities
+                if renderedSenderPeerId != 0 || !stored.comment.isEmpty {
+                    var originalInfo: [String: Any] = [
+                        "type": 3,
+                        "recipientPeerId": ownerId,
+                        "date": Int(stored.date)
+                    ]
+                    if renderedSenderPeerId != 0 {
+                        originalInfo["sendPeerId"] = renderedSenderPeerId
                     }
+                    if !stored.comment.isEmpty {
+                        originalInfo["text"] = stored.comment
+                        if !stored.commentEntities.isEmpty,
+                           let data = try? JSONEncoder().encode(stored.commentEntities),
+                           let entities = try? JSONSerialization.jsonObject(with: data) {
+                            originalInfo["entities"] = entities
+                        }
+                    }
+                    attributes.append(originalInfo)
                 }
-                attributes.append(originalInfo)
                 value["attributes"] = attributes
             }
             root["value"] = value
@@ -12204,9 +12317,9 @@ public enum AorusFakeGiftsStore {
     // (in pin order 1, 2, 3…), then the rest in stored order — like real Telegram.
     public static func profileWrappers(senderPeer: EnginePeer? = nil) -> [ProfileGiftsContext.State.StarGift] {
         // Telegram keeps hidden gifts in the owner's management list and marks them
-        // through savedToProfile instead of deleting them from the list. This lets the
-        // native cell/detail UI offer Show again after a gift has been hidden.
-        let ownGifts = all().filter { $0.ownerPeerId == 0 }
+        // through savedToProfile instead of deleting them from the list. Converted gifts
+        // have been exchanged for Stars and no longer exist on the profile.
+        let ownGifts = all().filter { $0.ownerPeerId == 0 && !$0.convertedLocally }
         let pinned = ownGifts.filter { $0.showInProfile && $0.pinnedToTop }.sorted { $0.pinnedOrder < $1.pinnedOrder }
         let unpinned = ownGifts.filter { !$0.pinnedToTop || !$0.showInProfile }
         return (pinned + unpinned).compactMap { wrapper(for: $0, senderPeer: senderPeer) }
@@ -12216,7 +12329,7 @@ public enum AorusFakeGiftsStore {
     // "All gifts" view. Used so a fake only shows inside the collections it belongs to,
     // never polluting every collection.
     public static func profileWrappers(inCollection collectionId: Int32, senderPeer: EnginePeer? = nil) -> [ProfileGiftsContext.State.StarGift] {
-        let visible = all().filter { $0.ownerPeerId == 0 && $0.collectionIds.contains(collectionId) }
+        let visible = all().filter { $0.ownerPeerId == 0 && !$0.convertedLocally && $0.collectionIds.contains(collectionId) }
         let orderKey = String(collectionId)
         if visible.contains(where: { $0.collectionOrders[orderKey] != nil }) {
             return visible.sorted {
@@ -12242,12 +12355,12 @@ public enum AorusFakeGiftsStore {
         guard isEnabled else {
             return []
         }
-        return all().filter { $0.showInProfile && $0.ownerPeerId == 0 && $0.pinnedToTop }.sorted { $0.pinnedOrder < $1.pinnedOrder }.compactMap { wrapper(for: $0) }
+        return all().filter { $0.showInProfile && !$0.convertedLocally && $0.ownerPeerId == 0 && $0.pinnedToTop }.sorted { $0.pinnedOrder < $1.pinnedOrder }.compactMap { wrapper(for: $0) }
     }
 
     // The unique gift the user chose to "wear" (set as emoji status), if any.
     public static func wornGift() -> StarGift? {
-        return all().first(where: { $0.ownerPeerId == 0 && $0.worn })?.gift
+        return all().first(where: { $0.ownerPeerId == 0 && !$0.convertedLocally && $0.worn })?.gift
     }
 
     // MARK: Collection membership (kept local — the server never stores a fake gift, so a
@@ -12256,9 +12369,10 @@ public enum AorusFakeGiftsStore {
     // Assign a fake gift to a native profile gift collection. Mirrors the native
     // "add to collection" flow so the membership survives a relaunch.
     public static func addToCollection(_ gift: StarGift, reference: StarGiftReference? = nil, collectionId: Int32) {
+        storeLock.lock()
         var gifts = all()
         let target = stored(for: gift, reference: reference)
-        if let target, let index = gifts.firstIndex(where: { $0.instanceId == target.instanceId }) {
+        if let target, let index = gifts.firstIndex(where: { $0.instanceId == target.instanceId }), !gifts[index].convertedLocally {
             if !gifts[index].collectionIds.contains(collectionId) {
                 gifts[index].collectionIds.append(collectionId)
                 let orderKey = String(collectionId)
@@ -12267,10 +12381,12 @@ public enum AorusFakeGiftsStore {
                 persist(gifts)
             }
         }
+        storeLock.unlock()
     }
 
     // Remove a fake gift from a collection by gift.
     public static func removeFromCollection(_ gift: StarGift, reference: StarGiftReference? = nil, collectionId: Int32) {
+        storeLock.lock()
         var gifts = all()
         let target = stored(for: gift, reference: reference)
         if let target, let index = gifts.firstIndex(where: { $0.instanceId == target.instanceId }) {
@@ -12281,12 +12397,15 @@ public enum AorusFakeGiftsStore {
                 persist(gifts)
             }
         }
+        storeLock.unlock()
     }
 
     // Remove a fake gift from a collection addressed by a native gift reference (the native
     // remove-from-collection flow hands back references, not gifts). Matches a fake unique
     // gift by slug.
     public static func removeFromCollection(reference: StarGiftReference, collectionId: Int32) {
+        storeLock.lock()
+        defer { storeLock.unlock() }
         if case let .peer(_, id) = reference {
             var gifts = all()
             if let index = gifts.firstIndex(where: { $0.ownerPeerId == 0 && $0.instanceId == id }),
@@ -12321,6 +12440,7 @@ public enum AorusFakeGiftsStore {
     // Drop a deleted collection's id from every fake gift so a fake never points at a
     // collection that no longer exists.
     public static func purgeCollection(_ collectionId: Int32) {
+        storeLock.lock()
         var gifts = all()
         var changed = false
         for index in gifts.indices where gifts[index].ownerPeerId == 0 {
@@ -12334,15 +12454,17 @@ public enum AorusFakeGiftsStore {
         if changed {
             persist(gifts)
         }
+        storeLock.unlock()
     }
 
     public static func updateCollectionOrder(collectionId: Int32, references: [StarGiftReference]) {
         guard isEnabled else { return }
+        storeLock.lock()
         let orderKey = String(collectionId)
         let positions = referencePositions(references[...])
         var gifts = all()
         var changed = false
-        for index in gifts.indices where gifts[index].ownerPeerId == 0 && gifts[index].collectionIds.contains(collectionId) {
+        for index in gifts.indices where gifts[index].ownerPeerId == 0 && !gifts[index].convertedLocally && gifts[index].collectionIds.contains(collectionId) {
             if let position = profileOrderReference(gifts[index]).flatMap({ positions[$0] }), gifts[index].displayPositions[orderKey] != position {
                 gifts[index].collectionOrders[orderKey] = Int32(clamping: position + 1)
                 gifts[index].displayPositions[orderKey] = position
@@ -12350,6 +12472,7 @@ public enum AorusFakeGiftsStore {
             }
         }
         if changed { persist(gifts) }
+        storeLock.unlock()
     }
 
     // The gift's visual file (the animated sticker shown in the gift cell). Used as a
@@ -12372,7 +12495,7 @@ public enum AorusFakeGiftsStore {
     // nil for a collection that only contains local fakes, so the tab would show no
     // thumbnail; this fills it from the fake itself.
     public static func collectionIconFile(collectionId: Int32) -> TelegramMediaFile? {
-        for stored in all() where stored.ownerPeerId == 0 && stored.showInProfile && stored.collectionIds.contains(collectionId) {
+        for stored in all() where stored.ownerPeerId == 0 && !stored.convertedLocally && stored.showInProfile && stored.collectionIds.contains(collectionId) {
             if let gift = stored.gift, let file = file(for: gift) {
                 return file
             }
@@ -12383,7 +12506,7 @@ public enum AorusFakeGiftsStore {
     // Number of visible fakes assigned to a collection — added to the server count so the
     // tab strip treats a fake-only collection as non-empty.
     public static func collectionCount(collectionId: Int32) -> Int32 {
-        return Int32(all().filter { $0.showInProfile && $0.ownerPeerId == 0 && $0.collectionIds.contains(collectionId) }.count)
+        return Int32(all().filter { $0.showInProfile && !$0.convertedLocally && $0.ownerPeerId == 0 && $0.collectionIds.contains(collectionId) }.count)
     }
 }
 
@@ -12404,6 +12527,14 @@ public struct AorusStoredStarsTransaction: Codable, Equatable {
     public var isStarsGift: Bool? = nil
     /// The row's title, in the language the purchase was made in.
     public var title: String? = nil
+    /// Outgoing paid message sent using Fake Stars.
+    public var isPaidMessage: Bool? = nil
+    public var paidMessageCount: Int32? = nil
+    public var paidMessagePeerId: Int64? = nil
+    public var paidMessageNamespace: Int32? = nil
+    public var paidMessageLocalId: Int32? = nil
+    /// Incoming Stars credited by converting a local gift into Stars.
+    public var isGiftConversion: Bool? = nil
 }
 
 // AorusGram local "fake stars" — a purely local override of the displayed Telegram Stars
@@ -12568,7 +12699,7 @@ public enum AorusFakeStarsStore {
         }
         // One-time migration for purchases created before the cumulative counter existed.
         var migrated: [String: Int64] = [:]
-        for item in storedTransactions() where item.isTopUp != true && item.isStarsGift != true {
+        for item in storedTransactions() where item.isTopUp != true && item.isStarsGift != true && item.isGiftConversion != true {
             let key = String(item.accountPeerId)
             let (value, overflow) = (migrated[key] ?? 0).addingReportingOverflow(item.amount)
             migrated[key] = overflow ? Int64.max : value
@@ -12608,7 +12739,7 @@ public enum AorusFakeStarsStore {
         var migrated: [String: [String: Int64]] = [:]
         var migratedTotals: [String: Int64] = [:]
         var oldestDay: [String: Int64] = [:]
-        for item in storedTransactions() where item.isTopUp != true && item.isStarsGift != true {
+        for item in storedTransactions() where item.isTopUp != true && item.isStarsGift != true && item.isGiftConversion != true {
             let accountKey = String(item.accountPeerId)
             let day = utcDay(item.date)
             let dayKey = String(day)
@@ -12697,6 +12828,76 @@ public enum AorusFakeStarsStore {
         NotificationCenter.default.post(name: changedNotification, object: nil)
     }
 
+    /// Outgoing paid-message transaction recorded when Fake Stars pay for sending message(s).
+    public static func recordPaidMessage(accountPeerId: PeerId, peerId: PeerId, amount: Int64, count: Int32, messageId: MessageId?) {
+        guard isEnabled, amount > 0 else { return }
+        purchaseLock.lock()
+        var spentTotals = storedSpentTotals()
+        var dailySpending = storedDailySpending()
+        _ = localRatingData
+        var row = AorusStoredStarsTransaction(
+            id: "stx" + Data((0..<112).map { _ in UInt8.random(in: 0...255) }).base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: ""),
+            amount: amount,
+            date: Int32(Date().timeIntervalSince1970),
+            accountPeerId: accountPeerId.toInt64(),
+            peerId: peerId.toInt64(),
+            giftData: nil,
+            premiumMonths: nil,
+            text: "",
+            isResale: false,
+            isUpgrade: false
+        )
+        row.isPaidMessage = true
+        row.paidMessageCount = max(1, count)
+        if let messageId {
+            row.paidMessagePeerId = messageId.peerId.toInt64()
+            row.paidMessageNamespace = messageId.namespace
+            row.paidMessageLocalId = messageId.id
+        }
+        var rows = storedTransactions()
+        rows.insert(row, at: 0)
+        persistTransactions(rows)
+        let accountKey = String(accountPeerId.toInt64())
+        let (updatedTotal, overflow) = (spentTotals[accountKey] ?? 0).addingReportingOverflow(amount)
+        spentTotals[accountKey] = overflow ? Int64.max : updatedTotal
+        persistSpentTotals(spentTotals)
+        let dayKey = String(utcDay(row.date))
+        var accountDays = dailySpending[accountKey] ?? [:]
+        accountDays[dayKey] = addingClamped(accountDays[dayKey] ?? 0, amount)
+        dailySpending[accountKey] = accountDays
+        persistDailySpending(dailySpending)
+        purchaseLock.unlock()
+        NotificationCenter.default.post(name: changedNotification, object: nil)
+    }
+
+    /// Incoming Stars receipt recorded when a local gift is converted into Stars.
+    public static func recordGiftConversion(accountPeerId: PeerId, peerId: PeerId, amount: Int64, gift: StarGift) {
+        guard isEnabled, amount > 0 else { return }
+        purchaseLock.lock()
+        _ = storedSpentTotals()
+        _ = storedDailySpending()
+        _ = localRatingData
+        let giftData = try? JSONEncoder().encode(gift)
+        var row = AorusStoredStarsTransaction(
+            id: "stx" + Data((0..<112).map { _ in UInt8.random(in: 0...255) }).base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: ""),
+            amount: amount,
+            date: Int32(Date().timeIntervalSince1970),
+            accountPeerId: accountPeerId.toInt64(),
+            peerId: peerId.toInt64(),
+            giftData: giftData,
+            premiumMonths: nil,
+            text: "",
+            isResale: false,
+            isUpgrade: false
+        )
+        row.isGiftConversion = true
+        var rows = storedTransactions()
+        rows.insert(row, at: 0)
+        persistTransactions(rows)
+        purchaseLock.unlock()
+        NotificationCenter.default.post(name: changedNotification, object: nil)
+    }
+
     /// Credit and receipt are persisted under the same balance/purchase locks. Overflow
     /// rejects the purchase instead of reporting success for fewer stars than the selected lot.
     @discardableResult
@@ -12781,12 +12982,14 @@ public enum AorusFakeStarsStore {
     public static func nativeTransactions(accountPeerId: PeerId, mode: StarsTransactionsContext.Mode, transaction: Transaction) -> [StarsContext.State.Transaction] {
         return storedTransactions().filter { stored in
             guard stored.accountPeerId == accountPeerId.toInt64() else { return false }
+            let isIncoming = stored.isTopUp == true || stored.isGiftConversion == true
             switch mode {
             case .all: return true
-            case .incoming: return stored.isTopUp == true
-            case .outgoing: return stored.isTopUp != true
+            case .incoming: return isIncoming
+            case .outgoing: return !isIncoming
             }
         }.compactMap { stored -> StarsContext.State.Transaction? in
+            let isIncoming = stored.isTopUp == true || stored.isGiftConversion == true
             let peer: StarsContext.State.Transaction.Peer
             if stored.isTopUp == true {
                 peer = .appStore
@@ -12801,10 +13004,18 @@ public enum AorusFakeStarsStore {
             var flags: StarsContext.State.Transaction.Flags = []
             if gift != nil { flags.insert(.isGift) }
             if stored.isResale { flags.insert(.isStarGiftResale) }
+            if stored.isUpgrade == true { flags.insert(.isStarGiftUpgrade) }
+            if stored.isPaidMessage == true { flags.insert(.isPaidMessage) }
+            let paidMsgId: MessageId?
+            if let p = stored.paidMessagePeerId, let ns = stored.paidMessageNamespace, let lid = stored.paidMessageLocalId {
+                paidMsgId = MessageId(peerId: PeerId(p), namespace: ns, id: lid)
+            } else {
+                paidMsgId = nil
+            }
             return StarsContext.State.Transaction(
                 flags: flags,
                 id: stored.id,
-                count: CurrencyAmount(amount: StarsAmount(value: stored.isTopUp == true ? stored.amount : -stored.amount, nanos: 0), currency: .stars),
+                count: CurrencyAmount(amount: StarsAmount(value: isIncoming ? stored.amount : -stored.amount, nanos: 0), currency: .stars),
                 date: stored.date,
                 peer: peer,
                 title: stored.isStarsGift == true ? stored.title : nil,
@@ -12812,7 +13023,7 @@ public enum AorusFakeStarsStore {
                 photo: nil,
                 transactionDate: stored.date,
                 transactionUrl: nil,
-                paidMessageId: nil,
+                paidMessageId: paidMsgId,
                 giveawayMessageId: nil,
                 media: [],
                 subscriptionPeriod: nil,
@@ -12821,7 +13032,7 @@ public enum AorusFakeStarsStore {
                 starrefCommissionPermille: nil,
                 starrefPeerId: nil,
                 starrefAmount: nil,
-                paidMessageCount: nil,
+                paidMessageCount: stored.isPaidMessage == true ? (stored.paidMessageCount ?? 1) : nil,
                 premiumGiftMonths: stored.premiumMonths,
                 adsProceedsFromDate: nil,
                 adsProceedsToDate: nil
@@ -12945,7 +13156,7 @@ extension AorusFakeGiftsStore {
     /// What the chat shows once a gift bought for oneself is upgraded, as Telegram shows it: a
     /// card for the collectible, and the card of the gift it was marked upgraded and pointing
     /// at the new one. A gift with no card of its own in Saved Messages is left as it is.
-    static func recordLocalUpgrade(account: Account, stored: AorusStoredGift, generic: StarGift.Gift, unique: StarGift.UniqueGift) {
+    static func recordLocalUpgrade(account: Account, stored: AorusStoredGift, generic: StarGift.Gift, unique: StarGift.UniqueGift, keepOriginalInfo: Bool = true) {
         let accountPeerId = account.peerId
         guard stored.ownerPeerId == 0, stored.purchasedLocally, stored.referencePeerId == accountPeerId.toInt64() else { return }
         let instanceId = stored.instanceId
@@ -12965,9 +13176,15 @@ extension AorusFakeGiftsStore {
                           value.id == generic.id else { continue }
                     if savedId == instanceId || (savedId == nil && message.timestamp == purchaseDate) {
                         original = message
-                        originalGiftText = text
-                        originalGiftEntities = entities
-                        originalGiftNameHidden = nameHidden
+                        if keepOriginalInfo {
+                            originalGiftText = text
+                            originalGiftEntities = entities
+                            originalGiftNameHidden = nameHidden
+                        } else {
+                            originalGiftText = nil
+                            originalGiftEntities = nil
+                            originalGiftNameHidden = true
+                        }
                         return false
                     }
                 }
@@ -13066,7 +13283,7 @@ extension AorusFakeGiftsStore {
                   let value = AorusFakeGiftsStore.wrapper(for: upgraded) else {
                 return .fail(.generic)
             }
-            AorusFakeGiftsStore.recordLocalUpgrade(account: account, stored: stored, generic: generic, unique: unique)
+            AorusFakeGiftsStore.recordLocalUpgrade(account: account, stored: stored, generic: generic, unique: unique, keepOriginalInfo: keepOriginalInfo)
             return .single(value)
         }
     }
@@ -13551,7 +13768,7 @@ def patch_fake_gifts(tg: Path) -> None:
             # with no limit at all; `aorusPinLocalGift` reads the list and the limit the way the
             # profile does and answers a full list with the same sheet.
             pin_injection = (
-                "                if AorusFakeGiftsStore.contains(arguments.gift, reference: arguments.reference) {\n"
+                "                if AorusFakeGiftsStore.isEnabled, case .unique = arguments.gift, AorusFakeGiftsStore.contains(arguments.gift, reference: arguments.reference) {\n"
                 "                    let aorusPinned = AorusFakeGiftsStore.isPinned(arguments.gift, reference: arguments.reference)\n"
                 "                    items.append(.action(ContextMenuActionItem(text: aorusPinned ? strings.PeerInfo_Gifts_Context_Unpin : strings.PeerInfo_Gifts_Context_Pin, icon: { theme in\n"
                 "                        return generateTintedImage(image: UIImage(bundleImageName: aorusPinned ? \"Chat/Context Menu/Unpin\" : \"Chat/Context Menu/Pin\"), color: theme.contextMenu.primaryColor)\n"
@@ -13589,7 +13806,14 @@ def patch_fake_gifts(tg: Path) -> None:
             )
             share_injection = share_anchor + (
                 "                let aorusGiftIsRu = presentationData.strings.baseLanguageCode == \"ru\" || presentationData.strings.baseLanguageCode.hasPrefix(\"ru\")\n"
-                "                if !AorusFakeGiftsStore.contains(arguments.gift, reference: arguments.reference) {\n"
+                "                let aorusIsAlreadyOwnRealGift: Bool\n"
+                "                switch arguments.gift {\n"
+                "                case let .unique(aorusOwnedUnique):\n"
+                "                    aorusIsAlreadyOwnRealGift = aorusOwnedUnique.owner?.peerId == self.context.account.peerId || arguments.peerId == self.context.account.peerId\n"
+                "                case .generic:\n"
+                "                    aorusIsAlreadyOwnRealGift = arguments.peerId == self.context.account.peerId\n"
+                "                }\n"
+                "                if !aorusIsAlreadyOwnRealGift, !AorusFakeGiftsStore.contains(arguments.gift, reference: arguments.reference) {\n"
                 "                    var aorusGiftFile: TelegramMediaFile?\n"
                 "                    switch arguments.gift {\n"
                 "                    case let .unique(aorusUnique):\n"
@@ -13653,7 +13877,7 @@ def patch_fake_gifts(tg: Path) -> None:
             #     condition and renders a second, dead "Pin/Unpin" (it talks to the server)
             #     above our working one. Skip it when the gift is one of ours.
             native_pin_old = "                if let reference = arguments.reference, case .unique = arguments.gift, let togglePinnedToTop = controller.togglePinnedToTop, let pinnedToTop = arguments.pinnedToTop {\n"
-            native_pin_new = "                if let reference = arguments.reference, case .unique = arguments.gift, let togglePinnedToTop = controller.togglePinnedToTop, let pinnedToTop = arguments.pinnedToTop, !AorusFakeGiftsStore.contains(arguments.gift) {\n"
+            native_pin_new = "                if let reference = arguments.reference, case .unique = arguments.gift, let togglePinnedToTop = controller.togglePinnedToTop, let pinnedToTop = arguments.pinnedToTop, !AorusFakeGiftsStore.contains(arguments.gift, reference: arguments.reference) {\n"
             if native_pin_old in t:
                 t = t.replace(native_pin_old, native_pin_new, 1)
             else:
@@ -14193,8 +14417,9 @@ def patch_fake_gifts(tg: Path) -> None:
                 "            if self.peerId == self.context.account.peerId, AorusFakeGiftsStore.isEnabled {\n"
                 "                aorusOwnGifts = AorusFakeGiftsStore.ownProfileGifts().compactMap { AorusFakeGiftsStore.wrapper(for: $0) }\n"
                 "            }\n"
-                "            if let state = profileGifts.currentState {\n"
-                "                for gift in (aorusOwnGifts + state.gifts) {\n"
+                "            let aorusAllGifts = aorusOwnGifts + (profileGifts.currentState?.gifts ?? [])\n"
+                "            if !aorusAllGifts.isEmpty {\n"
+                "                for gift in aorusAllGifts {\n"
             )
             if anchor in t:
                 t = t.replace(anchor, injection, 1)
@@ -14639,7 +14864,7 @@ def patch_fake_gifts(tg: Path) -> None:
             "                        let context = self.context\n"
             "                        " + context_transfer_marker + "\n"
             "                        if let reference = gift.reference, AorusFakeGiftsStore.contains(reference: reference) {\n"
-            "                            let aorusPicker = context.sharedContext.makePeerSelectionController(PeerSelectionControllerParams(context: context, title: aorusL(\"" + ru_transfer_title + "\", \"Transfer Gift\")))\n"
+            "                            let aorusPicker = context.sharedContext.makePeerSelectionController(PeerSelectionControllerParams(context: context, filter: [.onlyWriteable, .excludeDisabled, .excludeSavedMessages, .excludeGroups, .excludeChannels, .excludeSecretChats, .excludeBots], title: aorusL(\"" + ru_transfer_title + "\", \"Transfer Gift\")))\n"
             "                            aorusPicker.peerSelected = { [weak aorusPicker] peer, _ in\n"
             "                                guard AorusFakeGiftsStore.transfer(reference: reference, gift: gift.gift, account: context.account, recipientPeerId: peer.id) else { return }\n"
             "                                let text = aorusL(\"" + ru_transferred + "\", \"Gift transferred\")\n"
@@ -14905,6 +15130,9 @@ def patch_fake_stars(tg: Path) -> None:
         "\n"
         "        self.aorusFakeStarsObserver = NotificationCenter.default.addObserver(forName: AorusFakeStarsStore.changedNotification, object: nil, queue: .main) { [weak self] _ in\n"
         "            guard let self, !self.ton else { return }\n"
+        "            if !AorusFakeStarsStore.isEnabled, let state = self._state {\n"
+        "                self.updateState(StarsContext.State(flags: [], balance: .zero, subscriptions: state.subscriptions, canLoadMoreSubscriptions: state.canLoadMoreSubscriptions, transactions: [], canLoadMoreTransactions: false, isLoading: true))\n"
+        "            }\n"
         "            // Refetch the first native page so both balance and persisted local\n"
         "            // purchase history are rebuilt from the same source of truth.\n"
         "            self.load(force: true)\n"
@@ -15137,9 +15365,19 @@ def patch_fake_stars_purchases(tg: Path) -> None:
             "            // AorusGram: local-only collectible purchase. TON and real\n"
             "            // Stars purchases remain unchanged.\n"
             "            if AorusFakeStarsStore.isEnabled, finalPrice.currency == .stars {\n"
-            "                guard AorusFakeStarsStore.spend(finalPrice.amount.value) else {\n"
+            "                guard !AorusFakeGiftsStore.hasLocalCollectible(uniqueGift, accountPeerId: context.account.peerId, ownerPeerId: recipientPeerId) else {\n"
+            "                    beforeCompletion()\n"
             "                    updateProgress(false)\n"
             "                    HapticFeedback().error()\n"
+            "                    getController()?.present(textAlertController(context: context, title: nil, text: presentationData.strings.Gift_Buy_ErrorUnknown, actions: [TextAlertAction(type: .defaultAction, title: presentationData.strings.Common_OK, action: {})]), in: .window(.root))\n"
+            "                    return\n"
+            "                }\n"
+            "                guard AorusFakeStarsStore.spend(finalPrice.amount.value) else {\n"
+            "                    beforeCompletion()\n"
+            "                    updateProgress(false)\n"
+            "                    HapticFeedback().error()\n"
+            "                    let needed = max(1, finalPrice.amount.value - AorusFakeStarsStore.amount)\n"
+            "                    getController()?.present(textAlertController(context: context, title: presentationData.strings.Stars_Purchase_StarsNeeded(Int32(clamping: needed)), text: presentationData.strings.Gift_Buy_ErrorUnknown, actions: [TextAlertAction(type: .defaultAction, title: presentationData.strings.Common_OK, action: {})]), in: .window(.root))\n"
             "                    return\n"
             "                }\n"
             "                AorusFakeGiftsStore.recordLocalGiftMessage(account: context.account, recipientPeerId: recipientPeerId, gift: .unique(uniqueGift), stars: finalPrice.amount.value, text: message.text ?? \"\", entities: message.entities ?? [], hideName: message.hideName)\n"
@@ -16724,6 +16962,48 @@ public enum AorusPremiumEmojiGuard {
             return message
         }
     }
+
+    public static func stripEntities(_ entities: TextEntitiesMessageAttribute?, inlineStickers: [MediaId: Media], isAccountPremium: Bool, allowedPackId: Int64?) -> (TextEntitiesMessageAttribute?, [MediaId: Media]) {
+        if isAccountPremium {
+            return (entities, inlineStickers)
+        }
+        guard let textEntities = entities else {
+            return (entities, inlineStickers)
+        }
+        var hasCustomEmoji = false
+        for entity in textEntities.entities {
+            if case .CustomEmoji = entity.type {
+                hasCustomEmoji = true
+                break
+            }
+        }
+        guard hasCustomEmoji else {
+            return (entities, inlineStickers)
+        }
+        var removedFileIds = Set<Int64>()
+        var keptEntities: [MessageTextEntity] = []
+        keptEntities.reserveCapacity(textEntities.entities.count)
+        for entity in textEntities.entities {
+            if case let .CustomEmoji(stickerPack, fileId) = entity.type {
+                var allowed = false
+                if let allowedPackId = allowedPackId, let stickerPack = stickerPack, case let .id(packId, _) = stickerPack, packId == allowedPackId {
+                    allowed = true
+                }
+                if allowed {
+                    keptEntities.append(entity)
+                } else {
+                    removedFileIds.insert(fileId)
+                }
+            } else {
+                keptEntities.append(entity)
+            }
+        }
+        var updatedInlineStickers = inlineStickers
+        for fileId in removedFileIds {
+            updatedInlineStickers.removeValue(forKey: MediaId(namespace: Namespaces.Media.CloudFile, id: fileId))
+        }
+        return (TextEntitiesMessageAttribute(entities: keptEntities), updatedInlineStickers)
+    }
 }
 
 // AorusGram: forward from copy-protected chats as a NEW message.
@@ -16970,8 +17250,8 @@ def patch_anti_search(tg: Path) -> None:
             if let user = transaction.getPeer(peerId) as? TelegramUser, user.botInfo != nil {
                 aorusIsBotChat = true
             }
-            var aorusIsPremium = false
-            if let accountUser = transaction.getPeer(account.peerId) as? TelegramUser, accountUser.flags.contains(.isPremium) {
+            var aorusIsPremium = (peerId == account.peerId)
+            if !aorusIsPremium, let accountUser = transaction.getPeer(account.peerId) as? TelegramUser, accountUser.flags.contains(.isPremium) {
                 aorusIsPremium = true
             }
             var aorusAllowedPackId: Int64?
@@ -17008,19 +17288,30 @@ def patch_anti_search(tg: Path) -> None:
     if edit.is_file():
         t = edit.read_text(encoding="utf-8")
         edit_function = """func _internal_requestEditMessage(account: Account, messageId: MessageId, text: String, media: RequestEditMessageMedia, entities: TextEntitiesMessageAttribute?, richText: RichTextMessageAttribute?, inlineStickers: [MediaId: Media], webpagePreviewAttribute: WebpagePreviewMessageAttribute?, disableUrlPreview: Bool, scheduleInfoAttribute: OutgoingScheduleInfoMessageAttribute?, invertMediaAttribute: InvertMediaMessageAttribute?) -> Signal<RequestEditMessageResult, RequestEditMessageError> {
-    if !AorusAntiSearchStore.isEnabled {
+    let aorusHasCustomEmoji = entities?.entities.contains(where: { if case .CustomEmoji = $0.type { return true }; return false }) ?? false
+    if !AorusAntiSearchStore.isEnabled && !aorusHasCustomEmoji {
         return requestEditMessage(accountPeerId: account.peerId, postbox: account.postbox, network: account.network, stateManager: account.stateManager, transformOutgoingMessageMedia: account.transformOutgoingMessageMedia, messageMediaPreuploadManager: account.messageMediaPreuploadManager, mediaReferenceRevalidationContext: account.mediaReferenceRevalidationContext, messageId: messageId, text: text, media: media, entities: entities, richText: richText, inlineStickers: inlineStickers, webpagePreviewAttribute: webpagePreviewAttribute, disableUrlPreview: disableUrlPreview, scheduleInfoAttribute: scheduleInfoAttribute, invertMediaAttribute: invertMediaAttribute)
     }
-    return account.postbox.transaction { transaction -> Bool in
+    return account.postbox.transaction { transaction -> (Bool, Bool, Int64?) in
+        var aorusIsBotChat = false
         if let user = transaction.getPeer(messageId.peerId) as? TelegramUser, user.botInfo != nil {
-            return true
+            aorusIsBotChat = true
         }
-        return false
+        var aorusIsPremium = (messageId.peerId == account.peerId)
+        if !aorusIsPremium, let accountUser = transaction.getPeer(account.peerId) as? TelegramUser, accountUser.flags.contains(.isPremium) {
+            aorusIsPremium = true
+        }
+        var aorusAllowedPackId: Int64?
+        if let cachedData = transaction.getPeerCachedData(peerId: messageId.peerId) as? CachedChannelData, let emojiPack = cachedData.emojiPack {
+            aorusAllowedPackId = emojiPack.id.id
+        }
+        return (aorusIsBotChat, aorusIsPremium, aorusAllowedPackId)
     }
     |> castError(RequestEditMessageError.self)
-    |> mapToSignal { aorusIsBotChat -> Signal<RequestEditMessageResult, RequestEditMessageError> in
-        let normalizedText = aorusIsBotChat ? text : AorusAntiSearch.normalizeText(text, entities: entities?.entities ?? [])
-        return requestEditMessage(accountPeerId: account.peerId, postbox: account.postbox, network: account.network, stateManager: account.stateManager, transformOutgoingMessageMedia: account.transformOutgoingMessageMedia, messageMediaPreuploadManager: account.messageMediaPreuploadManager, mediaReferenceRevalidationContext: account.mediaReferenceRevalidationContext, messageId: messageId, text: normalizedText, media: media, entities: entities, richText: richText, inlineStickers: inlineStickers, webpagePreviewAttribute: webpagePreviewAttribute, disableUrlPreview: disableUrlPreview, scheduleInfoAttribute: scheduleInfoAttribute, invertMediaAttribute: invertMediaAttribute)
+    |> mapToSignal { aorusIsBotChat, aorusIsPremium, aorusAllowedPackId -> Signal<RequestEditMessageResult, RequestEditMessageError> in
+        let (safeEntities, safeInlineStickers) = AorusPremiumEmojiGuard.stripEntities(entities, inlineStickers: inlineStickers, isAccountPremium: aorusIsPremium, allowedPackId: aorusAllowedPackId)
+        let normalizedText = (!AorusAntiSearchStore.isEnabled || aorusIsBotChat) ? text : AorusAntiSearch.normalizeText(text, entities: safeEntities?.entities ?? [])
+        return requestEditMessage(accountPeerId: account.peerId, postbox: account.postbox, network: account.network, stateManager: account.stateManager, transformOutgoingMessageMedia: account.transformOutgoingMessageMedia, messageMediaPreuploadManager: account.messageMediaPreuploadManager, mediaReferenceRevalidationContext: account.mediaReferenceRevalidationContext, messageId: messageId, text: normalizedText, media: media, entities: safeEntities, richText: richText, inlineStickers: safeInlineStickers, webpagePreviewAttribute: webpagePreviewAttribute, disableUrlPreview: disableUrlPreview, scheduleInfoAttribute: scheduleInfoAttribute, invertMediaAttribute: invertMediaAttribute)
     }
 }
 """
@@ -33610,6 +33901,8 @@ def main() -> None:
     patch_account_import(tg)
     from aorus_local_stars_state import patch as patch_local_stars_state
     patch_local_stars_state(tg)
+    from aorus_paid_messages import patch as patch_paid_messages
+    patch_paid_messages(tg)
     patch_stars_purchase_redirects(tg)
     patch_anti_search(tg)
     patch_wallpaper_remove_footer(tg)

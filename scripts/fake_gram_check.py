@@ -11,6 +11,7 @@ STUBS = r'''
 import Foundation
 let testDefaults = UserDefaults(suiteName: "AorusGramTests-" + UUID().uuidString)!
 public struct PeerId: Equatable { let value: Int64; init(_ value: Int64) { self.value = value }; public func toInt64() -> Int64 { value } }
+public struct MessageId: Equatable { public let peerId: PeerId; public let namespace: Int32; public let id: Int32; public init(peerId: PeerId, namespace: Int32, id: Int32) { self.peerId = peerId; self.namespace = namespace; self.id = id } }
 public struct TestPeer { let id: PeerId }
 public struct EnginePeer { let peer: TestPeer; init(_ peer: TestPeer) { self.peer = peer } }
 public final class Transaction { public func getPeer(_ id: PeerId) -> TestPeer? { TestPeer(id: id) } }
@@ -24,8 +25,8 @@ public struct StarsRevenueStats {
     let topHoursGraph: Graph?; let revenueGraph: Graph; let balances: Balances; let usdRate: Double
 }
 public enum StarsContext { public enum State { public struct Transaction {
-    public struct Flags: OptionSet { public let rawValue: Int; public init(rawValue: Int) { self.rawValue = rawValue }; static let isGift = Flags(rawValue: 1); static let isStarGiftResale = Flags(rawValue: 2) }
-    let flags: Flags; let id: String; let count: CurrencyAmount; let date: Int32; let peer: Peer; let title: String?; let description: String?; let photo: Any?; let transactionDate: Int32?; let transactionUrl: String?; let paidMessageId: Any?; let giveawayMessageId: Any?; let media: [Any]; let subscriptionPeriod: Int32?; let starGift: StarGift?; let floodskipNumber: Int32?; let starrefCommissionPermille: Int32?; let starrefPeerId: PeerId?; let starrefAmount: StarsAmount?; let paidMessageCount: Int32?; let premiumGiftMonths: Int32?; let adsProceedsFromDate: Int32?; let adsProceedsToDate: Int32?
+    public struct Flags: OptionSet { public let rawValue: Int; public init(rawValue: Int) { self.rawValue = rawValue }; static let isGift = Flags(rawValue: 1); static let isStarGiftResale = Flags(rawValue: 2); static let isStarGiftUpgrade = Flags(rawValue: 64); static let isPaidMessage = Flags(rawValue: 128) }
+    let flags: Flags; let id: String; let count: CurrencyAmount; let date: Int32; let peer: Peer; let title: String?; let description: String?; let photo: Any?; let transactionDate: Int32?; let transactionUrl: String?; let paidMessageId: MessageId?; let giveawayMessageId: Any?; let media: [Any]; let subscriptionPeriod: Int32?; let starGift: StarGift?; let floodskipNumber: Int32?; let starrefCommissionPermille: Int32?; let starrefPeerId: PeerId?; let starrefAmount: StarsAmount?; let paidMessageCount: Int32?; let premiumGiftMonths: Int32?; let adsProceedsFromDate: Int32?; let adsProceedsToDate: Int32?
     public enum Peer { case peer(EnginePeer) }
 } } }
 '''

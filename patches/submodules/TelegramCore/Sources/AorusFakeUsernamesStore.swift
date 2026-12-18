@@ -1,4 +1,7 @@
 import Foundation
+#if os(iOS) && canImport(Security)
+import Security
+#endif
 
 /// Account-scoped, local presentation data. Never written to Telegram's peer table.
 public enum AorusFakeUsernamesStore {
@@ -8,6 +11,7 @@ public enum AorusFakeUsernamesStore {
     public static let maximumCount = 10
     private static let lock = NSRecursiveLock()
     private static let key = "aorusgram_fake_usernames_v1_"
+    private static let keychainService = "aorusgram.fakeusernames"
     private static var cache: [Int64: State] = [:]
 
     public struct Entry: Codable, Equatable {
@@ -48,10 +52,47 @@ public enum AorusFakeUsernamesStore {
         return nil
     }
 
+    private static func keychainGet(_ account: Int64) -> Data? {
+        #if os(iOS) && canImport(Security)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: String(account),
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
+        return result as? Data
+        #else
+        return nil
+        #endif
+    }
+
+    private static func keychainSet(_ data: Data, account: Int64) {
+        #if os(iOS) && canImport(Security)
+        let base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: String(account)
+        ]
+        SecItemDelete(base as CFDictionary)
+        var add = base
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(add as CFDictionary, nil)
+        #endif
+    }
+
     private static func read(_ account: Int64) -> State {
         if let value = cache[account] { return value }
-        let value = UserDefaults.standard.data(forKey: key + String(account))
-            .flatMap { try? JSONDecoder().decode(State.self, from: $0) } ?? State()
+        let defaultsKey = key + String(account)
+        var data = UserDefaults.standard.data(forKey: defaultsKey)
+        if data == nil, let restored = keychainGet(account) {
+            UserDefaults.standard.set(restored, forKey: defaultsKey)
+            data = restored
+        }
+        let value = data.flatMap { try? JSONDecoder().decode(State.self, from: $0) } ?? State()
         cache[account] = value
         return value
     }
@@ -60,6 +101,7 @@ public enum AorusFakeUsernamesStore {
         guard let data = try? JSONEncoder().encode(value) else { return }
         cache[account] = value
         UserDefaults.standard.set(data, forKey: key + String(account))
+        keychainSet(data, account: account)
     }
 
     private static func notify(_ account: Int64) {

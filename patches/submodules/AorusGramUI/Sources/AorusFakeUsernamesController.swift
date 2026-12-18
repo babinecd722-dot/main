@@ -59,7 +59,7 @@ private func usernameError(_ error: AorusFakeUsernamesStore.Failure, strings: Pr
 
 private func usernameToast(_ text: String, context: AccountContext, controller: ViewController?) {
     let data = context.sharedContext.currentPresentationData.with { $0 }
-    controller?.present(UndoOverlayController(presentationData: data, content: .info(title: nil, text: text, timeout: nil, customUndoText: nil), elevatedLayout: false, animateInAsReplacement: false, action: { _ in false }), in: .current)
+    controller?.present(UndoOverlayController(presentationData: data, content: .info(title: nil, text: text, timeout: nil, customUndoText: nil), elevatedLayout: false, animateInAsReplacement: false, action: { _ in false }), in: .window(.root))
 }
 
 private final class UsernameArguments {
@@ -106,7 +106,7 @@ private struct UsernameListEntry: ItemListNodeEntry {
         case let .toggle(title, value):
             return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: title, value: value, sectionId: section, style: .blocks, updated: args.toggle)
         case let .input(placeholder, text, price):
-            return ItemListSingleLineInputItem(presentationData: presentationData, systemStyle: .glass, title: NSAttributedString(string: ""), text: text, placeholder: placeholder, label: price ? "GRAM" : nil, type: price ? .decimal : .regular(capitalization: false, autocorrection: false), returnKeyType: .done, sectionId: section, textUpdated: args.input, updatedFocus: { focused in
+            return ItemListSingleLineInputItem(presentationData: presentationData, systemStyle: .glass, title: NSAttributedString(string: ""), text: text, placeholder: placeholder, label: price ? "TON" : nil, type: price ? .decimal : .regular(capitalization: false, autocorrection: false), returnKeyType: .done, sectionId: section, textUpdated: args.input, updatedFocus: { focused in
                 if !focused { args.inputEnded?() }
             }, action: args.submit)
         case let .button(title):
@@ -166,7 +166,12 @@ public func aorusFakeUsernamesController(context: AccountContext) -> ViewControl
                 existing: currentPeer.usernames.map { $0.username } + [currentPeer.addressName].compactMap { $0 },
                 activeCollectibleCount: currentPeer.usernames.filter { $0.isActive && !$0.flags.contains(.isEditable) }.count)
             if let error { usernameToast(usernameError(error, strings: context.sharedContext.currentPresentationData.with { $0 }.strings), context: context, controller: weakController) }
-            else { update { if $0.draft == draft { $0.draft = "" }; $0.store = AorusFakeUsernamesStore.state(account: account) } }
+            else {
+                if !AorusFakeUsernamesStore.state(account: account).enabled {
+                    AorusFakeUsernamesStore.setEnabled(true, account: account)
+                }
+                update { if $0.draft == draft { $0.draft = "" }; $0.store = AorusFakeUsernamesStore.state(account: account) }
+            }
         }))
     }, open: { name in
         weakController?.push(aorusFakeUsernamePriceController(context: context, username: name))
@@ -184,8 +189,10 @@ public func aorusFakeUsernamesController(context: AccountContext) -> ViewControl
         row("info", 0, .info(aorusL("Коллекционные юзернеймы и цены отображаются только у вас. Настоящие имена и права владения не изменяются.", "Collectible usernames and prices are visible only to you. Real usernames and ownership remain unchanged.")))
         row("input", 1, .input("@username", value.draft, false))
         row("add", 1, .button(aorusL("Добавить", "Add")))
-        row("list", 2, .header(aorusL("ЮЗЕРНЕЙМ", "USERNAME")))
-        for item in value.store.entries { row("name:" + item.username, 2, .username(item.username)) }
+        if !value.store.entries.isEmpty {
+            row("list", 2, .header(aorusL("ЮЗЕРНЕЙМ", "USERNAME")))
+            for item in value.store.entries { row("name:" + item.username, 2, .username(item.username)) }
+        }
         let title = aorusL("Фейковые юзернеймы", "Fake usernames")
         return (ItemListControllerState(presentationData: ItemListPresentationData(data), title: .text(title), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: data.strings.Common_Back)),
             (ItemListNodeState(presentationData: ItemListPresentationData(data), entries: entries, style: .blocks, animateChanges: true), args))
@@ -203,6 +210,12 @@ private func aorusFakeUsernamePriceController(context: AccountContext, username:
     let state = Atomic(value: initial)
     let promise = ValuePromise(initial, ignoreRepeated: true)
     weak var weakController: ItemListController?
+    let observer = NotificationCenter.default.addObserver(forName: AorusFakeUsernamesStore.changedNotification, object: nil, queue: .main) { notification in
+        guard (notification.object as? NSNumber)?.int64Value == account else { return }
+        if !AorusFakeUsernamesStore.state(account: account).entries.contains(where: { $0.username == username }) {
+            _ = weakController?.navigationController?.popViewController(animated: true)
+        }
+    }
     let finishInput: () -> Void = {
         let text = state.with { $0 }.trimmingCharacters(in: .whitespacesAndNewlines)
         let saved = AorusFakeUsernamesStore.state(account: account).entries.first { $0.username == username }
@@ -235,11 +248,14 @@ private func aorusFakeUsernamePriceController(context: AccountContext, username:
         let theme = data.theme
         let entries: [UsernameListEntry] = [
             UsernameListEntry(stableId: "priceHeader", order: 0, section: 0, theme: theme, content: .header(aorusL("ЦЕНА", "PRICE"))),
-            UsernameListEntry(stableId: "priceInput", order: 1, section: 0, theme: theme, content: .input("GRAM", text, true)),
+            UsernameListEntry(stableId: "priceInput", order: 1, section: 0, theme: theme, content: .input("TON", text, true)),
             UsernameListEntry(stableId: "delete", order: 3, section: 1, theme: theme, content: .delete(aorusL("Удалить юзернейм", "Delete username"), username))
         ]
         return (ItemListControllerState(presentationData: ItemListPresentationData(data), title: .text("@" + username), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: data.strings.Common_Back)),
             (ItemListNodeState(presentationData: ItemListPresentationData(data), entries: entries, style: .blocks, animateChanges: true), args))
+    }
+    |> afterDisposed {
+        NotificationCenter.default.removeObserver(observer)
     }
     let controller = UsernameListController(context: context, state: signal)
     weakController = controller

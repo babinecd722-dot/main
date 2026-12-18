@@ -193,7 +193,13 @@ public func aorusFakeGiftManageController(context: AccountContext, stored: Aorus
     // Persist edits while preserving the gift's pin / worn / pin-order / resale / media
     // state, which this screen does not edit (rebuilding the whole struct from scratch
     // would reset them).
+    var pendingCommentWork: DispatchWorkItem?
+    var commentDirty = false
+
     let persist: () -> Void = {
+        pendingCommentWork?.cancel()
+        pendingCommentWork = nil
+        commentDirty = false
         let current = stateValue.with { $0 }
         // Start from the freshest stored copy so collection membership changed natively
         // (from the profile's collection tabs) while this screen is open is preserved —
@@ -205,6 +211,16 @@ public func aorusFakeGiftManageController(context: AccountContext, stored: Aorus
         updated.showInProfile = current.showInProfile
         AorusFakeGiftsStore.update(updated)
         onChanged()
+    }
+
+    let scheduleCommentPersist: () -> Void = {
+        commentDirty = true
+        pendingCommentWork?.cancel()
+        let work = DispatchWorkItem {
+            persist()
+        }
+        pendingCommentWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
 
     let resolveName: (Int64) -> Void = { peerId in
@@ -289,7 +305,7 @@ public func aorusFakeGiftManageController(context: AccountContext, stored: Aorus
                 next.comment = value
                 return next
             }
-            persist()
+            scheduleCommentPersist()
         },
         setShowInProfile: { value in
             updateState { current in
@@ -300,6 +316,9 @@ public func aorusFakeGiftManageController(context: AccountContext, stored: Aorus
             persist()
         },
         delete: {
+            pendingCommentWork?.cancel()
+            pendingCommentWork = nil
+            commentDirty = false
             AorusFakeGiftsStore.remove(instanceId: giftInstanceId)
             onChanged()
             if let navigationController = weakController?.navigationController as? NavigationController {
@@ -330,6 +349,13 @@ public func aorusFakeGiftManageController(context: AccountContext, stored: Aorus
             return (controllerState, (listState, arguments))
         }
         |> afterDisposed {
+            if commentDirty {
+                DispatchQueue.main.async {
+                    if commentDirty {
+                        persist()
+                    }
+                }
+            }
             actionsDisposable.dispose()
         }
 

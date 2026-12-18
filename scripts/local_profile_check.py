@@ -38,6 +38,7 @@ enum AorusFakeStarsStore {
     private static func aorusKeychainSet(_ data: Data, account: String) { mirror = data }
     static var localRatingData: Data?
     static func saveLocalRatingData(_ data: Data) { localRatingData = data }
+    static func recordGiftConversion(accountPeerId: PeerId, peerId: PeerId, amount: Int64, gift: StarGift) {}
     BALANCE_FUNCTIONS
 }
 enum StarGift { struct Gift { let price: Int64; let convertStars: Int64 }; case generic(Gift), unique }
