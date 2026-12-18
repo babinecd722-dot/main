@@ -210,12 +210,6 @@ private func aorusFakeUsernamePriceController(context: AccountContext, username:
     let state = Atomic(value: initial)
     let promise = ValuePromise(initial, ignoreRepeated: true)
     weak var weakController: ItemListController?
-    let observer = NotificationCenter.default.addObserver(forName: AorusFakeUsernamesStore.changedNotification, object: nil, queue: .main) { notification in
-        guard (notification.object as? NSNumber)?.int64Value == account else { return }
-        if !AorusFakeUsernamesStore.state(account: account).entries.contains(where: { $0.username == username }) {
-            _ = weakController?.navigationController?.popViewController(animated: true)
-        }
-    }
     let finishInput: () -> Void = {
         let text = state.with { $0 }.trimmingCharacters(in: .whitespacesAndNewlines)
         let saved = AorusFakeUsernamesStore.state(account: account).entries.first { $0.username == username }
@@ -254,10 +248,16 @@ private func aorusFakeUsernamePriceController(context: AccountContext, username:
         return (ItemListControllerState(presentationData: ItemListPresentationData(data), title: .text("@" + username), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: data.strings.Common_Back)),
             (ItemListNodeState(presentationData: ItemListPresentationData(data), entries: entries, style: .blocks, animateChanges: true), args))
     }
-    |> afterDisposed {
+    let observer = NotificationCenter.default.addObserver(forName: AorusFakeUsernamesStore.changedNotification, object: nil, queue: .main) { notification in
+        guard (notification.object as? NSNumber)?.int64Value == account else { return }
+        if !AorusFakeUsernamesStore.state(account: account).entries.contains(where: { $0.username == username }) {
+            _ = weakController?.navigationController?.popViewController(animated: true)
+        }
+    }
+    let observedSignal = signal |> afterDisposed {
         NotificationCenter.default.removeObserver(observer)
     }
-    let controller = UsernameListController(context: context, state: signal)
+    let controller = UsernameListController(context: context, state: observedSignal)
     weakController = controller
     return controller
 }

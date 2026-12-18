@@ -47,6 +47,7 @@ public enum State { public struct StarGift: Decodable {
 ''' + block(store, 'public struct AorusStoredGift:') + '''
 public enum AorusFakeStarsStore { static let isEnabled = true }
 public enum AorusFakeGiftsStore {
+    private static let storeLock = NSRecursiveLock()
     static var values: [AorusStoredGift] = []
     public static var isEnabled = true
     static func all() -> [AorusStoredGift] { return values }
