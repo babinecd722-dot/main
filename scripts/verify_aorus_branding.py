@@ -830,7 +830,7 @@ def main() -> None:
             err.append("FakeGifts: edited sender is not reflected by regular gift wrappers")
         if '"savedToProfile": stored.showInProfile' not in fake_store_text:
             err.append("FakeGifts: hidden local gifts do not expose Telegram's native savedToProfile state")
-        if "let ownGifts = all().filter { $0.ownerPeerId == 0 }" not in fake_store_text:
+        if "let ownGifts = all().filter { $0.ownerPeerId == 0 && !$0.convertedLocally }" not in fake_store_text:
             err.append("FakeGifts: hidden own-profile gifts are removed instead of remaining manageable")
         if "if !normalized.showInProfile" not in fake_store_text or "normalized.pinnedToTop = false" not in fake_store_text:
             err.append("FakeGifts: local manager can leave a hidden gift pinned")
@@ -850,7 +850,7 @@ def main() -> None:
         premium_registry = tg / "submodules" / "TelegramCore" / "Sources" / "Utils" / "AorusGramPremium.swift"
         premium_text = premium_registry.read_text(encoding="utf-8")
         required_premium_markers = (
-            "if !AorusFakeGiftsStore.isEnabled, AorusFakeGiftsStore.wornGift() != nil {",
+            "if !AorusFakeGiftsStore.isEnabled && (wornFakeGift || isStoredStatusFromWornGift(rawId)) {",
             "public static func reconcileEmojiStatus(account: Account)",
             # The override exactly as it sits on disk, so a status the account really has can be
             # told apart from ours and is left alone when ours is taken off.
