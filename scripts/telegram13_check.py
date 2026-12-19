@@ -781,6 +781,44 @@ def check_lottie_calls(tg):
     print(f"Telegram 13 Lottie calls passed: {checks} installed constructors")
 
 
+def check_font_mode(tg, swiftc, work):
+    """Exercise the installed Display getters with only the AppBundle callback simulated."""
+    from telegram13_list_check import block
+
+    display = tg / "submodules/Display/Source"
+    font = (display / "Font.swift").read_text().replace("import AorusFeatureAccess\n", "")
+    interface = (display / "AorusMaxInterface.swift").read_text()
+    header = (tg / "submodules/AppBundle/PublicHeaders/AppBundle/AppBundle.h").read_text()
+    if "BOOL aorusMaxInterfaceIsEnabled(void);" not in header:
+        raise RuntimeError("AppBundle does not expose the MAX interface flag")
+    bridge = work / "MaxFontInterface.swift"
+    bridge.write_text("""
+var testMaxMode = false
+func aorusMaxInterfaceIsEnabled() -> Bool { testMaxMode }
+public enum AorusMaxInterface {
+""" + block(interface, "public static var isEnabled: Bool") + """
+}
+""")
+    probe = work / "MaxFontTests.swift"
+    probe.write_text("""
+@main enum MaxFontTests {
+""" + block(font, "private static var isMaxRun: Bool") + """
+    static func main() {
+        for enabled in [false, true, false] {
+            testMaxMode = enabled
+            precondition(isMaxRun == enabled)
+        }
+    }
+}
+""")
+    binary = work / "max-font-tests"
+    subprocess.run([swiftc, "-warnings-as-errors", "-module-cache-path", str(work / "cache"),
+                    str(bridge), str(probe), "-o", str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+    print("Telegram 13 MAX font mode follows the installed Display getter")
+    return font, bridge
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("telegram_source", type=Path)
@@ -826,15 +864,14 @@ def main():
         lottie.write_text(lottie_test_source(args.telegram_source))
         subprocess.run([args.swiftc, "-warnings-as-errors", "-module-cache-path", str(work / "cache"), str(lottie), "-o", str(work / "lottie-tests")], check=True)
         subprocess.run([str(work / "lottie-tests")], check=True)
+        font_source, font_bridge = check_font_mode(args.telegram_source, args.swiftc, work)
         if platform.system() == "Darwin":
             sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
-            # Font.swift reads the MAXimal interface's switch through the licence bridge, as every
-            # AorusGram preference in Display is read: it is checked with that module's source, the
-            # way the tab model is (tab_settings_check.py).
+            # Use the same Display dependency in the full iOS SDK type check.
             font = work / "Font.swift"
-            font.write_text((args.telegram_source / "submodules/Display/Source/Font.swift").read_text().replace("import AorusFeatureAccess\n", ""))
+            font.write_text(font_source)
             access = Path(__file__).resolve().parent.parent / "patches/submodules/AorusFeatureAccess/Sources/AorusProtectedAccess.swift"
-            subprocess.run([args.swiftc, "-typecheck", "-warnings-as-errors", "-module-cache-path", str(work / "cache"), "-sdk", sdk, "-target", "arm64-apple-ios15.0", str(access), str(font)], check=True)
+            subprocess.run([args.swiftc, "-typecheck", "-warnings-as-errors", "-module-cache-path", str(work / "cache"), "-sdk", sdk, "-target", "arm64-apple-ios15.0", str(access), str(font_bridge), str(font)], check=True)
             button = work / "RoundButton.m"
             button.write_text(button_test_source(args.telegram_source))
             subprocess.run(["xcrun", "clang", "-fobjc-arc", "-fsyntax-only", "-Werror", "-Wdeprecated-declarations", "-isysroot", sdk, "-target", "arm64-apple-ios15.0", str(button)], check=True)
