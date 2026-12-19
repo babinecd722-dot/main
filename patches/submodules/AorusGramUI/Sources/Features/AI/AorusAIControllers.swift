@@ -4127,11 +4127,12 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
             self.composer.text = self.dictationDraft()
             self.textViewDidChangeSilently()
             self.dictationBaseText = self.composer.text
+            // A silent run (including a stop during authorization) must never submit a
+            // pre-existing draft or its attachments.
+            let shouldSend = self.dictationSendsWhenFinished && !self.dictationSpokenText.isEmpty
+            self.dictationSendsWhenFinished = false
             self.dictationSpokenText = ""
-            if self.dictationSendsWhenFinished {
-                // Ended with send: what was said goes as it is, the way a typed question
-                // would. Nothing heard sends nothing and leaves the input as it was.
-                self.dictationSendsWhenFinished = false
+            if shouldSend {
                 self.updateComposer()
                 self.send()
             } else {
@@ -4145,10 +4146,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     /// The send button while dictating: ends the run and sends what was heard as soon as
     /// the recogniser hands over its last words.
     private func finishDictationAndSend() {
-        guard dictation.isActive else {
-            send()
-            return
-        }
+        guard dictation.isActive else { return }
         dictationSendsWhenFinished = true
         composer.beginFinishingDictation()
         dictation.stop()

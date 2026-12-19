@@ -165,6 +165,7 @@ FUNCTIONS = ["Pixels", "PixelGrid", "PixelAxes", "PixelStamp", "connectedParts",
              "pixelStamps", "pixelPalette"]
 APP_BUNDLE = """
 import UIKit
+enum AorusMaxInterface { static var isEnabled = false }
 public protocol AppBundleImageResolver: AnyObject {
     func resolveBundleImage(named: String, original: UIImage) -> UIImage?
 }

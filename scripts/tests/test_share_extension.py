@@ -12,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from aorus_share_extension import (
     FILES, SHARE_BODY, SHARE_COORDINATOR, SHARE_SCREEN, patch_build, patch_context, patch_controller,
-    patch_provider, patch_share_body, patch_share_coordinator, patch_share_screen,
+    patch_provider, patch_share_body, patch_share_coordinator, patch_share_screen, patch_video_loading,
 )
 from ipa_check import SHARE_TYPES, application_binaries, share_executable, verify_native_sharing, verify_share_animations
 
@@ -113,6 +113,26 @@ class ShareTests(unittest.TestCase):
         fixture = fixture.replace("// INSERT STATUS HANDLER", block(source, "private func updateExternalStatus("))
         self.run_swift(fixture)
 
+    @unittest.skipUnless(sys.platform == "darwin", "requires Apple UniformTypeIdentifiers")
+    def test_provider_type_priority(self):
+        from telegram13_list_check import block
+        controller = (FILES / "ShareRootController.swift").read_text()
+        selection = block(controller, "static func preferredType(")
+        self.run_swift("""
+import Foundation
+import UniformTypeIdentifiers
+enum Input {
+""" + selection + """
+}
+precondition(Input.preferredType([.png, .pdf], suggested: nil) == .pdf)
+precondition(Input.preferredType([.jpeg, .zip], suggested: "docs.zip") == .zip)
+precondition(Input.preferredType([.jpeg, .plainText], suggested: "notes.txt") == .plainText)
+precondition(Input.preferredType([.jpeg, .url], suggested: nil) == .url)
+precondition(Input.preferredType([.jpeg, .fileURL], suggested: nil) == .jpeg)
+precondition(Input.preferredType([.jpeg, .mpeg4Movie], suggested: nil) == .mpeg4Movie)
+precondition(Input.preferredType([.plainText], suggested: nil) == nil)
+""")
+
     def test_archive_progress(self):
         from telegram13_list_check import block
         host = (FILES / "AorusShareHandoff.swift").read_text()
@@ -200,6 +220,7 @@ class ShareTests(unittest.TestCase):
                          (FILES / "AorusShareHandoff.swift").read_bytes())
         for rel, patch in (("Telegram/Share/ShareRootController.swift", patch_controller),
                            ("submodules/TelegramUI/Sources/ApplicationContext.swift", patch_context),
+                           ("submodules/ShareItems/Sources/ShareItems.swift", patch_video_loading),
                            ("submodules/ShareItems/Impl/Sources/TGItemProviderSignals.m", patch_provider)):
             source = (root / rel).read_text()
             self.assertEqual(patch(source), source)

@@ -50,7 +50,9 @@ public enum AorusAIReveal {
         // from what is left: a rate proportional to what is left decays towards zero, and a
         // ten-thousand-character answer would take a quarter of a minute to finish arriving.
         let rate = max(restingRate, Double(available) / maximumLag)
-        let step = Int((rate * elapsed).rounded(.down))
+        let advance = rate * elapsed
+        guard advance < Double(available - shown) else { return available }
+        let step = Int(advance.rounded(.down))
         // Time passed, so something has to move: at 30 frames a second a resting rate of 95
         // rounds down to three characters, and a rate that rounded to nothing would stall.
         return min(available, shown + max(step, 1))
@@ -252,7 +254,16 @@ public enum AorusAIReveal {
 
     /// The text to show, given how much of it has been revealed.
     public static func visibleText(of text: String, revealed: Int) -> String {
-        guard revealed < text.count else { return text }
+        guard revealed > 0 else { return "" }
+        // Plain messages need no syntax scan or full [Character] allocation on every frame.
+        let prefix = text.prefix(revealed)
+        guard prefix.endIndex != text.endIndex else { return text }
+        guard prefix.utf8.contains(where: {
+            switch $0 {
+            case 36, 92, 96, 123, 125: return true // $, backslash, backtick, {, }
+            default: return false
+            }
+        }) else { return String(prefix) }
         return String(text.prefix(safeLength(of: text, atMost: revealed)))
     }
 }

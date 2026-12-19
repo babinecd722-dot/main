@@ -23,6 +23,11 @@ private func expect(_ condition: Bool, _ what: String) {
 // MARK: - Pace
 
 private func typesAtAReadablePaceAndNeverStalls() {
+    expect(AorusAIReveal.charactersToShow(revealed: 1, available: 81, elapsed: .infinity), 81, "resume after a long suspension")
+    let plain = "Привет 👨‍👩‍👧‍👦 e\u{301} 世界"
+    for count in 0...plain.count {
+        expect(AorusAIReveal.visibleText(of: plain, revealed: count), String(plain.prefix(count)), "plain Unicode prefix")
+    }
     // Caught up: nothing to do, and no going backwards.
     expect(AorusAIReveal.charactersToShow(revealed: 40, available: 40, elapsed: 1), 40,
            "a reveal that has caught up stays where it is")

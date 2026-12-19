@@ -117,25 +117,9 @@ public enum AorusTabBarSettings {
     private static let lock = NSLock()
     private static var previous: Data?
     private static var cached = AorusTabBarLayout()
-    private static var maxRunLatched: Bool?
-    /// Whether this run draws the MAXimal interface: latches both true and false once unlocked
-    /// so switching MAX on/off without restarting never corrupts the running tab bar, while
-    /// continuing to require live entitlement so revocation takes effect immediately.
-    private static var isMaxRun: Bool {
-        let defaults = UserDefaults.standard
-        if defaults.bool(forKey: "a7f3d9e1-4b82-4c60-9a15-6f8e2d7c1b04") {
-            return false
-        }
-        lock.lock()
-        if let latched = maxRunLatched {
-            lock.unlock()
-            return latched
-        }
-        let maxOn = defaults.bool(forKey: "aorusgram_max_interface")
-        maxRunLatched = maxOn
-        lock.unlock()
-        return maxOn
-    }
+    // All Display consumers follow the same launch choice and live access check.
+    private static var isMaxRun: Bool { AorusMaxInterface.isEnabled }
+
     /// The saved tab bar layout independent of MAX override, used by Tab Settings and `update(_:)`
     /// so editing settings after disabling MAX without restarting never wipes stored customisations.
     public static var stored: AorusTabBarLayout {

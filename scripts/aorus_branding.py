@@ -2223,28 +2223,36 @@ def patch_block_ads(tg: Path) -> None:
     path = tg / "submodules/TelegramCore/Sources/TelegramEngine/Messages/AdMessages.swift"
     text = path.read_text(encoding="utf-8")
     marker = "// AorusGram: licensed sponsored message filter"
-    if marker not in text:
-        text = text.replace(
-            "\n        // AorusGram: block sponsored ads — no server request, always empty\n"
-            "        guard !self.isActivated else { return }",
-            "",
-            1,
-        )
-        anchor = "    func activate() {\n        if self.isActivated {"
+    # Upgrade cached trees that previously skipped both Promise writes.
+    publish_empty = (
+        "        if AorusProtectedAccess.isAllowed {\n"
+        "            self.state.set(.single(State(interPostInterval: nil, messages: [])))\n"
+        "            return\n"
+        "        }\n"
+    )
+    text = text.replace(
+        f"        {marker}\n        guard !AorusProtectedAccess.isAllowed else {{ return }}\n",
+        f"        {marker}\n" + publish_empty, 1,
+    ).replace(
+        "\n        // AorusGram: block sponsored ads — no server request, always empty\n"
+        "        guard !self.isActivated else { return }", "", 1,
+    )
+    activation = "    func activate() {\n"
+    guarded = activation + f"        {marker}\n" + publish_empty
+    if guarded not in text:
+        anchor = activation + "        if self.isActivated {"
         if text.count(anchor) != 1:
             raise RuntimeError("BlockAds: sponsored message activation anchor missing")
-        text = text.replace(anchor, (
-            "    func activate() {\n"
-            f"        {marker}\n"
-            "        if AorusProtectedAccess.isAllowed {\n"
-            "            self.state.set(.single(State(interPostInterval: nil, messages: [])))\n"
-            "            return\n"
-            "        }\n"
-            "        if self.isActivated {"
-        ), 1)
-    # Never skip self.state.set(...) in init — `state` is a Promise<State>() that ChatController
-    # awaits via ChatControllerContentData before becoming ready; instead suppress the 5-minute
-    # cached ad branch so the Promise always resolves immediately to an empty State.
+        text = text.replace(anchor, guarded + "        if self.isActivated {", 1)
+
+    # didSet does not run in init. Publish before the cache read, even with manual
+    # activation or a message id. Keep the live check for a later activate() call.
+    cache = "        if messageId == nil {\n            self.state.set(CachedState.getCached("
+    text = text.replace(cache.replace(" == nil", " == nil && !AorusProtectedAccess.isAllowed"), cache, 1)
+    if publish_empty + cache not in text:
+        if text.count(cache) != 1:
+            raise RuntimeError("BlockAds: sponsored message initialization anchor missing")
+        text = text.replace(cache, publish_empty + cache, 1)
     cached_old = "                if let cachedState = cachedState, cachedState.timestamp >= Int32(Date().timeIntervalSince1970) - 5 * 60 {\n"
     cached_new = "                if !AorusProtectedAccess.isAllowed, let cachedState = cachedState, cachedState.timestamp >= Int32(Date().timeIntervalSince1970) - 5 * 60 {\n"
     if cached_new not in text:
@@ -27918,6 +27926,7 @@ def patch_aorus_custom_font(tg: Path) -> None:
             and "fontNames(for choice" in t
             and "weight.rawValue != UIFont.Weight.regular.rawValue" in t
             and "importedFontsKey" in t
+            and "isMaxRun: Bool { AorusMaxInterface.isEnabled }" in t
             and 'if designKey == "monospace"' in t
         ):
             print("CustomFont: Display Font.swift already patched")
@@ -27944,25 +27953,8 @@ private enum AorusRuntimeFont {
     private static var didRegisterImported = false
     private static let choiceLock = NSLock()
     private static var didProbeKeychain = false
-    private static var maxRunLatched: Bool?
-    // The MAXimal interface draws in the system font, as MAX does. Latches both true and false
-    // once unlocked so toggling MAX without restarting never drops custom fonts mid-run, while
-    // continuing to check live entitlement.
-    private static var isMaxRun: Bool {
-        let defaults = UserDefaults.standard
-        if defaults.bool(forKey: "a7f3d9e1-4b82-4c60-9a15-6f8e2d7c1b04") {
-            return false
-        }
-        choiceLock.lock()
-        if let latched = maxRunLatched {
-            choiceLock.unlock()
-            return latched
-        }
-        let maxOn = defaults.bool(forKey: "aorusgram_max_interface")
-        maxRunLatched = maxOn
-        choiceLock.unlock()
-        return maxOn
-    }
+    // All Display consumers follow the same launch choice and live access check.
+    private static var isMaxRun: Bool { AorusMaxInterface.isEnabled }
 
     private struct ImportedFontRecord: Codable {
         let id: String

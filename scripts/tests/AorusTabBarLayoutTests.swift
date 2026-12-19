@@ -100,6 +100,10 @@ private func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
         AorusTabBarSettings.update { $0.colors.active = "abcDEF"; $0.colors.inactive = "RGB"; $0.setVisibleOrder(["settings", "chats"]) }
         expect(events.value == 1 && AorusTabBarSettings.current.appearance(dark: false).active == "ABCDEF" && AorusTabBarSettings.current.appearance(dark: true).inactive == "RGB", "shared colours and cache invalidation")
         #if AORUS_RUNTIME_ACCESS
+        AorusMaxInterface.isEnabled = true
+        expect(AorusTabBarSettings.current == defaults, "the active MAX session uses its native layout")
+        expect(AorusTabBarSettings.stored.colors.active == "ABCDEF", "MAX preserves custom colors")
+        AorusMaxInterface.isEnabled = false
         licensed = false
         expect(AorusTabBarSettings.current == defaults, "saved premium layout cannot authorize itself after revocation")
         licensed = true

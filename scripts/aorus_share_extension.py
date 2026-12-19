@@ -271,6 +271,16 @@ def patch_provider(source: str) -> str:
                             }''', 1)
 
 
+def patch_video_loading(source: str) -> str:
+    # One AVAsset is emitted per request. Without completion the outer upload
+    # signal and the temporary video can survive until the picker is destroyed.
+    anchor = '                avAsset.loadValuesAsynchronously(forKeys: ["tracks", "duration", "playable"]) {\n                    subscriber.putNext(avAsset)\n'
+    if source.count(anchor) != 1:
+        raise RuntimeError("Telegram video key loading callback changed")
+    complete = anchor + "                    subscriber.putCompletion()\n"
+    return source if complete in source else source.replace(anchor, complete, 1)
+
+
 def patch_share_extension(tg: Path) -> None:
     for relative, patch in (
         ("Telegram/BUILD", patch_build),
@@ -280,6 +290,7 @@ def patch_share_extension(tg: Path) -> None:
         ("submodules/TelegramUI/Sources/ApplicationContext.swift", patch_context),
         ("Telegram/Share/ShareRootController.swift", patch_controller),
         ("submodules/ShareItems/Impl/Sources/TGItemProviderSignals.m", patch_provider),
+        ("submodules/ShareItems/Sources/ShareItems.swift", patch_video_loading),
     ):
         path = tg / relative
         source = path.read_text(encoding="utf-8")

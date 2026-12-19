@@ -589,10 +589,12 @@ def patch_video_message_camera_recovery(tg: Path) -> None:
         "                    }))\n",
         "                    }, error: { [weak self] recordingError in\n"
         "                        " + marker + "\n"
-        "                        self?.stopRecordingStartWatchdog()\n"
         "                        guard let self, let controller = self.getController() else {\n"
         "                            return\n"
         "                        }\n"
+        "                        guard self.recordingSegmentId == recordingSegmentId else { return }\n"
+        "                        self.stopRecordingStartWatchdog()\n"
+        "                        guard controller.aorusCanRecord else { return }\n"
         "                        if controller.isAwaitingFirstRecordedFrame && controller.node.results.isEmpty && !self.aorusDidAttemptRecovery {\n"
         "                            self.aorusDidAttemptRecovery = true\n"
         "                            let wasHandsFree: Bool\n"
@@ -614,7 +616,8 @@ def patch_video_message_camera_recovery(tg: Path) -> None:
         "                                controller.scheduledLock = wasHandsFree\n"
         "                                controller.updateCameraState({ $0.updatedRecording(.none) }, transition: .immediate)\n"
         "                                Queue.mainQueue().after(0.25) { [weak controller] in\n"
-        "                                    controller?.node.startRecording.invoke(Void())\n"
+        "                                    guard let controller, controller.aorusCanRecord, controller.isAwaitingFirstRecordedFrame, controller.node.results.isEmpty else { return }\n"
+        "                                    controller.node.startRecording.invoke(Void())\n"
         "                                }\n"
         "                                return\n"
         "                            }\n"
@@ -694,16 +697,38 @@ def patch_video_message_camera_recovery(tg: Path) -> None:
         "            self.requestUpdateLayout(transition: .immediate)\n"
         "            self.setupCamera()\n"
         "        }\n\n"
-        "        fileprivate func setupCamera() {\n",
+        "        fileprivate func setupCamera() {\n"
+        "            guard self.controller?.aorusCanRecord == true else { return }\n",
         "VideoMessageCameraScreen Node legacy fallback method",
     )
     text = _replace_once(
         text,
         "    fileprivate var node: Node {\n",
-        "    fileprivate static var aorusNeoRoundCameraFailed = false\n\n"
+        "    fileprivate static var aorusNeoRoundCameraFailed = false\n"
+        "    fileprivate var aorusRecordingClosed = false\n"
+        "    fileprivate var aorusCanRecord: Bool { !self.aorusRecordingClosed && !self.didSend && !self.isDismissed }\n\n"
         "    fileprivate var node: Node {\n",
         "VideoMessageCameraScreen static neo fallback flag",
     )
+    # The audio session, preview and fallback can all outlive a quick release.
+    text = _replace_once(
+        text,
+        "        if self.isAwaitingFirstRecordedFrame && self.node.results.isEmpty {\n",
+        "        if self.node.results.isEmpty && (self.recordingStartTime == nil || self.isAwaitingFirstRecordedFrame) {\n"
+        "            self.aorusRecordingClosed = true\n",
+        "VideoMessageCameraScreen release before camera activation",
+    )
+    for anchor, guard in (
+        ("        func startVideoRecording(pressing: Bool) {\n",
+         "            guard self.getController()?.aorusCanRecord == true else { return }\n"),
+        ("        func cancelVideoRecording() {\n",
+         "            self.getController()?.aorusRecordingClosed = true\n"),
+        ("        if case .none = self.cameraState.recording, self.node.results.isEmpty {\n",
+         "            self.aorusRecordingClosed = true\n"),
+        ("                    guard let self, self.recordingSegmentId == recordingSegmentId, let controller = self.getController() else {\n                        return\n                    }\n",
+         "                    guard controller.aorusCanRecord, controller.isAwaitingFirstRecordedFrame else { return }\n"),
+    ):
+        text = _replace_once(text, anchor, anchor + guard, "VideoMessageCameraScreen recording lifetime")
     path.write_text(text, encoding="utf-8")
     print("RoundVideoFixes: patched VideoMessageCameraScreen first-frame recovery")
 

@@ -107,6 +107,7 @@ public final class AorusAIStore {
             case .missing, .corrupt, .incompatible, .unavailable:
                 break
             case let .value(conversations):
+                merged.reserveCapacity(conversations.count)
                 for item in conversations { merged[item.id] = item }
             }
             if let pendingDisk = self.unsaved[accountId] {
@@ -356,7 +357,7 @@ public final class AorusAIStore {
                 conversations.append(conversation)
             }
         }
-        return .value(conversations.sorted { $0.updatedAt > $1.updatedAt })
+        return .value(conversations) // load sorts once, after merging pending writes.
     }
 
     /// Reads one sealed file, and — this is the point of the enum — tells "cannot be read right

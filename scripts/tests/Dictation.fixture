@@ -1,0 +1,72 @@
+import Foundation
+
+final class AorusAIDictation {
+    struct Failure { let message: String }
+    static func locale(for language: String) -> String { language }
+    var isActive = false
+    var finish: (() -> Void)?
+    var recognize: ((String) -> Void)?
+    func start(locale: String, onText: @escaping (String) -> Void, onLevel: (Double) -> Void,
+               onFailure: (Failure) -> Void, onFinish: @escaping () -> Void) {
+        isActive = true
+        recognize = onText
+        finish = onFinish
+    }
+    func cancel() { isActive = false; finish = nil }
+    func stop() { isActive = false; finish?(); finish = nil }
+}
+
+final class Composer {
+    var text = "  черновик  "
+    var isDictating = false
+    var textView: Composer { self }
+    func updateDictationLevel(_ level: Double) {}
+    func becomeFirstResponder() {}
+    func beginFinishingDictation() {}
+}
+
+final class Controller {
+    let composer = Composer()
+    let dictation = AorusAIDictation()
+    var dictationCancelled = false, dictationFailed = false, dictationSendsWhenFinished = false
+    var dictationBaseText = "", dictationSpokenText = ""
+    var sent: [String] = []
+    let isTurnLive = false
+    var displayNode: Controller { self }
+    var view: Controller { self }
+    var presentationData: Controller { self }
+    var strings: Controller { self }
+    let baseLanguageCode = "ru"
+    func endEditing(_ flag: Bool) {}
+    func presentError(_ message: String) {}
+    func textViewDidChangeSilently() {}
+    func updateComposer() {}
+    func send() { sent.append(composer.text) }
+
+    // INSERT METHODS
+
+    func run() {
+        toggleDictation()
+        finishDictationAndSend()
+        precondition(sent.isEmpty && composer.text == "  черновик  " && !dictationSendsWhenFinished)
+        toggleDictation()
+        dictation.recognize?("  \n")
+        finishDictationAndSend()
+        precondition(sent.isEmpty && !composer.isDictating)
+        toggleDictation()
+        dictation.recognize?("отмена")
+        cancelDictation()
+        finishDictationAndSend()
+        precondition(sent.isEmpty && composer.text == "  черновик  ")
+        toggleDictation()
+        dictation.recognize?("добавить")
+        toggleDictation()
+        precondition(sent.isEmpty && composer.text == "черновик добавить")
+        toggleDictation()
+        dictation.recognize?(" текст ")
+        finishDictationAndSend()
+        finishDictationAndSend()
+        precondition(sent == ["черновик добавить текст"])
+    }
+}
+Controller().run()

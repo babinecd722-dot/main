@@ -49,7 +49,8 @@ def main():
         # Compile the finished model with its real Foundation-only dependency.
         # It lives in this fixture executable rather than a separate Bazel module.
         model = Path(temp) / 'AorusTabBarLayout.swift'
-        model.write_text((source / 'AorusTabBarLayout.swift').read_text().replace('import AorusFeatureAccess\n', ''))
+        model.write_text((source / 'AorusTabBarLayout.swift').read_text().replace('import AorusFeatureAccess\n', '')
+                         + '\nenum AorusMaxInterface { static var isEnabled = false }\n')
         access = repo / 'patches/submodules/AorusFeatureAccess/Sources/AorusProtectedAccess.swift'
         flags = ['-D', 'AORUS_RUNTIME_ACCESS'] if tg else []
         checked([args.swiftc, '-swift-version', '5', *flags, '-module-cache-path', temp + '/cache', str(access), str(model), str(repo / 'scripts/tests/AorusTabBarLayoutTests.swift'), '-o', binary])

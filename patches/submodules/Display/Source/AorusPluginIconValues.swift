@@ -354,28 +354,9 @@ public enum AorusPluginIconValues {
 
     // MARK: - The MAXimal interface
 
-    private static let maxFlagLock = NSLock()
-    private static var maxRunLatched: Bool?
     private static var tableWasMaxRun = false
-
-    /// Whether this run draws the MAXimal interface (`AorusMaxInterface`). Latches both true and
-    /// false once unlocked so toggling MAX without restarting never mixes MAX icons into another
-    /// interface, while continuing to require live entitlement.
-    private static var isMaxRun: Bool {
-        let defaults = UserDefaults.standard
-        if defaults.bool(forKey: "__LOCK_KEY__") {
-            return false
-        }
-        maxFlagLock.lock()
-        if let latched = maxRunLatched {
-            maxFlagLock.unlock()
-            return latched
-        }
-        let maxOn = defaults.bool(forKey: "aorusgram_max_interface")
-        maxRunLatched = maxOn
-        maxFlagLock.unlock()
-        return maxOn
-    }
+    // All Display consumers follow the same launch choice and live access check.
+    private static var isMaxRun: Bool { AorusMaxInterface.isEnabled }
 
     /// MAX's glyph (from its asset catalogue, under `AorusMax/`) for each of Telegram's icons it
     /// stands in for. Each is fitted into the original's box and drawn in the original's colour,

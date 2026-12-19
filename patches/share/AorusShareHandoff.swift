@@ -168,9 +168,16 @@ final class AorusShareHandoff {
                         let fileExt = ext.isEmpty ? "mp4" : ext
                         let tempURL = FileManager.default.temporaryDirectory
                             .appendingPathComponent("aorus_share_\(UUID().uuidString).\(fileExt)")
-                        if (try? item.data.write(to: tempURL, options: .atomic)) != nil {
-                            temporaryVideoURLs.append(tempURL)
-                            return MTSignal.single(["video": AVURLAsset(url: tempURL)])
+                        if (try? item.data.write(to: tempURL, options: [.withoutOverwriting, .completeFileProtection])) != nil {
+                            let asset = AVURLAsset(url: tempURL)
+                            // Corrupt, audio-only or mislabeled files cannot go through
+                            // Telegram's video converter. Keep the original document.
+                            if asset.isPlayable, asset.duration.seconds.isFinite, asset.duration.seconds > 0,
+                               !asset.tracks(withMediaType: .video).isEmpty {
+                                temporaryVideoURLs.append(tempURL)
+                                return MTSignal.single(["video": asset])
+                            }
+                            try? FileManager.default.removeItem(at: tempURL)
                         }
                     }
                     let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"

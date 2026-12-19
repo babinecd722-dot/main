@@ -233,7 +233,7 @@ final class AorusAIDictation {
                 guard audioFeed.append(buffer), let level = AorusAIDictation.level(of: buffer) else { return }
                 // The tap runs on the audio thread; everything it feeds is on screen.
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, self.isRunning, self.runIdentifier == expectedRunIdentifier else { return }
+                    guard let self, self.isRunning, !self.hasEndedAudio, self.runIdentifier == expectedRunIdentifier else { return }
                     onLevel(level)
                 }
             }
@@ -259,7 +259,7 @@ final class AorusAIDictation {
                           self.isRunning,
                           self.runIdentifier == expectedRunIdentifier else { return }
                     if let result {
-                        let text = result.bestTranscription.formattedString
+                        let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
                         // Avoid wiping an already-recognised transcript if iOS delivers an empty
                         // trailing/final transcription after audio ends.
                         if (!text.isEmpty || self.transcript.isEmpty), text != self.transcript {
@@ -302,8 +302,13 @@ final class AorusAIDictation {
                 guard raw == AVAudioSession.InterruptionType.began.rawValue else { return }
             case AVAudioSession.routeChangeNotification:
                 let raw = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue
-                guard raw == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
-                    || raw == AVAudioSession.RouteChangeReason.categoryChange.rawValue else { return }
+                if raw == AVAudioSession.RouteChangeReason.categoryChange.rawValue {
+                    // Our own switch to .record can be delivered after the engine starts.
+                    let category = AVAudioSession.sharedInstance().category
+                    if self.engine.isRunning && (category == .record || category == .playAndRecord) { return }
+                } else if raw != AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+                    return
+                }
             case .AVAudioEngineConfigurationChange:
                 guard !self.engine.isRunning else { return }
             default:

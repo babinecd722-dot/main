@@ -1376,6 +1376,11 @@ jobs:
           /usr/libexec/PlistBuddy -c "Set :CFBundleName Aorusgram" "$PLIST" 2>/dev/null || true
           python3 aorusgram/scripts/verify_aorus_branding.py telegram-ios
 
+      - name: Verify chat startup, dictation and video recording lifecycle
+        run: |
+          python3 aorusgram/scripts/tests/test_recent_changes.py
+          python3 aorusgram/scripts/tests/test_round_video_fixes.py
+
       - name: Verify Share extension URL handoff and MAX companion colors
         run: |
           python3 aorusgram/scripts/tests/test_share_extension.py

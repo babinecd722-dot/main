@@ -201,6 +201,11 @@ class RoundVideoFixesTests(unittest.TestCase):
                     "        let outputFileURL = URL(fileURLWithPath: outputFilePath)\n"
                 ),
                 "submodules/TelegramUI/Components/VideoMessageCameraScreen/Sources/VideoMessageCameraScreen.swift": (
+                    "        func startVideoRecording(pressing: Bool) {\n"
+                    "        func cancelVideoRecording() {\n"
+                    "        if self.isAwaitingFirstRecordedFrame && self.node.results.isEmpty {\n"
+                    "        if case .none = self.cameraState.recording, self.node.results.isEmpty {\n"
+                    "                    guard let self, self.recordingSegmentId == recordingSegmentId, let controller = self.getController() else {\n                        return\n                    }\n"
                     "        private var recordingStartWatchdogTimer: SwiftSignalKit.Timer?\n"
                     "                    }, error: { [weak self] _ in\n"
                     "                        self?.stopRecordingStartWatchdog()\n"
@@ -235,7 +240,14 @@ class RoundVideoFixesTests(unittest.TestCase):
             self.assertIn("getAppBundle().url(forResource: \"CameraNeoBundle\"", first["submodules/Camera/CameraNeo/Sources/RoundVideoFrameProcessor.swift"])
             self.assertIn("aorusRebuildWriterWithPlainMonoAudio", first["submodules/Camera/CameraNeo/Sources/VideoRecorder.swift"])
             self.assertIn("using AAC fallback", first["submodules/Camera/CameraLegacy/Sources/CameraOutput.swift"])
-            self.assertIn("aorusFallbackToLegacyCamera", first["submodules/TelegramUI/Components/VideoMessageCameraScreen/Sources/VideoMessageCameraScreen.swift"])
+            camera = first["submodules/TelegramUI/Components/VideoMessageCameraScreen/Sources/VideoMessageCameraScreen.swift"]
+            self.assertIn("aorusFallbackToLegacyCamera", camera)
+            self.assertEqual(camera.count("aorusRecordingClosed = true"), 3)
+            self.assertIn("self.recordingStartTime == nil || self.isAwaitingFirstRecordedFrame", camera)
+            retry = camera.split("Queue.mainQueue().after(0.25)", 1)[1].split("startRecording.invoke", 1)[0]
+            self.assertIn("controller.aorusCanRecord", retry)
+            self.assertIn("controller.isAwaitingFirstRecordedFrame", retry)
+            self.assertIn("guard self.controller?.aorusCanRecord == true", camera)
 
 
 if __name__ == "__main__":

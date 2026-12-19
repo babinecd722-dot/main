@@ -160,6 +160,9 @@ struct AorusSharePacket {
         let headers = try JSONDecoder().decode([Header].self, from: record())
         guard !headers.isEmpty else { throw Failure.invalid }
         var result: [Item] = []
+        result.reserveCapacity(headers.count)
+        // Bound the whole batch, while avoiding files for captions and small attachments.
+        var memoryRemaining = Self.chunk
         for header in headers {
             guard header.size >= 0, header.size <= bytes.endIndex - cursor,
                   !header.name.isEmpty, header.name != ".", header.name != "..",
@@ -169,14 +172,21 @@ struct AorusSharePacket {
                 guard header.kind == .photo, header.size > 0, (1...1280).contains(size.width),
                       (1...1280).contains(size.height) else { throw Failure.invalid }
             }
-            let data = try Self.collect(inMemory: bytes.count <= Self.chunk) { append in
-                var remaining = header.size
-                while remaining > 0 {
-                    try autoreleasepool {
-                        let chunk = try record()
-                        guard chunk.count == min(remaining, Self.chunk) else { throw Failure.invalid }
-                        try append(chunk)
-                        remaining -= chunk.count
+            let data: Data
+            if header.size <= memoryRemaining {
+                data = header.size == 0 ? Data() : try record()
+                guard data.count == header.size else { throw Failure.invalid }
+                memoryRemaining -= data.count
+            } else {
+                data = try Self.collect(inMemory: false) { append in
+                    var remaining = header.size
+                    while remaining > 0 {
+                        try autoreleasepool {
+                            let chunk = try record()
+                            guard chunk.count == min(remaining, Self.chunk) else { throw Failure.invalid }
+                            try append(chunk)
+                            remaining -= chunk.count
+                        }
                     }
                 }
             }

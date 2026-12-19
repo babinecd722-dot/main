@@ -24,41 +24,72 @@ private enum ShareInput {
             throw AorusSharePacket.Failure.unsupported
         }
         let data = try Data(contentsOf: url, options: .alwaysMapped)
-        let fileKind: AorusSharePacket.Kind = type.conforms(to: .archive) ? .file : kind
+        // A preview offered by a file provider does not change the file's type.
+        let fileKind: AorusSharePacket.Kind
+        if kind == .video && type.conforms(to: .movie) {
+            fileKind = .video
+        } else if kind == .photo && type.conforms(to: .image) {
+            fileKind = .photo
+        } else {
+            fileKind = .file
+        }
         return Item(name: filename(suggested ?? url.lastPathComponent, type: type), kind: fileKind, data: data)
     }
 
-    static func load(_ provider: NSItemProvider, completion: @escaping Completion) {
+    static func load(_ provider: NSItemProvider, job: Progress, completion: @escaping Completion) {
         let types = provider.registeredTypeIdentifiers.compactMap { UTType($0) }
-        // Files and third-party providers can offer an image preview alongside
-        // the archive. Never send that preview in place of the document.
-        let archive = types.first { $0.conforms(to: .archive) }
-        let image = archive == nil ? types.first { $0.conforms(to: .image) } : nil
-        let movie = archive == nil ? types.first { $0.conforms(to: .movie) } : nil
-        let kind: AorusSharePacket.Kind = movie != nil ? .video : (image != nil ? .photo : .file)
+        let selected = preferredType(types, suggested: provider.suggestedName)
+        let kind: AorusSharePacket.Kind
+        if selected?.conforms(to: .movie) == true {
+            kind = .video
+        } else if selected?.conforms(to: .image) == true {
+            kind = .photo
+        } else {
+            kind = .file
+        }
         if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
             provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { value, _ in
+                guard !job.isCancelled else { return }
                 if let url = value as? URL, url.isFileURL,
                    let item = try? file(url, type: UTType(filenameExtension: url.pathExtension) ?? .data,
                                         suggested: url.lastPathComponent, kind: kind) {
                     completion(.success(item))
                 } else {
-                    loadRepresentation(provider, types: types, image: image, movie: movie, completion: completion)
+                    loadRepresentation(provider, types: types, type: selected, job: job, completion: completion)
                 }
             }
         } else {
-            loadRepresentation(provider, types: types, image: image, movie: movie, completion: completion)
+            loadRepresentation(provider, types: types, type: selected, job: job, completion: completion)
         }
     }
 
-    static func loadRepresentation(_ provider: NSItemProvider, types: [UTType], image: UTType?,
-                                   movie: UTType?, completion: @escaping Completion) {
-        let fileType = types.first { $0.conforms(to: .archive) }
-            ?? types.first { $0.conforms(to: .data) && !$0.conforms(to: .url) && !$0.conforms(to: .text) && !$0.conforms(to: .propertyList) }
-        let type = movie ?? image ?? fileType
+    // Some providers advertise an image preview before the original document.
+    static func preferredType(_ types: [UTType], suggested: String?) -> UTType? {
+        if let archive = types.first(where: { $0.conforms(to: .archive) }) { return archive }
+        let ext = ((suggested ?? "") as NSString).pathExtension
+        if !ext.isEmpty, let expected = UTType(filenameExtension: ext),
+           let match = types.first(where: { !$0.conforms(to: .url) && $0.conforms(to: expected) }) {
+            return match
+        }
+        if let document = types.first(where: { $0.conforms(to: .pdf) || $0.conforms(to: .audio) }) {
+            return document
+        }
+        if let movie = types.first(where: { $0.conforms(to: .movie) }) { return movie }
+        if let image = types.first(where: { $0.conforms(to: .image) }) {
+            if ext.isEmpty && types.contains(.url) && !types.contains(.fileURL) { return .url }
+            return image
+        }
+        return types.first {
+            $0.conforms(to: .data) && !$0.conforms(to: .url) && !$0.conforms(to: .text) && !$0.conforms(to: .propertyList)
+        }
+    }
+
+    static func loadRepresentation(_ provider: NSItemProvider, types: [UTType], type: UTType?,
+                                   job: Progress, completion: @escaping Completion) {
         let namedDocument = !((provider.suggestedName ?? "") as NSString).pathExtension.isEmpty
-        if type == nil, !types.contains(.fileURL), types.contains(.url) {
+        if (type == nil || type == .url), !types.contains(.fileURL), types.contains(.url) {
             provider.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil) { value, error in
+                guard !job.isCancelled else { return }
                 guard let url = value as? URL, !url.isFileURL else {
                     completion(.failure(error ?? AorusSharePacket.Failure.invalid))
                     return
@@ -69,13 +100,15 @@ private enum ShareInput {
         }
         if type == nil, !namedDocument, !types.contains(.fileURL),
            provider.canLoadObject(ofClass: NSString.self) {
-            _ = provider.loadObject(ofClass: NSString.self) { value, error in
+            let textRequest = provider.loadObject(ofClass: NSString.self) { value, error in
+                guard !job.isCancelled else { return }
                 guard let text = value as? String, !text.isEmpty else {
                     completion(.failure(error ?? AorusSharePacket.Failure.invalid))
                     return
                 }
                 completion(.success(Item(name: "text.txt", kind: .text, data: Data(text.utf8))))
             }
+            job.addChild(textRequest, withPendingUnitCount: 0)
             return
         }
         guard let chosen = type ?? types.first(where: { !$0.conforms(to: .url) }) else {
@@ -83,27 +116,33 @@ private enum ShareInput {
             return
         }
         let kind: AorusSharePacket.Kind = chosen.conforms(to: .movie) ? .video : (chosen.conforms(to: .image) ? .photo : .file)
-        _ = provider.loadFileRepresentation(forTypeIdentifier: chosen.identifier) { url, _ in
+        let fileRequest = provider.loadFileRepresentation(forTypeIdentifier: chosen.identifier) { url, _ in
+            guard !job.isCancelled else { return }
             if let url, let item = try? file(url, type: chosen, suggested: provider.suggestedName, kind: kind) {
                 completion(.success(item))
                 return
             }
-            _ = provider.loadDataRepresentation(forTypeIdentifier: chosen.identifier) { data, error in
+            let dataRequest = provider.loadDataRepresentation(forTypeIdentifier: chosen.identifier) { data, error in
+                guard !job.isCancelled else { return }
                 if let data {
                     completion(.success(Item(name: filename(provider.suggestedName, type: chosen), kind: kind, data: data)))
                 } else if kind == .photo && provider.canLoadObject(ofClass: UIImage.self) {
-                    _ = provider.loadObject(ofClass: UIImage.self) { value, error in
+                    let imageRequest = provider.loadObject(ofClass: UIImage.self) { value, error in
+                        guard !job.isCancelled else { return }
                         guard let bytes = (value as? UIImage)?.pngData() else {
                             completion(.failure(error ?? AorusSharePacket.Failure.invalid))
                             return
                         }
                         completion(.success(Item(name: "image.png", kind: .photo, data: bytes)))
                     }
+                    job.addChild(imageRequest, withPendingUnitCount: 0)
                 } else {
                     completion(.failure(error ?? AorusSharePacket.Failure.unsupported))
                 }
             }
+            job.addChild(dataRequest, withPendingUnitCount: 0)
         }
+        job.addChild(fileRequest, withPendingUnitCount: 0)
     }
 }
 
@@ -190,11 +229,15 @@ final class ShareRootController: UIViewController {
                 let count = remaining.count + prepared.count
                 message.text = russian ? "Подготовка • \(prepared.count + 1) из \(count)" : "Preparing • \(prepared.count + 1) of \(count)"
             }
-            ShareInput.load(provider) { [weak self, processing] result in
+            let request = Progress(totalUnitCount: 1)
+            preparation = request
+            ShareInput.load(provider, job: request) { [weak self, processing] result in
                 processing.async { [weak self] in
+                    guard !request.isCancelled else { return }
                     let next = result.map(AorusSharePhoto.prepare)
                     DispatchQueue.main.async { [weak self] in
-                        guard let self, !self.cancelled else { return }
+                        guard let self, !self.cancelled, self.preparation === request else { return }
+                        self.preparation = nil
                         switch next {
                         case let .success(item):
                             self.prepared.append(item)
