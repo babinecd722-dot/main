@@ -3559,71 +3559,169 @@ def patch_forward_hide_names_default(tg: Path) -> None:
 
     The menu row leaves the request (aorusgram_force_hide_fwd) and starts Telegram's
     forward flow. The flow takes it once, as it begins, and carries it in a local:
-      - a chat picked in the sheet stages the forward with hideNames on;
-      - several chats sent at once, and Saved Messages, send with the hide-names option.
-    Taking it as the flow begins is what keeps it from outliving the flow: it used to be
-    read only when a chat was staged, so a picker closed without choosing kept it, and the
-    next ordinary forward, from anywhere, went without the sender's name.
+      - a chat picked in the sheet (same chat, same forum topic, existing stack chat, or
+        another chat) stages the forward with hideNames on and persists the state;
+      - multi-select in PeerSelectionController initialises forwardOptionsState with
+        hideNames on so both the accessory bar and options preview reflect it;
+      - Change Recipient (`options:`) preserves hideNames / hideCaptions;
+      - Saved Messages and single-message forwards in PendingMessageManager honour
+        ForwardOptionsMessageAttribute (`drop_author` / `drop_media_captions`).
     """
     path = tg / "submodules/TelegramUI/Sources/ChatControllerForwardMessages.swift"
     if not path.is_file():
         raise RuntimeError("HideNameDefault: ChatControllerForwardMessages.swift not found")
     t = path.read_text(encoding="utf-8")
     sentinel = "// AorusGram: hide-name forward default v2"
-    if sentinel in t:
-        print("HideNameDefault: already injected")
-        return
+    if sentinel not in t:
+        helper = (
+            "\n"
+            + sentinel + "\n"
+            "/// The Hide Name row's request, taken once: whatever happens to the flow it started,\n"
+            "/// no later forward finds it.\n"
+            "private func aorusTakeHideNamesRequest() -> Bool {\n"
+            "    let requested = UserDefaults.standard.bool(forKey: \"aorusgram_force_hide_fwd\")\n"
+            "    UserDefaults.standard.removeObject(forKey: \"aorusgram_force_hide_fwd\")\n"
+            "    return requested\n"
+            "}\n"
+            "\n"
+            "private func aorusForwardOptions(hasNotOwnMessages: Bool, hideNames: Bool, hideCaptions: Bool = false) -> ChatInterfaceForwardOptionsState {\n"
+            "    return ChatInterfaceForwardOptionsState(hideNames: hideNames || !hasNotOwnMessages, hideCaptions: hideCaptions, unhideNamesOnCaptionChange: false)\n"
+            "}\n"
+        )
+        same_chat_old = (
+            "                if case .peer(peerId) = strongSelf.chatLocation, strongSelf.parentController == nil, !isPinnedMessages {\n"
+            "                    strongSelf.updateChatPresentationInterfaceState(animated: false, interactive: true, { $0.updatedInterfaceState({ $0.withUpdatedForwardMessageIds(messages.map { $0.id }).withUpdatedForwardOptionsState(ChatInterfaceForwardOptionsState(hideNames: !hasNotOwnMessages, hideCaptions: false, unhideNamesOnCaptionChange: false)).withoutSelectionState() }).updatedSearch(nil) })\n"
+        )
+        same_chat_new = (
+            "                var aorusIsSameChat = false\n"
+            "                if case .peer(peerId) = strongSelf.chatLocation, threadId == nil {\n"
+            "                    aorusIsSameChat = true\n"
+            "                } else if case let .replyThread(replyThreadMessage) = strongSelf.chatLocation, replyThreadMessage.peerId == peerId, replyThreadMessage.threadId == threadId {\n"
+            "                    aorusIsSameChat = true\n"
+            "                }\n"
+            "                if aorusIsSameChat, strongSelf.parentController == nil, !isPinnedMessages {\n"
+            "                    strongSelf.updateChatPresentationInterfaceState(animated: false, interactive: true, saveInterfaceState: true, { $0.updatedInterfaceState({ $0.withUpdatedForwardMessageIds(messages.map { $0.id }).withUpdatedForwardOptionsState(aorusForwardOptions(hasNotOwnMessages: hasNotOwnMessages, hideNames: aorusHideNames, hideCaptions: aorusHideCaptions)).withoutSelectionState() }).updatedSearch(nil) })\n"
+        )
+        edits = [
+            ("import ChatMessagePaymentAlertController\n", "import ChatMessagePaymentAlertController\n" + helper, 1),
+            (
+                "    func forwardMessages(messages: [EngineRawMessage], options: ChatInterfaceForwardOptionsState? = nil, resetCurrent: Bool) {\n",
+                "    func forwardMessages(messages: [EngineRawMessage], options: ChatInterfaceForwardOptionsState? = nil, resetCurrent: Bool) {\n"
+                "        let aorusHideNames = aorusTakeHideNamesRequest() || options?.hideNames == true\n"
+                "        let aorusHideCaptions = options?.hideCaptions == true\n",
+                1,
+            ),
+            (
+                "            let controller = self.context.sharedContext.makePeerSelectionController(",
+                "            if aorusHideNames {\n"
+                "                UserDefaults.standard.set(true, forKey: \"aorusgram_peer_picker_hide_fwd\")\n"
+                "            } else {\n"
+                "                UserDefaults.standard.removeObject(forKey: \"aorusgram_peer_picker_hide_fwd\")\n"
+                "            }\n"
+                "            let controller = self.context.sharedContext.makePeerSelectionController(",
+                1,
+            ),
+            (same_chat_old, same_chat_new, 1),
+            (
+                "ChatInterfaceForwardOptionsState(hideNames: !hasNotOwnMessages, hideCaptions: false, unhideNamesOnCaptionChange: false)",
+                "aorusForwardOptions(hasNotOwnMessages: hasNotOwnMessages, hideNames: aorusHideNames, hideCaptions: aorusHideCaptions)",
+                1,
+            ),
+            (
+                "attributes.append(ForwardOptionsMessageAttribute(hideNames: forwardOptions?.hideNames == true, hideCaptions: forwardOptions?.hideCaptions == true))",
+                "attributes.append(ForwardOptionsMessageAttribute(hideNames: forwardOptions?.hideNames ?? aorusHideNames, hideCaptions: forwardOptions?.hideCaptions ?? aorusHideCaptions))",
+                1,
+            ),
+            (
+                "                        return .forward(source: message.id, threadId: nil, grouping: .auto, attributes: [], correlationId: correlationId)\n",
+                "                        return .forward(source: message.id, threadId: nil, grouping: .auto, attributes: (aorusHideNames || aorusHideCaptions) ? [ForwardOptionsMessageAttribute(hideNames: aorusHideNames, hideCaptions: aorusHideCaptions)] : [], correlationId: correlationId)\n",
+                1,
+            ),
+            (
+                "maybeChat.updateChatPresentationInterfaceState(animated: false, interactive: true, { $0.updatedInterfaceState({ $0.withUpdatedForwardMessageIds(messages.map { $0.id }).withoutSelectionState() }) })",
+                "maybeChat.updateChatPresentationInterfaceState(animated: false, interactive: true, saveInterfaceState: true, { $0.updatedInterfaceState({ $0.withUpdatedForwardMessageIds(messages.map { $0.id }).withUpdatedForwardOptionsState(aorusForwardOptions(hasNotOwnMessages: hasNotOwnMessages, hideNames: aorusHideNames, hideCaptions: aorusHideCaptions)).withoutSelectionState() }) })",
+                1,
+            ),
+        ]
+        for old, new, count in edits:
+            if t.count(old) != count:
+                raise RuntimeError(f"HideNameDefault: expected {count} of {old.strip()[:70]!r}, found {t.count(old)}")
+            t = t.replace(old, new)
+        path.write_text(t, encoding="utf-8")
+        print("HideNameDefault: ChatControllerForwardMessages honours Hide Name on every path")
+    else:
+        print("HideNameDefault: ChatControllerForwardMessages already injected")
 
-    helper = (
-        "\n"
-        + sentinel + "\n"
-        "/// The Hide Name row's request, taken once: whatever happens to the flow it started,\n"
-        "/// no later forward finds it.\n"
-        "private func aorusTakeHideNamesRequest() -> Bool {\n"
-        "    let requested = UserDefaults.standard.bool(forKey: \"aorusgram_force_hide_fwd\")\n"
-        "    UserDefaults.standard.removeObject(forKey: \"aorusgram_force_hide_fwd\")\n"
-        "    return requested\n"
-        "}\n"
-        "\n"
-        "private func aorusForwardOptions(hasNotOwnMessages: Bool, hideNames: Bool) -> ChatInterfaceForwardOptionsState {\n"
-        "    return ChatInterfaceForwardOptionsState(hideNames: hideNames || !hasNotOwnMessages, hideCaptions: false, unhideNamesOnCaptionChange: false)\n"
-        "}\n"
-    )
-    edits = [
-        ("import ChatMessagePaymentAlertController\n", "import ChatMessagePaymentAlertController\n" + helper, 1),
-        (
-            "    func forwardMessages(messages: [EngineRawMessage], options: ChatInterfaceForwardOptionsState? = nil, resetCurrent: Bool) {\n",
-            "    func forwardMessages(messages: [EngineRawMessage], options: ChatInterfaceForwardOptionsState? = nil, resetCurrent: Bool) {\n"
-            "        let aorusHideNames = aorusTakeHideNamesRequest()\n",
-            1,
-        ),
-        (
-            "ChatInterfaceForwardOptionsState(hideNames: !hasNotOwnMessages, hideCaptions: false, unhideNamesOnCaptionChange: false)",
-            "aorusForwardOptions(hasNotOwnMessages: hasNotOwnMessages, hideNames: aorusHideNames)",
-            2,
-        ),
-        (
-            "attributes.append(ForwardOptionsMessageAttribute(hideNames: forwardOptions?.hideNames == true, hideCaptions: forwardOptions?.hideCaptions == true))",
-            "attributes.append(ForwardOptionsMessageAttribute(hideNames: forwardOptions?.hideNames == true || aorusHideNames, hideCaptions: forwardOptions?.hideCaptions == true))",
-            1,
-        ),
-        (
-            "                        return .forward(source: message.id, threadId: nil, grouping: .auto, attributes: [], correlationId: correlationId)\n",
-            "                        return .forward(source: message.id, threadId: nil, grouping: .auto, attributes: aorusHideNames ? [ForwardOptionsMessageAttribute(hideNames: true, hideCaptions: false)] : [], correlationId: correlationId)\n",
-            1,
-        ),
-        (
-            "maybeChat.updateChatPresentationInterfaceState(animated: false, interactive: true, { $0.updatedInterfaceState({ $0.withUpdatedForwardMessageIds(messages.map { $0.id }).withoutSelectionState() }) })",
-            "maybeChat.updateChatPresentationInterfaceState(animated: false, interactive: true, { $0.updatedInterfaceState({ aorusHideNames ? $0.withUpdatedForwardMessageIds(messages.map { $0.id }).withUpdatedForwardOptionsState(aorusForwardOptions(hasNotOwnMessages: hasNotOwnMessages, hideNames: true)).withoutSelectionState() : $0.withUpdatedForwardMessageIds(messages.map { $0.id }).withoutSelectionState() }) })",
-            1,
-        ),
-    ]
-    for old, new, count in edits:
-        if t.count(old) != count:
-            raise RuntimeError(f"HideNameDefault: expected {count} of {old.strip()[:70]!r}, found {t.count(old)}")
-        t = t.replace(old, new)
-    path.write_text(t, encoding="utf-8")
-    print("HideNameDefault: the request is taken as the forward flow starts and honoured on every path")
+    # Sync multi-select forward bar & preview in PeerSelectionControllerNode with the Hide Name request.
+    picker_node = tg / "submodules/TelegramUI/Components/PeerSelectionController/Sources/PeerSelectionControllerNode.swift"
+    if picker_node.is_file():
+        pt = picker_node.read_text(encoding="utf-8")
+        picker_sentinel = "// AorusGram: hide-name peer picker default v1"
+        if picker_sentinel not in pt:
+            picker_old = "        self.presentationInterfaceState = self.presentationInterfaceState.updatedInterfaceState { $0.withUpdatedForwardMessageIds(forwardedMessageIds) }\n"
+            picker_new = (
+                "        " + picker_sentinel + "\n"
+                "        let aorusPickerHideNames = !forwardedMessageIds.isEmpty && UserDefaults.standard.bool(forKey: \"aorusgram_peer_picker_hide_fwd\")\n"
+                "        if !forwardedMessageIds.isEmpty {\n"
+                "            UserDefaults.standard.removeObject(forKey: \"aorusgram_peer_picker_hide_fwd\")\n"
+                "        }\n"
+                "        self.presentationInterfaceState = self.presentationInterfaceState.updatedInterfaceState {\n"
+                "            let state = $0.withUpdatedForwardMessageIds(forwardedMessageIds)\n"
+                "            if aorusPickerHideNames {\n"
+                "                return state.withUpdatedForwardOptionsState(ChatInterfaceForwardOptionsState(hideNames: true, hideCaptions: false, unhideNamesOnCaptionChange: false))\n"
+                "            }\n"
+                "            return state\n"
+                "        }\n"
+            )
+            if pt.count(picker_old) != 1:
+                raise RuntimeError(f"HideNameDefault: PeerSelectionControllerNode anchor found {pt.count(picker_old)} times")
+            picker_node.write_text(pt.replace(picker_old, picker_new, 1), encoding="utf-8")
+            print("HideNameDefault: PeerSelectionControllerNode initialises Hide Name preview state")
+
+    # Ensure single-message forward path in PendingMessageManager.sendMessageContent also sets drop_author / drop_media_captions.
+    pmm = tg / "submodules/TelegramCore/Sources/State/PendingMessageManager.swift"
+    if pmm.is_file():
+        mt = pmm.read_text(encoding="utf-8")
+        pmm_sentinel = "// AorusGram: single-forward hide-names flags v1"
+        if pmm_sentinel not in mt:
+            pmm_edits = [
+                (
+                    "                var forwardSourceInfoAttribute: ForwardSourceInfoAttribute?\n",
+                    "                var forwardSourceInfoAttribute: ForwardSourceInfoAttribute?\n"
+                    "                var aorusSingleHideSendersNames = false\n"
+                    "                var aorusSingleHideCaptions = false\n",
+                    1,
+                ),
+                (
+                    "                    } else if let attribute = attribute as? ForwardSourceInfoAttribute {\n"
+                    "                        forwardSourceInfoAttribute = attribute\n",
+                    "                    } else if let attribute = attribute as? ForwardSourceInfoAttribute {\n"
+                    "                        forwardSourceInfoAttribute = attribute\n"
+                    "                    } else if let attribute = attribute as? ForwardOptionsMessageAttribute {\n"
+                    "                        aorusSingleHideSendersNames = attribute.hideNames\n"
+                    "                        aorusSingleHideCaptions = attribute.hideCaptions\n",
+                    1,
+                ),
+                (
+                    "                        if let forwardSourceInfoAttribute = forwardSourceInfoAttribute, let sourcePeer = transaction.getPeer(forwardSourceInfoAttribute.messageId.peerId), let sourceInputPeer = apiInputPeer(sourcePeer) {\n",
+                    "                        " + pmm_sentinel + "\n"
+                    "                        if aorusSingleHideSendersNames && !message.media.contains(where: { $0 is TelegramMediaWidget }) {\n"
+                    "                            flags |= (1 << 11)\n"
+                    "                        }\n"
+                    "                        if aorusSingleHideCaptions {\n"
+                    "                            flags |= (1 << 12)\n"
+                    "                        }\n"
+                    "                        if let forwardSourceInfoAttribute = forwardSourceInfoAttribute, let sourcePeer = transaction.getPeer(forwardSourceInfoAttribute.messageId.peerId), let sourceInputPeer = apiInputPeer(sourcePeer) {\n",
+                    1,
+                ),
+            ]
+            for old, new, count in pmm_edits:
+                if mt.count(old) != count:
+                    raise RuntimeError(f"HideNameDefault: PendingMessageManager expected {count} of {old.strip()[:70]!r}, found {mt.count(old)}")
+                mt = mt.replace(old, new)
+            pmm.write_text(mt, encoding="utf-8")
+            print("HideNameDefault: PendingMessageManager single-forward honours drop_author")
+
 
 
 def patch_incoming_message_hook(tg: Path) -> None:
@@ -17047,7 +17145,7 @@ public enum AorusForwardBypass {
             }
             var aorusLocalGroupingKeyBySourceKey: [Int64: Int64] = [:]
             return messages.map { message -> Signal<EnqueueMessage, NoError> in
-                guard case let .forward(source, threadId, _, _, correlationId) = message else {
+                guard case let .forward(source, threadId, _, forwardAttributes, correlationId) = message else {
                     return .single(message)
                 }
                 guard let sourceMessage = transaction.getMessage(source) else {
@@ -17070,6 +17168,41 @@ public enum AorusForwardBypass {
                 // one-time original, and the copy arrives as an ordinary message.
                 if !isProtected, sourceMessage.minAutoremoveOrClearTimeout == viewOnceTimeout, __AORUS_LICENSED_ONCE__ {
                     isProtected = true
+                }
+                // AorusGram: forwarding a sticker with Hide Name sends the cloud document directly
+                // via sendMedia (zero re-upload) so neither same-chat nor inline-bot stickers can
+                // ever arrive with a "Forwarded from ..." header.
+                if !isProtected,
+                   peerId.namespace != Namespaces.Peer.SecretChat,
+                   forwardAttributes.contains(where: { ($0 as? ForwardOptionsMessageAttribute)?.hideNames == true }),
+                   sourceMessage.text.isEmpty,
+                   sourceMessage.media.count == 1,
+                   let stickerFile = sourceMessage.media.first as? TelegramMediaFile,
+                   (stickerFile.isSticker || stickerFile.isAnimatedSticker || stickerFile.isVideoSticker),
+                   stickerFile.resource is CloudDocumentMediaResource {
+                    let hasServerPremium = AorusGramPremium.hasServerPremium(account.peerId.toInt64()) || (!AorusGramPremium.isEnabled && (transaction.getPeer(account.peerId) as? TelegramUser)?.flags.contains(.isPremium) == true)
+                    if !stickerFile.isPremiumSticker || hasServerPremium {
+                        let keptAttributes = forwardAttributes.filter { !($0 is ForwardOptionsMessageAttribute) && !($0 is ForwardVideoTimestampAttribute) }
+                        var replyToMessageId: EngineMessageReplySubject?
+                        if let threadId = threadId, !keptAttributes.contains(where: { $0 is OutgoingQuickReplyMessageAttribute }) {
+                            let isMonoforum = (transaction.getPeer(peerId) as? TelegramChannel)?.flags.contains(.isMonoforum) == true
+                            if !isMonoforum && threadId > 0 && threadId <= Int64(Int32.max) {
+                                replyToMessageId = EngineMessageReplySubject(messageId: MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: Int32(threadId)), quote: nil, innerSubject: nil)
+                            }
+                        }
+                        return .single(.message(
+                            text: "",
+                            attributes: keptAttributes,
+                            inlineStickers: [:],
+                            mediaReference: .message(message: MessageReference(sourceMessage), media: stickerFile),
+                            threadId: threadId,
+                            replyToMessageId: replyToMessageId,
+                            replyToStoryId: nil,
+                            localGroupingKey: nil,
+                            correlationId: correlationId,
+                            bubbleUpEmojiOrStickersets: []
+                        ))
+                    }
                 }
                 guard isProtected else {
                     return .single(message)
