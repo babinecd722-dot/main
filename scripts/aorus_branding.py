@@ -2236,11 +2236,17 @@ def patch_block_ads(tg: Path) -> None:
         text = text.replace(anchor, (
             "    func activate() {\n"
             f"        {marker}\n"
-            "        guard !AorusProtectedAccess.isAllowed else { return }\n"
+            "        if AorusProtectedAccess.isAllowed {\n"
+            "            self.state.set(.single(State(interPostInterval: nil, messages: [])))\n"
+            "            return\n"
+            "        }\n"
             "        if self.isActivated {"
         ), 1)
-    cached_old = "        if messageId == nil {\n            self.state.set(CachedState.getCached("
-    cached_new = "        if messageId == nil && !AorusProtectedAccess.isAllowed {\n            self.state.set(CachedState.getCached("
+    # Never skip self.state.set(...) in init — `state` is a Promise<State>() that ChatController
+    # awaits via ChatControllerContentData before becoming ready; instead suppress the 5-minute
+    # cached ad branch so the Promise always resolves immediately to an empty State.
+    cached_old = "                if let cachedState = cachedState, cachedState.timestamp >= Int32(Date().timeIntervalSince1970) - 5 * 60 {\n"
+    cached_new = "                if !AorusProtectedAccess.isAllowed, let cachedState = cachedState, cachedState.timestamp >= Int32(Date().timeIntervalSince1970) - 5 * 60 {\n"
     if cached_new not in text:
         if text.count(cached_old) != 1:
             raise RuntimeError("BlockAds: cached sponsored message anchor missing")
