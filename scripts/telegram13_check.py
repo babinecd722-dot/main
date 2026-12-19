@@ -453,7 +453,7 @@ expect(upgraded.0 && !upgraded.1, "upgrade retains native action flags")
 expect(upgraded.2 == text && upgraded.3 == entities && upgraded.4 == hideName, "upgrade retains the original caption and hidden sender")
 original = nil; originalGiftText = nil; originalGiftEntities = nil; originalGiftNameHidden = false; keepOriginalInfo = false
 expect(!scanMessage(message) && original != nil, "upgrade without original info still locates original gift card")
-expect(originalGiftText == nil && originalGiftEntities == nil && !originalGiftNameHidden, "upgrade with keepOriginalInfo=false drops original caption and sender metadata")
+expect(originalGiftText == nil && originalGiftEntities == nil && originalGiftNameHidden, "upgrade with keepOriginalInfo=false drops original caption and hides sender")
 keepOriginalInfo = true
 text = ""; entities = []
 let empty = metadata(''' + calls[1] + r''')
