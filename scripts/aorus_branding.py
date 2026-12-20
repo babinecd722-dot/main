@@ -10424,11 +10424,12 @@ def patch_local_premium(tg: Path) -> None:
         "        let rawId = account.peerId.id._internalGetInt64Value()\n"
         "        let wornNow = AorusFakeGiftsStore.wornGift() != nil\n"
         "        let wasWornGift = isStoredStatusFromWornGift(rawId)\n"
-        "        guard let stored = storedEmojiStatus(rawId), (wornNow || wasWornGift) else {\n"
-        "            return\n"
-        "        }\n"
+        "        let stored = storedEmojiStatus(rawId)\n"
         "        if !wornNow && wasWornGift {\n"
         "            persistEmojiStatus(nil, rawId: rawId)\n"
+        "        }\n"
+        "        guard let stored, (wornNow || wasWornGift) else {\n"
+        "            return\n"
         "        }\n"
         "        // nil with the switch off or after gift removal — leaves the native star.\n"
         "        let target = persistedEmojiStatus(rawId)\n"
@@ -17194,7 +17195,7 @@ public enum AorusForwardBypass {
                    let stickerFile = sourceMessage.media.first as? TelegramMediaFile,
                    (stickerFile.isSticker || stickerFile.isAnimatedSticker || stickerFile.isVideoSticker),
                    stickerFile.resource is CloudDocumentMediaResource {
-                    let hasServerPremium = AorusGramPremium.hasServerPremium(account.peerId.toInt64()) || (!AorusGramPremium.isEnabled && (transaction.getPeer(account.peerId) as? TelegramUser)?.flags.contains(.isPremium) == true)
+                    let hasServerPremium = AorusGramPremium.hasServerPremium(account.peerId.id._internalGetInt64Value()) || (!AorusGramPremium.isEnabled && (transaction.getPeer(account.peerId) as? TelegramUser)?.flags.contains(.isPremium) == true)
                     if !stickerFile.isPremiumSticker || hasServerPremium {
                         let keptAttributes = forwardAttributes.filter { !($0 is ForwardOptionsMessageAttribute) && !($0 is ForwardVideoTimestampAttribute) }
                         var replyToMessageId: EngineMessageReplySubject?
@@ -29578,6 +29579,13 @@ private final class AorusGifCarouselVideoView: UIView {
         // Only a video on screen that nobody paused. Every one the app still held started
         // decoding again at once on each return to the app.
         guard self.window != nil, !self.aorusPaused else { return }
+        if let path = self.currentPath,
+           (self.looper == nil || self.looper?.status == .failed || self.queuePlayer.status == .failed || self.queuePlayer.currentItem == nil || self.queuePlayer.currentItem?.status == .failed) {
+            self.looper = nil
+            self.queuePlayer.removeAllItems()
+            let item = AVPlayerItem(url: URL(fileURLWithPath: path))
+            self.looper = AVPlayerLooper(player: self.queuePlayer, templateItem: item)
+        }
         self.queuePlayer.play()
     }
 
@@ -29608,7 +29616,12 @@ private final class AorusGifCarouselVideoView: UIView {
 
     func play(path: String) {
         self.aorusPaused = false
-        if self.currentPath == path {
+        if self.currentPath == path,
+           self.looper != nil,
+           self.looper?.status != .failed,
+           self.queuePlayer.status != .failed,
+           self.queuePlayer.currentItem != nil,
+           self.queuePlayer.currentItem?.status != .failed {
             if self.queuePlayer.timeControlStatus != .playing {
                 self.queuePlayer.play()
             }
@@ -29616,6 +29629,7 @@ private final class AorusGifCarouselVideoView: UIView {
         }
         self.currentPath = path
         self.looper = nil
+        self.queuePlayer.removeAllItems()
         let item = AVPlayerItem(url: URL(fileURLWithPath: path))
         self.looper = AVPlayerLooper(player: self.queuePlayer, templateItem: item)
         self.queuePlayer.play()
@@ -29728,6 +29742,13 @@ final class AorusGifGridVideoView: UIView {
         // Only a video on screen that nobody paused. Every one the app still held started
         // decoding again at once on each return to the app.
         guard self.window != nil, !self.aorusPaused else { return }
+        if let path = self.currentPath,
+           (self.looper == nil || self.looper?.status == .failed || self.queuePlayer.status == .failed || self.queuePlayer.currentItem == nil || self.queuePlayer.currentItem?.status == .failed) {
+            self.looper = nil
+            self.queuePlayer.removeAllItems()
+            let item = AVPlayerItem(url: URL(fileURLWithPath: path))
+            self.looper = AVPlayerLooper(player: self.queuePlayer, templateItem: item)
+        }
         self.queuePlayer.play()
     }
 
@@ -29758,7 +29779,12 @@ final class AorusGifGridVideoView: UIView {
 
     func play(path: String) {
         self.aorusPaused = false
-        if self.currentPath == path {
+        if self.currentPath == path,
+           self.looper != nil,
+           self.looper?.status != .failed,
+           self.queuePlayer.status != .failed,
+           self.queuePlayer.currentItem != nil,
+           self.queuePlayer.currentItem?.status != .failed {
             if self.queuePlayer.timeControlStatus != .playing {
                 self.queuePlayer.play()
             }
@@ -29766,6 +29792,7 @@ final class AorusGifGridVideoView: UIView {
         }
         self.currentPath = path
         self.looper = nil
+        self.queuePlayer.removeAllItems()
         let item = AVPlayerItem(url: URL(fileURLWithPath: path))
         self.looper = AVPlayerLooper(player: self.queuePlayer, templateItem: item)
         self.queuePlayer.play()
@@ -29795,8 +29822,10 @@ final class AorusGifWallpaperHost: UIView {
     }
     private let queuePlayer = AVQueuePlayer()
     private var looper: AVPlayerLooper?
+    private let currentURL: URL
 
     init(url: URL) {
+        self.currentURL = url
         super.init(frame: .zero)
         self.isUserInteractionEnabled = false
         self.backgroundColor = .clear
@@ -29832,6 +29861,12 @@ final class AorusGifWallpaperHost: UIView {
         // Only a video on screen that nobody paused. Every one the app still held started
         // decoding again at once on each return to the app.
         guard self.window != nil, !self.aorusPaused else { return }
+        if self.looper == nil || self.looper?.status == .failed || self.queuePlayer.status == .failed || self.queuePlayer.currentItem == nil || self.queuePlayer.currentItem?.status == .failed {
+            self.looper = nil
+            self.queuePlayer.removeAllItems()
+            let item = AVPlayerItem(url: self.currentURL)
+            self.looper = AVPlayerLooper(player: self.queuePlayer, templateItem: item)
+        }
         self.queuePlayer.play()
     }
 

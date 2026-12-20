@@ -66,10 +66,12 @@ public final class AorusBannerService {
     private var removedLeftovers = false
     private let stateQueue = DispatchQueue(label: "com.aorusgram.banner-service.state", qos: .userInitiated)
     private let mediaQueue = DispatchQueue(label: "com.aorusgram.banner-service.media", qos: .utility)
+    private let cacheLock = NSLock()
     private var lookupCompletions: [Int64: [(Result<AorusBannerAsset?, AorusBannerServiceError>) -> Void]] = [:]
     private var rejectedCandidates = Set<Int64>()
     private var mutatingAccounts = Set<Int64>()
     private var memoryCache: [Int64: AorusBannerAsset] = [:]
+    private var loadedCacheTargets = Set<Int64>()
     private var lookupFreshness: [Int64: (time: TimeInterval, exists: Bool)] = [:]
 
     private init() {
@@ -129,9 +131,7 @@ public final class AorusBannerService {
 
     public func cachedBanner(for targetId: Int64) -> AorusBannerAsset? {
         guard targetId != 0 else { return nil }
-        return self.stateQueue.sync {
-            return self.cachedAssetLocked(targetId: targetId)
-        }
+        return self.cachedAsset(targetId: targetId)
     }
 
     public func resolveBanner(
@@ -160,7 +160,7 @@ public final class AorusBannerService {
                 if !freshness.exists {
                     Self.completeOnMain(completion, with: .success(nil))
                     return
-                } else if let cached = self.cachedAssetLocked(targetId: targetId) {
+                } else if let cached = self.cachedAsset(targetId: targetId) {
                     Self.completeOnMain(completion, with: .success(cached))
                     return
                 }
@@ -303,68 +303,71 @@ public final class AorusBannerService {
     // MARK: - Signed transport
 
     private func performMetadataLookup(targetId: Int64, callerId: Int64) {
-        self.performSignedRequest(
-            method: "GET",
-            path: "/v1/banner/\(targetId)",
-            body: Data(),
-            contentType: nil,
-            callerId: callerId
-        ) { result in
-            switch result {
-            case let .success((data, _)):
-                self.acceptAuthorizedCaller(callerId)
-                guard let metadata = self.decodeMetadata(data: data),
-                      metadata.telegramUserId == targetId else {
-                    self.finishLookup(targetId: targetId, result: .failure(.invalidResponse))
-                    return
-                }
-                guard metadata.exists else {
-                    self.stateQueue.async {
-                        self.removeCachedBanner(targetId: targetId)
-                        self.lookupFreshness[targetId] = (
-                            Date().timeIntervalSinceReferenceDate,
-                            false
-                        )
-                        self.postChanged(targetId: targetId)
-                        self.finishLookup(targetId: targetId, result: .success(nil))
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            self.performSignedRequest(
+                method: "GET",
+                path: "/v1/banner/\(targetId)",
+                body: Data(),
+                contentType: nil,
+                callerId: callerId
+            ) { result in
+                switch result {
+                case let .success((data, _)):
+                    self.acceptAuthorizedCaller(callerId)
+                    guard let metadata = self.decodeMetadata(data: data),
+                          metadata.telegramUserId == targetId else {
+                        self.finishLookup(targetId: targetId, result: .failure(.invalidResponse))
+                        return
                     }
-                    return
-                }
-                if let cached = self.stateQueue.sync(execute: { self.cachedAssetLocked(targetId: targetId) }),
-                   cached.bannerId == metadata.bannerId,
-                   cached.version == metadata.version {
-                    self.markLookupFresh(targetId: targetId, exists: true)
-                    self.finishLookup(targetId: targetId, result: .success(cached))
-                    return
-                }
-                guard let mediaURL = metadata.signedURL else {
-                    self.finishLookup(targetId: targetId, result: .failure(.invalidResponse))
-                    return
-                }
-                self.downloadBanner(metadata: metadata, from: mediaURL) { downloadResult in
-                    switch downloadResult {
-                    case let .success(asset):
+                    guard metadata.exists else {
+                        self.stateQueue.async {
+                            self.removeCachedBanner(targetId: targetId)
+                            self.lookupFreshness[targetId] = (
+                                Date().timeIntervalSinceReferenceDate,
+                                false
+                            )
+                            self.postChanged(targetId: targetId)
+                            self.finishLookup(targetId: targetId, result: .success(nil))
+                        }
+                        return
+                    }
+                    if let cached = self.cachedAsset(targetId: targetId),
+                       cached.bannerId == metadata.bannerId,
+                       cached.version == metadata.version {
                         self.markLookupFresh(targetId: targetId, exists: true)
-                        self.postChanged(targetId: targetId)
-                        self.finishLookup(targetId: targetId, result: .success(asset))
-                    case let .failure(error):
-                        if let stale = self.cachedBanner(for: targetId) {
-                            self.finishLookup(targetId: targetId, result: .success(stale))
-                        } else {
-                            self.finishLookup(targetId: targetId, result: .failure(error))
+                        self.finishLookup(targetId: targetId, result: .success(cached))
+                        return
+                    }
+                    guard let mediaURL = metadata.signedURL else {
+                        self.finishLookup(targetId: targetId, result: .failure(.invalidResponse))
+                        return
+                    }
+                    self.downloadBanner(metadata: metadata, from: mediaURL) { downloadResult in
+                        switch downloadResult {
+                        case let .success(asset):
+                            self.markLookupFresh(targetId: targetId, exists: true)
+                            self.postChanged(targetId: targetId)
+                            self.finishLookup(targetId: targetId, result: .success(asset))
+                        case let .failure(error):
+                            if let stale = self.cachedBanner(for: targetId) {
+                                self.finishLookup(targetId: targetId, result: .success(stale))
+                            } else {
+                                self.finishLookup(targetId: targetId, result: .failure(error))
+                            }
                         }
                     }
-                }
-            case let .failure(error):
-                if error == .telegramIdMismatch {
-                    self.stateQueue.async {
-                        self.rejectedCandidates.insert(callerId)
+                case let .failure(error):
+                    if error == .telegramIdMismatch {
+                        self.stateQueue.async {
+                            self.rejectedCandidates.insert(callerId)
+                        }
                     }
-                }
-                if let stale = self.cachedBanner(for: targetId) {
-                    self.finishLookup(targetId: targetId, result: .success(stale))
-                } else {
-                    self.finishLookup(targetId: targetId, result: .failure(error))
+                    if let stale = self.cachedBanner(for: targetId) {
+                        self.finishLookup(targetId: targetId, result: .success(stale))
+                    } else {
+                        self.finishLookup(targetId: targetId, result: .failure(error))
+                    }
                 }
             }
         }
@@ -631,9 +634,10 @@ public final class AorusBannerService {
             keeping: Set([mediaFilename, posterFilename])
         )
         let installedAsset = self.asset(from: record, directory: directory)
-        self.stateQueue.sync {
-            self.memoryCache[metadata.telegramUserId] = installedAsset
-        }
+        self.cacheLock.lock()
+        self.memoryCache[metadata.telegramUserId] = installedAsset
+        self.loadedCacheTargets.insert(metadata.telegramUserId)
+        self.cacheLock.unlock()
         self.pruneCache(keepingTargetId: metadata.telegramUserId)
         return installedAsset
     }
@@ -692,13 +696,24 @@ public final class AorusBannerService {
         return asset
     }
 
-    private func cachedAssetLocked(targetId: Int64) -> AorusBannerAsset? {
-        if let asset = self.memoryCache[targetId],
+    private func cachedAsset(targetId: Int64) -> AorusBannerAsset? {
+        self.cacheLock.lock()
+        let alreadyLoaded = self.loadedCacheTargets.contains(targetId)
+        let cached = self.memoryCache[targetId]
+        self.cacheLock.unlock()
+
+        if let asset = cached,
            FileManager.default.fileExists(atPath: asset.mediaURL.path) {
             return asset
+        } else if cached == nil && alreadyLoaded {
+            return nil
         }
+
         let asset = self.loadCachedAsset(targetId: targetId)
+        self.cacheLock.lock()
         self.memoryCache[targetId] = asset
+        self.loadedCacheTargets.insert(targetId)
+        self.cacheLock.unlock()
         return asset
     }
 
@@ -723,7 +738,10 @@ public final class AorusBannerService {
     }
 
     private func removeCachedBanner(targetId: Int64) {
+        self.cacheLock.lock()
         self.memoryCache.removeValue(forKey: targetId)
+        self.loadedCacheTargets.insert(targetId)
+        self.cacheLock.unlock()
         guard let directory = try? self.cacheDirectoryURL() else { return }
         if let data = try? Data(contentsOf: self.recordURL(targetId: targetId, directory: directory)),
            let record = try? JSONDecoder().decode(CachedRecord.self, from: data) {
@@ -806,9 +824,10 @@ public final class AorusBannerService {
             }
             try? fm.removeItem(at: entry.recordURL)
             totalSize -= entry.size
-            self.stateQueue.sync {
-                self.memoryCache[entry.record.telegramUserId] = nil
-            }
+            self.cacheLock.lock()
+            self.memoryCache[entry.record.telegramUserId] = nil
+            self.loadedCacheTargets.insert(entry.record.telegramUserId)
+            self.cacheLock.unlock()
         }
     }
 

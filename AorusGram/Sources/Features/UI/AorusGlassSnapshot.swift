@@ -93,6 +93,7 @@ public enum AorusGlassSnapshot {
 
     private static var frozen: [Frozen] = []
     private static var isInstalled = false
+    private static var generation: Int = 0
 
     /// Called once, from the bootstrap.
     public static func install() {
@@ -109,6 +110,7 @@ public enum AorusGlassSnapshot {
         // before the picture the switcher shows is taken, and only now shown: until here the
         // app may merely be under a system panel, with its own glass still live.
         center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            guard !self.frozen.isEmpty else { return }
             self.refit()
             self.reveal()
             // The last re-cut is done: the photographs have served their purpose.
@@ -123,7 +125,12 @@ public enum AorusGlassSnapshot {
         // Live again the moment the app is on its way back, not only once it is active: a
         // passcode or Face ID prompt on return can keep it inactive for a while, and the
         // copies from before it left are pictures of a screen that has since moved on.
-        for name in [UIApplication.willEnterForegroundNotification, UIApplication.didBecomeActiveNotification] {
+        for name in [
+            UIApplication.willEnterForegroundNotification,
+            UIApplication.didBecomeActiveNotification,
+            UIScene.willEnterForegroundNotification,
+            UIScene.didActivateNotification,
+        ] {
             center.addObserver(forName: name, object: nil, queue: .main) { _ in
                 self.thaw()
             }
@@ -134,6 +141,7 @@ public enum AorusGlassSnapshot {
 
     private static func freeze() {
         guard self.frozen.isEmpty else { return }
+        guard UIApplication.shared.applicationState != .background else { return }
         // Nothing to preserve when there is no glass to begin with. Interface 2.0 is one way to
         // have some; the fork's own glass switch is the other. The first is read by its key, the
         // way the patched Telegram code reads it, because the switch itself lives in the UI
@@ -147,6 +155,9 @@ public enum AorusGlassSnapshot {
         // the app: a photograph would be taken for nothing, and of a canvas capture leaves blank.
         guard !AntiScreenshotManager.shared.protectsCapture else { return }
 
+        self.generation &+= 1
+        let token = self.generation
+
         // This runs on the main thread as the app leaves the screen, and also under Control
         // Center, a notification or Face ID, so it is held to a budget: a few panes and a
         // couple of screens' worth of pixels in all, and no second window once the first has
@@ -159,6 +170,9 @@ public enum AorusGlassSnapshot {
             // captured. `capture` drives a full synchronous render pass with no interruption of
             // its own, so the one sure way not to pay for it is not to start it.
             if budget.panes >= Self.paneLimit { break }
+            // A live AVSampleBufferDisplayLayer (e.g., an animated profile banner) can stall
+            // synchronous `drawHierarchy` IPC with the render server during the exit transition.
+            if self.hasActiveSampleBufferLayer(in: window) { continue }
             var panes: [UIView] = []
             self.collectPanes(in: window, into: &panes)
             guard !panes.isEmpty else { continue }
@@ -172,9 +186,11 @@ public enum AorusGlassSnapshot {
                 self.freeze(pane: pane, from: frame, in: window, budget: &budget)
             }
         }
+        guard !self.frozen.isEmpty else { return }
         // The first re-cut, a turn of the run loop after the capture: the layout pass that the
         // screen going inactive sets off has run by then.
         DispatchQueue.main.async {
+            guard self.generation == token else { return }
             self.refit()
         }
     }
@@ -300,12 +316,28 @@ public enum AorusGlassSnapshot {
     // MARK: - Thawing
 
     private static func thaw() {
+        self.generation &+= 1
         let entries = self.frozen
         self.frozen = []
         for entry in entries {
             entry.picture.image = nil
             entry.picture.removeFromSuperview()
         }
+    }
+
+    private static let sampleBufferLayerName = "AVSampleBufferDisplayLayer"
+
+    private static func hasActiveSampleBufferLayer(in view: UIView) -> Bool {
+        if view.isHidden || view.alpha <= 0.01 { return false }
+        if String(describing: type(of: view.layer)) == self.sampleBufferLayerName {
+            return true
+        }
+        for subview in view.subviews {
+            if self.hasActiveSampleBufferLayer(in: subview) {
+                return true
+            }
+        }
+        return false
     }
 
     // MARK: - Finding the panes

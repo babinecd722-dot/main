@@ -124,8 +124,10 @@ public final class AorusCacheManager {
         guard AorusLicenseAccess.isAllowed else { return }
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastCleanupKey)
         DeletedMessagesCache.shared.clearAll()
-        URLCache.shared.removeAllCachedResponses()
-        URLSession.shared.configuration.urlCache?.removeAllCachedResponses()
+        DispatchQueue.global(qos: .utility).async {
+            URLCache.shared.removeAllCachedResponses()
+            URLSession.shared.configuration.urlCache?.removeAllCachedResponses()
+        }
         // Last, and asynchronous inside: this one walks the media box and can take a while on
         // a large cache, whereas the three above return immediately.
         for cleanup in self.wallMediaCleanups.values {

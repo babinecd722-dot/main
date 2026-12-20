@@ -56,7 +56,7 @@ public final class DeletedMessagesCache {
 
     /// On `queue`, as is every other piece of state below.
     private var db: OpaquePointer?
-    private let queue = DispatchQueue(label: "aorusgram.dmc", qos: .background)
+    private let queue = DispatchQueue(label: "aorusgram.dmc", qos: .utility)
     private let directory: URL
     private let dbPath: String
 
@@ -142,12 +142,18 @@ public final class DeletedMessagesCache {
             }
         }
         // The two moments a file that would not open is likely to open now.
+        // Defer foreground pruning slightly so two SQLite connections never contend on the WAL
+        // during the first frames after resume while the UI queries deleted messages.
         for name in [UIApplication.protectedDataDidBecomeAvailableNotification, UIApplication.willEnterForegroundNotification] {
             _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
                 self?.queue.async {
                     guard let self else { return }
-                    _ = self.connection(retry: true)
-                    if self.maintainsStore {
+                    if self.db == nil {
+                        _ = self.connection(retry: true)
+                    }
+                    guard self.maintainsStore else { return }
+                    self.queue.asyncAfter(deadline: .now() + 4.0) { [weak self] in
+                        guard let self, self.maintainsStore else { return }
                         self.pruneIfDue(wanted: { true }, completion: { _ in })
                     }
                 }
@@ -209,7 +215,7 @@ public final class DeletedMessagesCache {
         // serialise writers across connections. Without a busy timeout a write that met the
         // other's transaction failed at once with SQLITE_BUSY and the message was simply never
         // recorded; now it waits for the other transaction to finish.
-        sqlite3_busy_timeout(handle, 5000)
+        sqlite3_busy_timeout(handle, 1500)
         var code = sqlite3_exec(handle, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;", nil, nil, nil)
         if code == SQLITE_OK {
             code = prepareSchema(handle)

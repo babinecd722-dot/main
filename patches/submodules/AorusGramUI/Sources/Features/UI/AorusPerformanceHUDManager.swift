@@ -396,8 +396,9 @@ public final class AorusPerformanceHUDManager {
 
         let manager = AorusGramManager.shared
         let licensed = AorusLicenseAccess.isAllowed
-        applyHUD(enabled: licensed && manager.performanceStatsEnabled)
-        applyCleanup(enabled: licensed && manager.ramAutoClean, intervalSeconds: manager.ramCleanInterval)
+        let isBackground = UIApplication.shared.applicationState == .background
+        applyHUD(enabled: licensed && manager.performanceStatsEnabled && !isBackground)
+        applyCleanup(enabled: licensed && manager.ramAutoClean && !isBackground, intervalSeconds: manager.ramCleanInterval)
     }
 
     @objc private func onSettingsChanged() {
@@ -421,6 +422,7 @@ public final class AorusPerformanceHUDManager {
             self?.stopDisplayLink()
             self?.statsTimer?.invalidate()
             self?.statsTimer = nil
+            self?.applyCleanup(enabled: false, intervalSeconds: 0)
             self?.discardHUDWindow()
         }
     }
@@ -487,8 +489,10 @@ public final class AorusPerformanceHUDManager {
     }
 
     public static func performRAMCleanup() {
-        URLCache.shared.removeAllCachedResponses()
-        URLSession.shared.configuration.urlCache?.removeAllCachedResponses()
+        DispatchQueue.global(qos: .utility).async {
+            URLCache.shared.removeAllCachedResponses()
+            URLSession.shared.configuration.urlCache?.removeAllCachedResponses()
+        }
     }
 
     @discardableResult
