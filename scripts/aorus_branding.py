@@ -34280,6 +34280,8 @@ def main() -> None:
     # After the tab settings: it anchors on the observer and the deinit they add.
     from aorus_tab_bar_resume import patch_tab_bar_resume
     patch_tab_bar_resume(tg)
+    from aorus_tab_switch_safety import patch_tab_switch_safety
+    patch_tab_switch_safety(tg)
     # After the old interface: it anchors on the hairlines that draws between menu rows.
     from aorus_menu_titles import patch_menu_titles
     patch_menu_titles(tg)
