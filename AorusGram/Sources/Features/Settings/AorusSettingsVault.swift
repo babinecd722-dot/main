@@ -55,10 +55,12 @@ public enum AorusSettingsVault {
         return AorusSettingsArchive.saves(in: directory)
     }
 
-    /// Writes a password-protected save. Call off the main thread.
+    /// Writes a save (device-Keychain full backup when `password == nil && !portableOnly`,
+    /// portable settings-only when `portableOnly`, or password-protected full backup when
+    /// `password != nil`). Call off the main thread.
     @discardableResult
-    public static func save(name: String, password: String) throws -> URL {
-        try AorusSettingsArchive.write(name: name, password: password, into: directory())
+    public static func save(name: String, password: String?, portableOnly: Bool = false) throws -> URL {
+        try AorusSettingsArchive.write(name: name, password: password, portableOnly: portableOnly, into: directory())
     }
 
     /// Copies an archive into the folder. Password-protected saves are authenticated when loaded.

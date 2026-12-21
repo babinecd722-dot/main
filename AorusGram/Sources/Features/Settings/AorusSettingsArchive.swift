@@ -19,12 +19,28 @@ public enum AorusSettingsArchive {
     /// The type the app declares for its save files (`UTExportedTypeDeclarations`), so a picker
     /// offers them alone and a share sheet hands them on as what they are.
     public static let typeIdentifier = "org.aorusgram.settings"
+    public static let minimumPasswordLength = 6
+
+    public enum Kind: Equatable {
+        /// Full backup encrypted with a random 256-bit key stored in this device's Keychain.
+        /// Zero password to remember on this device (survives reinstalls), unreadable on others.
+        case deviceFull
+        /// Portable settings & appearance only (no VPN keys, PIN, AI chats, deleted messages,
+        /// account backup, or executable plugins). Loads on any device without a password.
+        case portableSettings
+        /// Full backup encrypted with a user password (PBKDF2-SHA256) for cross-device transfer.
+        case passwordFull
+        /// Older format 1 save (read-only appearance restore).
+        case legacyAppearance
+    }
 
     public struct Summary: Equatable {
         public let url: URL
         public let name: String
         public let date: Date
         public let passwordProtected: Bool
+        public let kind: Kind
+        public let requiresPasswordEntry: Bool
     }
 
     public enum Failure: Error, Equatable {
@@ -32,6 +48,8 @@ public enum AorusSettingsArchive {
         case unreadable
         case passwordRequired
         case invalidPassword
+        /// Device-bound full backup created on a different device whose Keychain key is absent here.
+        case deviceBound
         /// Written by a newer AorusGram than this one.
         case newerFormat
         /// The folder or a file in it could not be read or written.
@@ -41,20 +59,39 @@ public enum AorusSettingsArchive {
     // MARK: - Saving
 
     /// Writes the settings as they are now into `directory`, under `name`, and answers the file.
-    /// A save of the same name is replaced. Call it off the main thread; `prepareCapture()` comes
-    /// first, on the main thread.
-    public static func write(name: String, password: String, into directory: URL) throws -> URL {
+    /// - `portableOnly == true`: portable settings-only archive (`AORSCF1`, no secrets/plugins, no password).
+    /// - `password != nil`: full backup with user password (`AORSPW2`, min 6 chars, portable across devices).
+    /// - `password == nil && !portableOnly`: full backup with a fresh 256-bit random key stored in
+    ///   this device's Keychain (`AORSDV1`, zero password on this device, survives reinstalls).
+    /// Call off the main thread; `prepareCapture()` comes first, on the main thread.
+    public static func write(name: String, password: String?, portableOnly: Bool = false, into directory: URL) throws -> URL {
         guard AorusLicenseAccess.isAllowed else {
             throw Failure.io
         }
-        guard password.count >= 12 else { throw Failure.invalidPassword }
-        var salt = Data(count: saltSize)
-        let randomStatus = salt.withUnsafeMutableBytes { bytes in
-            SecRandomCopyBytes(kSecRandomDefault, bytes.count, bytes.baseAddress!)
+        let targetKind: Kind
+        let key: SymmetricKey
+        let prefix: Data
+        if portableOnly {
+            targetKind = .portableSettings
+            let salt = try randomBytes(count: saltSize)
+            key = portableKey(salt: salt)
+            prefix = portableMagic + salt
+        } else if let password {
+            guard password.count >= minimumPasswordLength else { throw Failure.invalidPassword }
+            targetKind = .passwordFull
+            let salt = try randomBytes(count: saltSize)
+            key = try passwordKey(password, salt: salt)
+            prefix = passwordMagic + salt
+            cachePasswordKey(key, forSalt: salt)
+        } else {
+            targetKind = .deviceFull
+            let keyId = try randomBytes(count: saltSize)
+            let rawKey = try randomBytes(count: 32)
+            guard storeDeviceArchiveKey(rawKey, keyId: keyId) else { throw Failure.io }
+            key = SymmetricKey(data: rawKey)
+            prefix = deviceMagic + keyId
         }
-        guard randomStatus == errSecSuccess else { throw Failure.io }
-        let key = try passwordKey(password, salt: salt)
-        let prefix = passwordMagic + salt
+
         let fm = FileManager.default
         let temporary = fm.temporaryDirectory.appendingPathComponent("aorus-settings-\(UUID().uuidString).\(fileExtension)")
         defer { try? fm.removeItem(at: temporary) }
@@ -64,10 +101,15 @@ public enum AorusSettingsArchive {
             { AorusBackupArchive.Entry(path: Path.meta, body: try JSONEncoder().encode(meta)) },
             { AorusBackupArchive.Entry(path: Path.defaults, body: try plist(ownDefaults(UserDefaults.standard, own: isOwnStandardKey))) },
             { AorusBackupArchive.Entry(path: Path.suite, body: try plist(ownDefaults(UserDefaults(suiteName: suiteName), own: isOwnSuiteKey))) },
-            { AorusBackupArchive.Entry(path: Path.keychain, body: try plist(keychainItems())) },
-            { AorusUserVPNStore.shared.exportedState().map { AorusBackupArchive.Entry(path: Path.vpn, body: $0) } },
+            {
+                let services = targetKind == .portableSettings ? portableKeychainServices : keychainServices
+                return AorusBackupArchive.Entry(path: Path.keychain, body: try plist(try keychainItems(for: services)))
+            },
         ]
-        for file in capturedFiles() {
+        if targetKind != .portableSettings {
+            pending.append({ AorusUserVPNStore.shared.exportedState().map { AorusBackupArchive.Entry(path: Path.vpn, body: $0) } })
+        }
+        for file in capturedFiles(includeSensitive: targetKind != .portableSettings) {
             pending.append({
                 // A file that went away since the list was made is simply not there; one that
                 // is there and cannot be read fails the save, rather than leaving a save that
@@ -112,6 +154,95 @@ public enum AorusSettingsArchive {
         return destination
     }
 
+    /// Re-packages an existing device-bound save into a temporary portable `.aorusgram` copy
+    /// ready for the share sheet — either password-free settings-only (`portableOnly == true`)
+    /// or password-protected full backup (`password != nil`, min 6 chars). Call off main thread.
+    public static func exportCopy(from source: URL, password: String?, portableOnly: Bool) throws -> URL {
+        guard AorusLicenseAccess.isAllowed else { throw Failure.io }
+        let outKind: Kind
+        let outKey: SymmetricKey
+        let outPrefix: Data
+        if portableOnly {
+            outKind = .portableSettings
+            let salt = try randomBytes(count: saltSize)
+            outKey = portableKey(salt: salt)
+            outPrefix = portableMagic + salt
+        } else if let password {
+            guard password.count >= minimumPasswordLength else { throw Failure.invalidPassword }
+            outKind = .passwordFull
+            let salt = try randomBytes(count: saltSize)
+            outKey = try passwordKey(password, salt: salt)
+            outPrefix = passwordMagic + salt
+        } else {
+            throw Failure.passwordRequired
+        }
+
+        var entries: [AorusBackupArchive.Entry] = []
+        var failure: Failure?
+        var coordinationError: NSError?
+        NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: source, options: [], error: &coordinationError) { readable in
+            do {
+                guard let header = try readHeader(readable), header.kind == .deviceFull else {
+                    throw Failure.unreadable
+                }
+                guard let rawKey = loadDeviceArchiveKey(keyId: header.token) else {
+                    throw Failure.deviceBound
+                }
+                let inKey = SymmetricKey(data: rawKey)
+                try AorusBackupArchive.read(url: readable, key: inKey, limits: limits, prefix: header.prefix) { entry in
+                    if outKind == .portableSettings {
+                        switch entry.path {
+                        case Path.meta, Path.defaults, Path.suite:
+                            entries.append(entry)
+                        case Path.keychain:
+                            if let rows = try PropertyListSerialization.propertyList(from: entry.body, format: nil) as? [[String: Any]] {
+                                let safeRows = rows.filter { row in
+                                    guard let service = row["service"] as? String else { return false }
+                                    return portableKeychainServices.contains(service)
+                                }
+                                entries.append(AorusBackupArchive.Entry(path: Path.keychain, body: try plist(safeRows)))
+                            }
+                        case Path.vpn:
+                            break
+                        default:
+                            if let file = FileEntry(entryPath: entry.path),
+                               let u = unit(scope: file.scope, relativePath: file.relativePath),
+                               !sensitiveUnitPaths.contains(u.path) {
+                                entries.append(entry)
+                            }
+                        }
+                    } else {
+                        entries.append(entry)
+                    }
+                }
+            } catch let error as Failure {
+                failure = error
+            } catch {
+                failure = .unreadable
+            }
+        }
+        if coordinationError != nil && failure == nil { failure = .io }
+        if let failure { throw failure }
+        guard !entries.isEmpty else { throw Failure.unreadable }
+
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("aorus-export-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let target = dir.appendingPathComponent(source.lastPathComponent)
+        var index = 0
+        do {
+            try AorusBackupArchive.write(to: target, key: outKey, limits: limits, prefix: outPrefix) {
+                guard index < entries.count else { return nil }
+                defer { index += 1 }
+                return entries[index]
+            }
+        } catch {
+            try? fm.removeItem(at: dir)
+            throw Failure.io
+        }
+        return target
+    }
+
     /// Before a save reads the stores' files: each one writes everything down. Main thread.
     public static func prepareCapture() {
         NotificationCenter.default.post(name: AorusSettingsLifecycle.willCapture, object: nil)
@@ -138,13 +269,30 @@ public enum AorusSettingsArchive {
                 let values = try readable.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
                 guard values.isRegularFile == true, let size = values.fileSize, size > 0,
                       UInt64(size) <= limits.maxSealedArchiveSize else { throw Failure.unreadable }
-                if try readPasswordPrefix(readable) != nil {
+                if let header = try readHeader(readable) {
                     let date = try readable.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast
-                    return Summary(url: url, name: url.deletingPathExtension().lastPathComponent, date: date, passwordProtected: true)
+                    let name = url.deletingPathExtension().lastPathComponent
+                    let isPassword = header.kind == .passwordFull
+                    let needsPrompt = isPassword && loadCachedPasswordKey(forSalt: header.token) == nil
+                    return Summary(
+                        url: url,
+                        name: name,
+                        date: date,
+                        passwordProtected: isPassword,
+                        kind: header.kind,
+                        requiresPasswordEntry: needsPrompt
+                    )
                 }
                 let meta = try readLegacyMeta(readable)
                 guard meta.format == 1 else { throw Failure.newerFormat }
-                return Summary(url: url, name: meta.name, date: Date(timeIntervalSince1970: meta.date), passwordProtected: false)
+                return Summary(
+                    url: url,
+                    name: meta.name,
+                    date: Date(timeIntervalSince1970: meta.date),
+                    passwordProtected: false,
+                    kind: .legacyAppearance,
+                    requiresPasswordEntry: false
+                )
             }
         }
         guard coordinationError == nil else { throw Failure.io }
@@ -177,10 +325,10 @@ public enum AorusSettingsArchive {
         fileprivate let keychain: [[String: Any]]
         fileprivate let vpn: Data?
         fileprivate let files: Set<String>
-        fileprivate let isLegacy: Bool
+        fileprivate let kind: Kind
         public let name: String
 
-        fileprivate init(staging: URL, standard: [String: Any], suite: [String: Any], keychain: [[String: Any]], vpn: Data?, files: Set<String>, name: String, isLegacy: Bool) {
+        fileprivate init(staging: URL, standard: [String: Any], suite: [String: Any], keychain: [[String: Any]], vpn: Data?, files: Set<String>, name: String, kind: Kind) {
             self.staging = staging
             self.standard = standard
             self.suite = suite
@@ -188,7 +336,7 @@ public enum AorusSettingsArchive {
             self.vpn = vpn
             self.files = files
             self.name = name
-            self.isLegacy = isLegacy
+            self.kind = kind
         }
 
         deinit {
@@ -217,20 +365,41 @@ public enum AorusSettingsArchive {
         var vpn: Data?
         var files = Set<String>()
         var canonicalPaths = Set<String>()
-        var isLegacy = true
+        var detectedKind: Kind = .legacyAppearance
         var failure: Failure?
         var coordinationError: NSError?
         NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: [], error: &coordinationError) { readable in
             do {
-                let prefix = try readPasswordPrefix(readable)
-                isLegacy = prefix == nil
+                let header = try readHeader(readable)
+                let prefix: Data? = header?.prefix
+                detectedKind = header?.kind ?? .legacyAppearance
                 let key: SymmetricKey
-                if let prefix {
-                    guard let password else { throw Failure.passwordRequired }
-                    key = try passwordKey(password, salt: Data(prefix.suffix(saltSize)))
-                } else {
+                var cacheSaltAfterRead: Data?
+                switch detectedKind {
+                case .passwordFull:
+                    guard let header else { throw Failure.unreadable }
+                    if let password {
+                        key = try passwordKey(password, salt: header.token)
+                        cacheSaltAfterRead = header.token
+                    } else if let cached = loadCachedPasswordKey(forSalt: header.token) {
+                        key = cached
+                    } else {
+                        throw Failure.passwordRequired
+                    }
+                case .deviceFull:
+                    guard let header else { throw Failure.unreadable }
+                    guard let rawKey = loadDeviceArchiveKey(keyId: header.token) else {
+                        throw Failure.deviceBound
+                    }
+                    key = SymmetricKey(data: rawKey)
+                case .portableSettings:
+                    guard let header else { throw Failure.unreadable }
+                    key = portableKey(salt: header.token)
+                case .legacyAppearance:
                     key = legacyKey()
                 }
+                let isLegacy = detectedKind == .legacyAppearance
+                let isPortableOnly = detectedKind == .portableSettings
                 try AorusBackupArchive.read(url: readable, key: key, limits: limits, prefix: prefix ?? Data()) { entry in
                     if meta == nil {
                         guard entry.path == Path.meta, let decoded = try? JSONDecoder().decode(Meta.self, from: entry.body) else {
@@ -251,12 +420,24 @@ public enum AorusSettingsArchive {
                         guard let rows = try PropertyListSerialization.propertyList(from: entry.body, format: nil) as? [[String: Any]] else {
                             throw Failure.unreadable
                         }
-                        keychain = rows
+                        if isPortableOnly {
+                            keychain = rows.filter { row in
+                                guard let service = row["service"] as? String else { return false }
+                                return portableKeychainServices.contains(service)
+                            }
+                        } else {
+                            keychain = rows
+                        }
                     case Path.vpn:
-                        if !isLegacy { vpn = entry.body }
+                        if !isLegacy && !isPortableOnly { vpn = entry.body }
                     default:
                         guard !isLegacy else { return }
                         guard let file = FileEntry(entryPath: entry.path) else { throw Failure.unreadable }
+                        if isPortableOnly,
+                           let u = unit(scope: file.scope, relativePath: file.relativePath),
+                           sensitiveUnitPaths.contains(u.path) {
+                            return
+                        }
                         let canonical = file.entryPath.precomposedStringWithCanonicalMapping.lowercased()
                         guard canonicalPaths.insert(canonical).inserted else { throw Failure.unreadable }
                         guard let body = try safeImportedBody(entry.body, file: file) else { return }
@@ -266,10 +447,13 @@ public enum AorusSettingsArchive {
                         files.insert(file.entryPath)
                     }
                 }
+                if let salt = cacheSaltAfterRead {
+                    cachePasswordKey(key, forSalt: salt)
+                }
             } catch let error as Failure {
                 failure = error
             } catch {
-                failure = isLegacy ? .unreadable : .invalidPassword
+                failure = detectedKind == .passwordFull ? .invalidPassword : .unreadable
             }
         }
         if coordinationError != nil && failure == nil {
@@ -286,7 +470,7 @@ public enum AorusSettingsArchive {
             try? fm.removeItem(at: staging)
             throw Failure.unreadable
         }
-        return Prepared(staging: staging, standard: standard, suite: suite, keychain: keychain, vpn: vpn, files: files, name: meta.name, isLegacy: isLegacy)
+        return Prepared(staging: staging, standard: standard, suite: suite, keychain: keychain, vpn: vpn, files: files, name: meta.name, kind: detectedKind)
     }
 
     /// How a load ended, so the caller can tell the user the truth rather than a guess.
@@ -304,25 +488,13 @@ public enum AorusSettingsArchive {
     /// Puts a prepared save in force. Main thread. The stores let go of their files first and
     /// read everything again after; the core ones are read again here, the interface module
     /// and Telegram's own stores by the caller.
-    ///
-    /// Within the process it is all or nothing: the files go in first, each keeping what it
-    /// replaced, then the keychain items keeping theirs; the settings and the VPN, which cannot
-    /// fail, only once both are in. If either cannot be written in full it is put back, and the
-    /// result says whether putting it back succeeded — `rolledBack` when the app is exactly as it
-    /// was, `incomplete` when it could not be fully restored. The one case this cannot cover is
-    /// the process being killed mid-apply: the file half is replaced atomically a file at a time
-    /// with its predecessor kept beside it, but there is no on-disk journal spanning files and
-    /// keychain, and the keychain's prior values are held only in memory — persisting them would
-    /// write secrets to disk — so a kill between the file and keychain phases can leave the two
-    /// out of step until the next load. `rolledBack`/`incomplete` are reported for the in-process
-    /// failures, which are the ones this can act on.
     @discardableResult
     public static func apply(_ prepared: Prepared) -> Outcome {
         guard AorusLicenseAccess.isAllowed else {
             return .rolledBack
         }
         NotificationCenter.default.post(name: AorusSettingsLifecycle.willImport, object: nil)
-        if prepared.isLegacy {
+        if prepared.kind == .legacyAppearance {
             for (key, value) in prepared.standard where isLegacyPreference(key, value: value) {
                 UserDefaults.standard.set(value, forKey: key)
             }
@@ -331,15 +503,19 @@ public enum AorusSettingsArchive {
             return .loaded
         }
 
+        let includeSensitive = prepared.kind != .portableSettings
+        let services = includeSensitive ? keychainServices : portableKeychainServices
         var outcome: Outcome = .rolledBack
-        switch placeFiles(from: prepared.staging, saved: prepared.files) {
+        switch placeFiles(from: prepared.staging, saved: prepared.files, includeSensitive: includeSensitive) {
         case let .placed(files):
-            switch replaceKeychain(with: prepared.keychain) {
+            switch replaceKeychain(with: prepared.keychain, services: services) {
             case let .placed(keychain):
                 replaceDefaults(UserDefaults.standard, with: prepared.standard, own: isOwnStandardKey)
                 normalizeInterfaceSelection(in: UserDefaults.standard)
                 replaceDefaults(UserDefaults(suiteName: suiteName), with: prepared.suite, own: isOwnSuiteKey)
-                AorusUserVPNStore.shared.importState(prepared.vpn)
+                if includeSensitive {
+                    AorusUserVPNStore.shared.importState(prepared.vpn)
+                }
                 keychain.commit()
                 files.commit()
                 outcome = .loaded
@@ -441,6 +617,13 @@ public enum AorusSettingsArchive {
     ]
     private static let accountBackupService = "aorusgram_account_backup"
     private static let aiHistoryService = "com.aorusgram.ai.history"
+    /// Private/secret keychain services excluded from password-free portable settings saves.
+    private static let sensitiveKeychainServices: Set<String> = [
+        accountBackupService, aiHistoryService, "com.aorusgram.secretpin",
+    ]
+    private static let portableKeychainServices: [String] = keychainServices.filter {
+        !sensitiveKeychainServices.contains($0)
+    }
 
     /// Local archives a save without them leaves where they are: a save from before the account
     /// backup, the AI chats, the saved deleted messages or the pinboard existed must not delete them.
@@ -523,6 +706,14 @@ public enum AorusSettingsArchive {
 
     private static let cacheFolders: Set<String> = ["AorusGram/PublicBanners"]
     private static let keptDatabases: Set<String> = ["AorusGram/deleted_messages.sqlite", "AorusGram/pinboard.sqlite"]
+    /// Private data & executable plugins excluded from password-free portable settings saves.
+    private static let sensitiveUnitPaths: Set<String> = [
+        "AorusGram/Plugins",
+        "AorusGram/deleted_messages.sqlite",
+        "AorusGram/pinboard.sqlite",
+        "AorusAI",
+        "AorusPeerNotes",
+    ]
 
     /// The unit a file belongs to, or nil for one no save takes.
     private static func unit(scope: Scope, relativePath: String) -> Unit? {
@@ -546,7 +737,7 @@ public enum AorusSettingsArchive {
         let entryPath: String
     }
 
-    private static func capturedFiles() -> [CapturedFile] {
+    private static func capturedFiles(includeSensitive: Bool = true) -> [CapturedFile] {
         let fm = FileManager.default
         var result: [CapturedFile] = []
         for (scope, root) in roots {
@@ -569,7 +760,8 @@ public enum AorusSettingsArchive {
                 let url = base.appendingPathComponent(relative)
                 var isFolder: ObjCBool = false
                 guard fm.fileExists(atPath: url.path, isDirectory: &isFolder), !isFolder.boolValue else { continue }
-                guard unit(scope: scope, relativePath: relative) != nil else { continue }
+                guard let u = unit(scope: scope, relativePath: relative) else { continue }
+                if !includeSensitive && sensitiveUnitPaths.contains(u.path) { continue }
                 result.append(CapturedFile(url: url, entryPath: FileEntry(scope: scope, relativePath: relative).entryPath))
             }
         }
@@ -631,7 +823,7 @@ public enum AorusSettingsArchive {
     }
 
     /// Whether the files went in, or could not and were put back — and, if so, whether putting
-    /// them back fully succeeded.
+    /// it back fully succeeded.
     private enum FilesResult {
         case placed(FilesChange)
         case failed(rolledBack: Bool)
@@ -643,7 +835,7 @@ public enum AorusSettingsArchive {
     /// deleted. On any failure everything is put back and `.failed` carries whether that
     /// succeeded; otherwise `.placed`, to be committed or put back once the rest of the load is
     /// known.
-    private static func placeFiles(from staging: URL, saved: Set<String>) -> FilesResult {
+    private static func placeFiles(from staging: URL, saved: Set<String>, includeSensitive: Bool = true) -> FilesResult {
         let fm = FileManager.default
         guard let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return .failed(rolledBack: true) }
         let change = FilesChange(holding: support.appendingPathComponent(".aorus-settings-held-\(UUID().uuidString)", isDirectory: true))
@@ -654,7 +846,7 @@ public enum AorusSettingsArchive {
                 savedUnits.insert(unit)
             }
         }
-        let current = capturedFiles()
+        let current = capturedFiles(includeSensitive: includeSensitive)
 
         // Disable each restored plugin before placing its source in any existing installation.
         let (manifests, otherEntries) = savedEntries.reduce(into: ([FileEntry](), [FileEntry]())) { result, entry in
@@ -790,9 +982,9 @@ public enum AorusSettingsArchive {
 
     /// Every item of every service the save takes. An item the keychain refuses to give fails
     /// the save instead of being left out of it.
-    private static func keychainItems() throws -> [[String: Any]] {
+    private static func keychainItems(for services: [String] = keychainServices) throws -> [[String: Any]] {
         var result: [[String: Any]] = []
-        for service in keychainServices {
+        for service in services {
             guard let rows = items(in: service) else { throw SaveIncomplete() }
             result += rows
         }
@@ -846,16 +1038,17 @@ public enum AorusSettingsArchive {
     /// `.failed` carries whether that fully succeeded; otherwise `.placed`, to be committed or put
     /// back once the rest of the load is known. A service that cannot even be read is a failure
     /// before anything was written, so nothing had to be put back.
-    private static func replaceKeychain(with saved: [[String: Any]]) -> KeychainResult {
+    private static func replaceKeychain(with saved: [[String: Any]], services: [String] = keychainServices) -> KeychainResult {
+        let allowed = Set(services)
         var byService: [String: [[String: Any]]] = [:]
         for item in saved {
-            guard let service = item["service"] as? String, keychainServices.contains(service),
+            guard let service = item["service"] as? String, allowed.contains(service),
                   item["account"] is String, item["data"] is Data else { continue }
             byService[service, default: []].append(item)
         }
         let change = KeychainChange()
         var replaced: [String] = []
-        for service in keychainServices {
+        for service in services {
             let items = byService[service] ?? []
             if items.isEmpty && keptWhenAbsent.contains(service) {
                 continue
@@ -1015,16 +1208,104 @@ public enum AorusSettingsArchive {
     }
 
     private static let passwordMagic = Data("AORSPW2".utf8)
+    private static let deviceMagic = Data("AORSDV1".utf8)
+    private static let portableMagic = Data("AORSCF1".utf8)
     private static let saltSize = 16
+    private static let deviceKeyService = "com.aorusgram.settings.archivekeys"
+    private static let cachedPasswordKeyService = "com.aorusgram.settings.pwcache"
 
-    private static func readPasswordPrefix(_ url: URL) throws -> Data? {
+    private struct ArchiveHeader {
+        let kind: Kind
+        let prefix: Data
+        let token: Data
+    }
+
+    private static func readHeader(_ url: URL) throws -> ArchiveHeader? {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
-        let size = passwordMagic.count + saltSize
-        let prefix = try handle.read(upToCount: size) ?? Data()
-        guard prefix.starts(with: passwordMagic) else { return nil }
-        guard prefix.count == size else { throw Failure.unreadable }
-        return prefix
+        let magicSize = passwordMagic.count
+        let totalSize = magicSize + saltSize
+        let prefix = try handle.read(upToCount: totalSize) ?? Data()
+        let kind: Kind
+        if prefix.starts(with: passwordMagic) {
+            kind = .passwordFull
+        } else if prefix.starts(with: deviceMagic) {
+            kind = .deviceFull
+        } else if prefix.starts(with: portableMagic) {
+            kind = .portableSettings
+        } else {
+            return nil
+        }
+        guard prefix.count == totalSize else { throw Failure.unreadable }
+        return ArchiveHeader(kind: kind, prefix: prefix, token: Data(prefix.suffix(saltSize)))
+    }
+
+    private static func randomBytes(count: Int) throws -> Data {
+        var bytes = Data(count: count)
+        let status = bytes.withUnsafeMutableBytes { buffer in
+            SecRandomCopyBytes(kSecRandomDefault, buffer.count, buffer.baseAddress!)
+        }
+        guard status == errSecSuccess else { throw Failure.io }
+        return bytes
+    }
+
+    private static func hexAccount(_ data: Data) -> String {
+        return data.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func storeDeviceArchiveKey(_ rawKey: Data, keyId: Data) -> Bool {
+        return writeItem(
+            service: deviceKeyService,
+            account: hexAccount(keyId),
+            data: rawKey,
+            accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String
+        )
+    }
+
+    private static func loadDeviceArchiveKey(keyId: Data) -> Data? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: deviceKeyService,
+            kSecAttrAccount as String: hexAccount(keyId),
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var value: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &value) == errSecSuccess,
+              let data = value as? Data,
+              data.count == 32 else {
+            return nil
+        }
+        return data
+    }
+
+    private static func cachePasswordKey(_ key: SymmetricKey, forSalt salt: Data) {
+        let account = hexAccount(Data(SHA256.hash(data: salt)))
+        let raw = key.withUnsafeBytes { Data($0) }
+        _ = writeItem(
+            service: cachedPasswordKeyService,
+            account: account,
+            data: raw,
+            accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String
+        )
+    }
+
+    private static func loadCachedPasswordKey(forSalt salt: Data) -> SymmetricKey? {
+        let account = hexAccount(Data(SHA256.hash(data: salt)))
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: cachedPasswordKeyService,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var value: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &value) == errSecSuccess,
+              let data = value as? Data,
+              data.count == 32 else {
+            return nil
+        }
+        return SymmetricKey(data: data)
     }
 
     private static func passwordKey(_ password: String, salt: Data) throws -> SymmetricKey {
@@ -1037,12 +1318,23 @@ public enum AorusSettingsArchive {
         return SymmetricKey(data: output)
     }
 
-    // Read-only compatibility with old settings presets. New archives never use this key.
+    // Read-only compatibility with old settings presets, and authenticated key derivation for
+    // password-free portable settings-only saves (which never carry secrets or executable plugins).
     private static let keyMask: [UInt8] = [0xd4, 0x73, 0x89, 0x09, 0x36, 0x39, 0x8a, 0xff, 0x1b, 0x97, 0x91, 0xd5, 0x52, 0x51, 0x38, 0xf9]
     private static let keyBody: [UInt8] = [
         0x6e, 0xcd, 0x82, 0x35, 0xc0, 0x9c, 0x2d, 0xc7, 0x62, 0x87, 0xe4, 0xdd, 0x1d, 0xa4, 0x8a, 0xaa,
         0x24, 0x94, 0xae, 0x04, 0x16, 0xe3, 0x09, 0xf1, 0xc7, 0x50, 0x0c, 0x5a, 0x4c, 0xe6, 0x86, 0x69,
     ]
+
+    private static func portableKey(salt: Data) -> SymmetricKey {
+        let secret = keyBody.enumerated().map { index, byte in byte ^ keyMask[index % keyMask.count] }
+        return HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: SymmetricKey(data: Data(secret)),
+            salt: salt,
+            info: Data("AORSBK settings portable v1".utf8),
+            outputByteCount: 32
+        )
+    }
 
     private static func legacyKey() -> SymmetricKey {
         let secret = keyBody.enumerated().map { index, byte in byte ^ keyMask[index % keyMask.count] }

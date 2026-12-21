@@ -713,8 +713,10 @@ public final class AorusAnimatedProfileBackgroundView: UIView {
     private var remoteRefreshTimer: Timer?
     private var playbackRecheckWorkItems: [DispatchWorkItem] = []
     private var postResumeRecheckWorkItem: DispatchWorkItem?
+    private var settleViewportHeightWorkItem: DispatchWorkItem?
     private var stableMediaViewportWidth: CGFloat?
     private var stableMediaViewportHeight: CGFloat?
+    private var stableMediaTopInset: CGFloat?
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -808,6 +810,7 @@ public final class AorusAnimatedProfileBackgroundView: UIView {
 
     deinit {
         self.remoteRefreshTimer?.invalidate()
+        self.settleViewportHeightWorkItem?.cancel()
         self.cancelPlaybackRechecks()
         for token in self.notificationTokens {
             NotificationCenter.default.removeObserver(token)
@@ -824,17 +827,32 @@ public final class AorusAnimatedProfileBackgroundView: UIView {
         if identityChanged {
             self.lastLookupTargetId = nil
             self.lastLookupTime = 0.0
-            self.stableMediaViewportWidth = nil
-            self.stableMediaViewportHeight = nil
+            self.resetStableMediaViewport()
         }
         self.reload(force: identityChanged || visibilityChanged, requestRemote: true)
         self.updateRemoteRefreshTimer()
+    }
+
+    private func resetStableMediaViewport() {
+        self.settleViewportHeightWorkItem?.cancel()
+        self.settleViewportHeightWorkItem = nil
+        self.stableMediaViewportWidth = nil
+        self.stableMediaViewportHeight = nil
+        self.stableMediaTopInset = nil
     }
 
     public override func didMoveToWindow() {
         super.didMoveToWindow()
         if self.window == nil {
             self.cancelPlaybackRechecks()
+            self.settleViewportHeightWorkItem?.cancel()
+            self.settleViewportHeightWorkItem = nil
+        } else {
+            // Discard any viewport height captured before attaching to a window (when
+            // statusBarHeight may still have been 0 in Settings) so the banner always reaches
+            // the top of the screen under the status bar.
+            self.resetStableMediaViewport()
+            self.setNeedsLayout()
         }
         self.updatePlayback()
         if self.window != nil {
@@ -879,15 +897,57 @@ public final class AorusAnimatedProfileBackgroundView: UIView {
     /// Telegram cover is never exposed during extreme overscroll.
     private func mediaFrame(for viewportFrame: CGRect) -> CGRect {
         let viewportWidth = max(1.0, viewportFrame.width)
+        let viewportHeight = max(1.0, viewportFrame.height)
+        guard let window = self.window else {
+            return CGRect(
+                x: 0.0,
+                y: 0.0,
+                width: viewportWidth,
+                height: viewportHeight
+            )
+        }
+        let topInset = window.safeAreaInsets.top
         if let stableWidth = self.stableMediaViewportWidth,
            abs(stableWidth - viewportWidth) > 1.0 {
-            self.stableMediaViewportWidth = nil
-            self.stableMediaViewportHeight = nil
+            self.resetStableMediaViewport()
+        } else if let stableInset = self.stableMediaTopInset,
+                  abs(stableInset - topInset) > 0.5 {
+            self.resetStableMediaViewport()
         }
         if self.stableMediaViewportHeight == nil,
            viewportFrame.height > 1.0 {
             self.stableMediaViewportWidth = viewportWidth
             self.stableMediaViewportHeight = viewportFrame.height
+            self.stableMediaTopInset = topInset
+        } else if let stableHeight = self.stableMediaViewportHeight {
+            if viewportFrame.height > stableHeight + 1.0 {
+                // If the header grows permanently (status bar inset arriving, profile/settings
+                // header finishing layout, or returning from a scrolled initial frame), adopt
+                // the settled resting height once it stops changing for 0.15s. Active overscroll
+                // drags keep changing each frame and spring back, so they never rescale.
+                let candidateHeight = viewportFrame.height
+                self.settleViewportHeightWorkItem?.cancel()
+                let item = DispatchWorkItem { [weak self] in
+                    guard let self, self.window != nil else { return }
+                    self.settleViewportHeightWorkItem = nil
+                    let currentHeight = (self.contentFrame ?? self.bounds).height
+                    if currentHeight >= candidateHeight - 1.0,
+                       let currentStable = self.stableMediaViewportHeight,
+                       currentHeight > currentStable + 1.0 {
+                        self.stableMediaViewportHeight = currentHeight
+                        self.stableMediaTopInset = self.window?.safeAreaInsets.top
+                        UIView.performWithoutAnimation {
+                            self.setNeedsLayout()
+                            self.layoutIfNeeded()
+                        }
+                    }
+                }
+                self.settleViewportHeightWorkItem = item
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: item)
+            } else if self.settleViewportHeightWorkItem != nil {
+                self.settleViewportHeightWorkItem?.cancel()
+                self.settleViewportHeightWorkItem = nil
+            }
         }
         let mediaHeight = max(1.0, self.stableMediaViewportHeight ?? viewportFrame.height)
         return CGRect(
