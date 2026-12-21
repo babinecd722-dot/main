@@ -181,10 +181,6 @@ final class AorusSettingsTransferSheet: UIViewController, UITextFieldDelegate, U
 
     private let fieldPanel = UIView()
     private let nameField = UITextField()
-    private let modeSegment = UISegmentedControl(items: [
-        aorusL("Полный", "Full"),
-        aorusL("Настройки", "Settings"),
-    ])
 
     private let listPanel = UIView()
     private let listScroll = UIScrollView()
@@ -195,7 +191,6 @@ final class AorusSettingsTransferSheet: UIViewController, UITextFieldDelegate, U
     private let importButton = UIButton(type: .system)
     /// The save just imported, chosen once the list is read again.
     private var pendingSelection: String?
-    private var temporaryExportDirectories: [URL] = []
 
     private let noteLabel = UILabel()
     private let primaryButton = AorusSettingsFilledButton()
@@ -235,9 +230,6 @@ final class AorusSettingsTransferSheet: UIViewController, UITextFieldDelegate, U
 
     deinit {
         NotificationCenter.default.removeObserver(self)
-        for dir in temporaryExportDirectories {
-            try? FileManager.default.removeItem(at: dir)
-        }
     }
 
     // MARK: Building
@@ -292,10 +284,6 @@ final class AorusSettingsTransferSheet: UIViewController, UITextFieldDelegate, U
             nameField.text = AorusSettingsTransferSheet.suggestedName()
             nameField.addTarget(self, action: #selector(nameChanged), for: .editingChanged)
             fieldPanel.addSubview(nameField)
-
-            modeSegment.selectedSegmentIndex = 0
-            modeSegment.addTarget(self, action: #selector(modeChanged), for: .valueChanged)
-            card.addSubview(modeSegment)
         } else {
             listPanel.layer.cornerRadius = 14.0
             listPanel.layer.cornerCurve = .continuous
@@ -390,17 +378,10 @@ final class AorusSettingsTransferSheet: UIViewController, UITextFieldDelegate, U
     private func refreshContent() {
         switch mode {
         case .save:
-            if modeSegment.selectedSegmentIndex == 1 {
-                captionLabel.text = aorusL(
-                    "Переключатели, интерфейс, оформление, подарки и звёзды — без пароля для любого устройства (VPN, AI-чаты и удалённые сообщения не включаются).",
-                    "Switches, interface, appearance, gifts and Stars — password-free for any device (excludes VPN, AI chats and deleted messages)."
-                )
-            } else {
-                captionLabel.text = aorusL(
-                    "Всё целиком: настройки, подарки, VPN, AI-чаты и удалённые сообщения. Ключ хранится в Keychain этого iPhone — пароль не нужен.",
-                    "Everything: settings, gifts, VPN, AI chats and deleted messages. Key is stored in this iPhone's Keychain — no password needed."
-                )
-            }
+            captionLabel.text = aorusL(
+                "Переключатели, подарки, звёзды, юзернеймы и всё остальное, что вы настроили в AorusGram. Вернуть их можно в любой момент.",
+                "Switches, gifts, Stars, usernames and everything else you've set up in AorusGram. You can bring them back any time."
+            )
             let name = currentName()
             let replaces = !name.isEmpty && saves.contains { $0.url.lastPathComponent.lowercased() == AorusSettingsArchive.fileName(for: name).lowercased() }
             primaryButton.setTitle(replaces ? aorusL("Заменить", "Replace") : aorusL("Сохранить", "Save"), for: .normal)
@@ -451,20 +432,6 @@ final class AorusSettingsTransferSheet: UIViewController, UITextFieldDelegate, U
         return formatter.string(from: date)
     }
 
-    private static func subtitleText(for summary: AorusSettingsArchive.Summary) -> String {
-        let date = dateText(summary.date)
-        switch summary.kind {
-        case .deviceFull:
-            return date + " · " + aorusL("Полный", "Full")
-        case .portableSettings:
-            return date + " · " + aorusL("Настройки", "Settings")
-        case .passwordFull:
-            return date + " · " + aorusL("С паролем", "Protected")
-        case .legacyAppearance:
-            return date + " · " + aorusL("Оформление", "Appearance")
-        }
-    }
-
     // MARK: The saves
 
     private func refreshSaves() {
@@ -509,7 +476,7 @@ final class AorusSettingsTransferSheet: UIViewController, UITextFieldDelegate, U
                 let row = AorusSettingsSaveRow()
                 row.configure(
                     summary: summary,
-                    date: AorusSettingsTransferSheet.subtitleText(for: summary),
+                    date: AorusSettingsTransferSheet.dateText(summary.date),
                     isSelected: summary.url == selectedURL,
                     isLast: index == saves.count - 1
                 )
@@ -554,79 +521,16 @@ final class AorusSettingsTransferSheet: UIViewController, UITextFieldDelegate, U
 
     // MARK: Moving saves between devices
 
-    /// Shares the save's file through the system share sheet. Portable saves share directly;
-    /// device-bound full backups let the user export either a password-free settings copy or a
-    /// password-protected full backup for another device.
+    /// Shares the save's file directly through the system share sheet: to Files, AirDrop, or a chat.
     private func export(_ summary: AorusSettingsArchive.Summary, from row: UIView?) {
         guard !isBusy else { return }
-        if summary.kind != .deviceFull {
-            let activity = UIActivityViewController(activityItems: [summary.url], applicationActivities: nil)
-            activity.overrideUserInterfaceStyle = palette.isDark ? .dark : .light
-            if let popover = activity.popoverPresentationController {
-                popover.sourceView = row ?? card
-                popover.sourceRect = (row ?? card).bounds
-            }
-            present(activity, animated: true)
-            return
-        }
-        let sheet = UIAlertController(
-            title: aorusL("Экспорт для другого устройства", "Export for Another Device"),
-            message: aorusL(
-                "Полный бэкап защищён ключом этого iPhone. Выберите формат для передачи:",
-                "Full backups use this iPhone's Keychain key. Choose how to share:"
-            ),
-            preferredStyle: .actionSheet
-        )
-        sheet.addAction(UIAlertAction(title: aorusL("Только настройки (без пароля)", "Settings Only (No Password)"), style: .default) { [weak self, weak row] _ in
-            self?.exportDeviceSave(summary, password: nil, portableOnly: true, from: row)
-        })
-        sheet.addAction(UIAlertAction(title: aorusL("Полный бэкап (с паролем)", "Full Backup (With Password)"), style: .default) { [weak self, weak row] _ in
-            self?.requestArchivePassword(saving: true) { password in
-                self?.exportDeviceSave(summary, password: password, portableOnly: false, from: row)
-            }
-        })
-        sheet.addAction(UIAlertAction(title: aorusL("Отмена", "Cancel"), style: .cancel))
-        sheet.overrideUserInterfaceStyle = palette.isDark ? .dark : .light
-        if let popover = sheet.popoverPresentationController {
+        let activity = UIActivityViewController(activityItems: [summary.url], applicationActivities: nil)
+        activity.overrideUserInterfaceStyle = palette.isDark ? .dark : .light
+        if let popover = activity.popoverPresentationController {
             popover.sourceView = row ?? card
             popover.sourceRect = (row ?? card).bounds
         }
-        present(sheet, animated: true)
-    }
-
-    private func exportDeviceSave(_ summary: AorusSettingsArchive.Summary, password: String?, portableOnly: Bool, from row: UIView?) {
-        setBusy(true)
-        note = nil
-        worker.async { [weak self] in
-            var exportedURL: URL?
-            var failure: Error?
-            do {
-                exportedURL = try AorusSettingsArchive.exportCopy(from: summary.url, password: password, portableOnly: portableOnly)
-            } catch {
-                failure = error
-            }
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.setBusy(false)
-                guard let exportedURL else {
-                    self.fail(AorusSettingsTransferSheet.message(for: failure, saving: false))
-                    return
-                }
-                let tempDir = exportedURL.deletingLastPathComponent()
-                self.temporaryExportDirectories.append(tempDir)
-                let activity = UIActivityViewController(activityItems: [exportedURL], applicationActivities: nil)
-                activity.overrideUserInterfaceStyle = self.palette.isDark ? .dark : .light
-                activity.completionWithItemsHandler = { [weak self] _, _, _, _ in
-                    try? FileManager.default.removeItem(at: tempDir)
-                    self?.temporaryExportDirectories.removeAll { $0 == tempDir }
-                }
-                if let popover = activity.popoverPresentationController {
-                    popover.sourceView = row ?? self.card
-                    popover.sourceRect = (row ?? self.card).bounds
-                }
-                self.present(activity, animated: true)
-            }
-        }
+        present(activity, animated: true)
     }
 
     /// The type of a save file, which the app declares; by its extension where the declaration is
@@ -727,16 +631,15 @@ final class AorusSettingsTransferSheet: UIViewController, UITextFieldDelegate, U
         case .save:
             let name = currentName()
             guard !name.isEmpty else { return }
-            let portableOnly = modeSegment.selectedSegmentIndex == 1
-            save(name: name, password: nil, portableOnly: portableOnly)
+            save(name: name, password: nil)
         case .load:
             guard let selectedURL, let summary = saves.first(where: { $0.url == selectedURL }) else { return }
             switch summary.kind {
-            case .deviceFull, .portableSettings:
+            case .portableSettings, .deviceFull:
                 load(summary, password: nil)
             case .passwordFull:
                 if summary.requiresPasswordEntry {
-                    requestArchivePassword(saving: false) { [weak self] password in self?.load(summary, password: password) }
+                    requestArchivePassword { [weak self] password in self?.load(summary, password: password) }
                 } else {
                     load(summary, password: nil)
                 }
@@ -755,34 +658,24 @@ final class AorusSettingsTransferSheet: UIViewController, UITextFieldDelegate, U
         }
     }
 
-    private func requestArchivePassword(saving: Bool, completion: @escaping (String) -> Void) {
+    /// Used only when opening older password-protected (`AORSPW2`) saves whose key is not yet cached.
+    private func requestArchivePassword(completion: @escaping (String) -> Void) {
         nameField.resignFirstResponder()
-        let minLen = AorusSettingsArchive.minimumPasswordLength
         let alert = UIAlertController(
-            title: aorusL("Пароль для переноса", "Transfer Password"),
-            message: saving ? aorusL("Минимум 6 символов. Понадобится при загрузке на другом устройстве.", "At least 6 characters. Needed when loading on another device.") : aorusL("Введите пароль от этого сохранения.", "Enter the password for this backup."),
+            title: aorusL("Пароль", "Password"),
+            message: nil,
             preferredStyle: .alert
         )
         alert.addTextField { field in
             field.isSecureTextEntry = true
-            field.textContentType = saving ? .newPassword : .password
+            field.textContentType = .password
             field.placeholder = aorusL("Пароль", "Password")
-        }
-        if saving {
-            alert.addTextField { field in
-                field.isSecureTextEntry = true
-                field.textContentType = .newPassword
-                field.placeholder = aorusL("Повторите пароль", "Confirm password")
-            }
         }
         alert.addAction(UIAlertAction(title: aorusL("Отмена", "Cancel"), style: .cancel))
         alert.addAction(UIAlertAction(title: aorusL("Продолжить", "Continue"), style: .default) { [weak self, weak alert] _ in
             let password = alert?.textFields?.first?.text ?? ""
-            let matches = !saving || (password.count >= minLen && password == alert?.textFields?.last?.text)
-            guard !password.isEmpty, password.utf8.count <= 1024, matches else {
-                self?.fail(saving
-                    ? aorusL("Пароль должен быть не короче 6 символов и совпадать в обоих полях.", "Password must be at least 6 characters and match in both fields.")
-                    : aorusL("Проверьте пароль.", "Check the password."))
+            guard !password.isEmpty, password.utf8.count <= 1024 else {
+                self?.fail(aorusL("Проверьте пароль.", "Check the password."))
                 return
             }
             completion(password)
@@ -791,7 +684,7 @@ final class AorusSettingsTransferSheet: UIViewController, UITextFieldDelegate, U
         present(alert, animated: true)
     }
 
-    private func save(name: String, password: String?, portableOnly: Bool = false) {
+    private func save(name: String, password: String?) {
         nameField.resignFirstResponder()
         setBusy(true)
         // The stores write down what they hold in memory before their files are read.
@@ -799,11 +692,7 @@ final class AorusSettingsTransferSheet: UIViewController, UITextFieldDelegate, U
         worker.async { [weak self] in
             var failure: Error?
             do {
-                if portableOnly {
-                    try AorusSettingsVault.save(name: name, password: nil, portableOnly: true)
-                } else {
-                    try AorusSettingsVault.save(name: name, password: password)
-                }
+                try AorusSettingsVault.save(name: name, password: password)
             } catch {
                 failure = error
             }
@@ -859,8 +748,6 @@ final class AorusSettingsTransferSheet: UIViewController, UITextFieldDelegate, U
             return aorusL("Не удалось прочитать сохранение.", "Couldn't read the save.")
         case .passwordRequired?, .invalidPassword?:
             return aorusL("Проверьте пароль.", "Check the password.")
-        case .deviceBound?:
-            return aorusL("Этот полный бэкап привязан к другому устройству. Экспортируйте его оттуда с паролем или как «Настройки».", "This full backup is bound to another device. Export it from there with a password or as Settings Only.")
         case .unreadable?, nil:
             return aorusL("Файл повреждён или это не сохранение AorusGram.", "The file is damaged or isn't an AorusGram save.")
         }
@@ -879,7 +766,6 @@ final class AorusSettingsTransferSheet: UIViewController, UITextFieldDelegate, U
         isBusy = busy
         cancelButton.isEnabled = !busy
         nameField.isEnabled = !busy
-        modeSegment.isEnabled = !busy
         listScroll.isUserInteractionEnabled = !busy
         importButton.isEnabled = !busy
         primaryButton.setTitleColor(busy ? .clear : palette.elevated, for: .disabled)
@@ -901,19 +787,6 @@ final class AorusSettingsTransferSheet: UIViewController, UITextFieldDelegate, U
             note = nil
         }
         refreshContent()
-    }
-
-    @objc private func modeChanged() {
-        UISelectionFeedbackGenerator().selectionChanged()
-        if note?.isError == true {
-            note = nil
-        }
-        refreshContent()
-        if didAnimateIn {
-            UIView.animate(withDuration: 0.22, delay: 0.0, options: [.beginFromCurrentState], animations: {
-                self.view.layoutIfNeeded()
-            })
-        }
     }
 
     func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
@@ -1022,9 +895,7 @@ final class AorusSettingsTransferSheet: UIViewController, UITextFieldDelegate, U
         case .save:
             fieldPanel.frame = CGRect(x: side, y: y, width: inner, height: 52.0)
             nameField.frame = CGRect(x: 14.0, y: 0.0, width: inner - 20.0, height: 52.0)
-            y += 52.0 + 12.0
-            modeSegment.frame = CGRect(x: side, y: y, width: inner, height: 32.0)
-            y += 32.0
+            y += 52.0
         case .load:
             let listHeight: CGFloat
             if saves.isEmpty {
