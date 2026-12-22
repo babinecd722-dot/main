@@ -238,14 +238,16 @@ public enum AorusAIMathTypesetter {
             return Metrics(width: font.pointSize * 0.5, ascent: font.ascender, descent: -font.descender)
 
         case let .fraction(numerator, denominator):
-            let inner = smaller(font, by: 0.92)
+            let inner = smaller(font, by: 0.82)
             let top = measure(numerator, font: inner)
             let bottom = measure(denominator, font: inner)
             let bar = rule(for: font)
+            let barGap = max(font.pointSize * 0.08, 1.2)
+            let inset = max(font.pointSize * 0.14, 2.0)
             return Metrics(
-                width: max(top.width, bottom.width) + 2 * padding(for: font),
-                ascent: axis(for: font) + bar / 2 + gap(for: font) + top.height,
-                descent: max(bottom.height + gap(for: font) + bar / 2 - axis(for: font), 0)
+                width: max(top.width, bottom.width) + 2 * inset,
+                ascent: axis(for: font) + bar / 2 + barGap + top.height,
+                descent: max(bottom.height + barGap + bar / 2 - axis(for: font), 0)
             )
 
         case let .radical(degree, body):
@@ -547,20 +549,21 @@ public enum AorusAIMathTypesetter {
             break
 
         case let .fraction(numerator, denominator):
-            let inner = smaller(font, by: 0.92)
+            let inner = smaller(font, by: 0.82)
             let top = measure(numerator, font: inner)
             let bottom = measure(denominator, font: inner)
             let bar = rule(for: font)
-            let inset = padding(for: font)
+            let barGap = max(font.pointSize * 0.08, 1.2)
+            let inset = max(font.pointSize * 0.14, 2.0)
             let content = max(top.width, bottom.width)
             let barY = origin.y - axis(for: font) - bar / 2
             draw(numerator,
                  at: CGPoint(x: origin.x + inset + (content - top.width) / 2,
-                             y: barY - gap(for: font) - top.descent),
+                             y: barY - barGap - top.descent),
                  font: inner, color: color)
             draw(denominator,
                  at: CGPoint(x: origin.x + inset + (content - bottom.width) / 2,
-                             y: barY + bar + gap(for: font) + bottom.ascent),
+                             y: barY + bar + barGap + bottom.ascent),
                  font: inner, color: color)
             color.setFill()
             UIRectFill(CGRect(x: origin.x + inset * 0.35, y: barY,

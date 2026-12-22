@@ -94,7 +94,7 @@ public enum AorusAIMath {
                     emit(parse(fragment), into: &text, drawables: &drawables)
                 }
             }
-            lines.append(tidy(text, touched: line.contains("\\")))
+            lines.append(tidy(text, touched: line.contains("\\") || line.contains("$")))
         }
         return Rendered(text: lines.joined(separator: "\n"), drawables: drawables)
     }
@@ -108,7 +108,7 @@ public enum AorusAIMath {
                 forEachFragment(of: line) { fragment, isCode in
                     text += isCode ? fragment : plainText(parse(fragment))
                 }
-                return tidy(text, touched: line.contains("\\"))
+                return tidy(text, touched: line.contains("\\") || line.contains("$"))
             }
             .joined(separator: "\n")
     }
@@ -286,20 +286,32 @@ public enum AorusAIMath {
     /// answer passes through here each time the answer is drawn.
     private static let backslashDelimiterExpression = try? NSRegularExpression(pattern: #"(?<!\\)\\[\(\)\[\]]"#)
     private static let displayDollarExpression = try? NSRegularExpression(pattern: #"(?<!\\)\$\$([\s\S]+?)(?<!\\)\$\$"#)
-    private static let inlineDollarExpression = try? NSRegularExpression(pattern: #"(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)(?<!\\)\$"#)
+    private static let inlineDollarExpression = try? NSRegularExpression(pattern: #"(?<!\\)\$([^$\n]+?)(?<!\\)\$"#)
 
-    /// True when the span between two `$` signs is currency prose (like `$5 and $10`) rather than
-    /// inline maths (`$x + 1$`).
+    /// True when the span between two `$` signs is currency prose (like `$5 and $10`,
+    /// `$5 - $10`, or `$ 5 to $ 10`) rather than inline maths (`$ 49 $`, `$x + 1$`).
     private static func looksLikeCurrencyRange(_ inner: String, trailingChar: Character?) -> Bool {
-        // `$5 and $10`: inner starts with digits and trailing char after closing `$` is also a digit.
-        guard let first = inner.first, first.isNumber else { return false }
+        let trimmed = inner.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return true }
+        guard let first = trimmed.first, first.isNumber else { return false }
+        // `$5 and $10`, `$5 - $10`: inner starts with digits and closing `$` starts another amount.
         if let trailing = trailingChar, trailing.isNumber { return true }
         // Multi-word prose between two prices (spaces without any LaTeX backslash or math operator).
-        if inner.contains(" "), !inner.contains("\\"),
-           inner.rangeOfCharacter(from: CharacterSet(charactersIn: "=+-*/^_<>≤≥≠")) == nil {
+        if trimmed.contains(" "), !trimmed.contains("\\"),
+           trimmed.rangeOfCharacter(from: CharacterSet(charactersIn: "=+-*/^_<>≤≥≠·×÷")) == nil {
             return true
         }
         return false
+    }
+
+    private static func trimMathDelimiterPadding(_ inner: String, leadingChar: Character?, trailingChar: Character?) -> String {
+        let trimmed = inner.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return inner }
+        let hadLead = inner.first == " " || inner.first == "\t"
+        let hadTrail = inner.last == " " || inner.last == "\t"
+        let needsLead = hadLead && leadingChar.map { !$0.isWhitespace && !"([{*".contains($0) } == true
+        let needsTrail = hadTrail && trailingChar.map { !$0.isWhitespace && !")]}.,;:*!?".contains($0) } == true
+        return (needsLead ? " " : "") + trimmed + (needsTrail ? " " : "")
     }
 
     /// `$$…$$` and `$…$` say "this is maths" and are not content. A lone `$` says five
@@ -322,7 +334,15 @@ public enum AorusAIMath {
             let matches = regex.matches(in: value, range: NSRange(location: 0, length: ns.length))
             for match in matches.reversed() {
                 let inner = ns.substring(with: match.range(at: 1))
-                text.replaceCharacters(in: match.range, with: inner)
+                let leading: Character? = match.range.location > 0
+                    ? ns.substring(with: NSRange(location: match.range.location - 1, length: 1)).first
+                    : nil
+                let afterEnd = match.range.location + match.range.length
+                let trailing: Character? = afterEnd < ns.length
+                    ? ns.substring(with: NSRange(location: afterEnd, length: 1)).first
+                    : nil
+                let replacement = trimMathDelimiterPadding(inner, leadingChar: leading, trailingChar: trailing)
+                text.replaceCharacters(in: match.range, with: replacement)
             }
             value = text as String
         }
@@ -332,12 +352,16 @@ public enum AorusAIMath {
             let matches = regex.matches(in: value, range: NSRange(location: 0, length: ns.length))
             for match in matches.reversed() {
                 let inner = ns.substring(with: match.range(at: 1))
+                let leading: Character? = match.range.location > 0
+                    ? ns.substring(with: NSRange(location: match.range.location - 1, length: 1)).first
+                    : nil
                 let afterEnd = match.range.location + match.range.length
                 let trailing: Character? = afterEnd < ns.length
                     ? ns.substring(with: NSRange(location: afterEnd, length: 1)).first
                     : nil
                 if looksLikeCurrencyRange(inner, trailingChar: trailing) { continue }
-                text.replaceCharacters(in: match.range, with: inner)
+                let replacement = trimMathDelimiterPadding(inner, leadingChar: leading, trailingChar: trailing)
+                text.replaceCharacters(in: match.range, with: replacement)
             }
             value = text as String
         }
@@ -562,10 +586,10 @@ public enum AorusAIMath {
         switch atom {
         case let .text(value):
             return value
-        case let .fraction(numerator, denominator):
-            let top = plainText(numerator).trimmingCharacters(in: .whitespaces)
-            let bottom = plainText(denominator).trimmingCharacters(in: .whitespaces)
-            return vulgar[top + "/" + bottom]
+        case .fraction:
+            // Draw every LaTeX fraction as stacked numerator / rule / denominator so `\frac{1}{2}`
+            // matches `\frac{a}{b}` and TeX typography rather than shrinking to diagonal `½`.
+            return nil
         case .radical, .stack:
             // A root needs its bar over the whole radicand, and a system needs its brace.
             return nil

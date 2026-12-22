@@ -172,6 +172,17 @@ private func neverCutsAFormulaInHalf() {
     let currency = "Цена $5 за штуку.\nСледующая строка."
     expect(AorusAIReveal.safeLength(of: currency, atMost: currency.count), currency.count,
            "currency dollar never freezes reveal")
+
+    // Live streaming (`isStreaming: true`) must hold back unclosed tail formulas even when
+    // `revealed == text.count` so raw `$ 49`, `$14^2`, or `$$S = \frac{1` never flash.
+    expect(AorusAIReveal.visibleText(of: "Ответ: $ 49", revealed: 11, isStreaming: true), "Ответ: ",
+           "live streaming holds back unclosed space-padded inline dollar math")
+    expect(AorusAIReveal.visibleText(of: "Ответ: $ 49 $ см²", revealed: 17, isStreaming: true), "Ответ: $ 49 $ см²",
+           "and releases it once closed")
+    expect(AorusAIReveal.visibleText(of: "По теореме: $14^2", revealed: 17, isStreaming: true), "По теореме: ",
+           "live streaming holds back unclosed digit-started inline math")
+    expect(AorusAIReveal.visibleText(of: "S = $$\\frac{1", revealed: 13, isStreaming: true), "S = ",
+           "live streaming holds back unclosed display fraction at tail")
 }
 
 private func revealsMonotonically() {

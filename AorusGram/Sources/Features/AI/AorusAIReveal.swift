@@ -181,9 +181,15 @@ public enum AorusAIReveal {
                 // `$$` is one delimiter, not two: only close the run when it ends.
                 if index >= ceiling || characters[index] != "$" {
                     if openDollars == 0 {
-                        // A single `$` immediately followed by a digit and no closing `$` on
-                        // the same line is currency (`$5`), not inline maths.
+                        // A single `$` followed by digits is currency (`$5 за штуку`) only when no
+                        // closing `$` exists on the line AND what follows the number is prose rather
+                        // than a math operator (`$14^2`) or the live tail of an arriving token (`$49`).
                         if dollarRun == 1, index < characters.count, characters[index].isNumber {
+                            var afterDigits = index
+                            while afterDigits < characters.count,
+                                  characters[afterDigits].isNumber || characters[afterDigits] == "." || characters[afterDigits] == "," {
+                                afterDigits += 1
+                            }
                             var look = index
                             var foundClose = false
                             while look < characters.count, characters[look] != "\n" {
@@ -193,7 +199,10 @@ public enum AorusAIReveal {
                                 }
                                 look += 1
                             }
-                            if foundClose {
+                            let nextAfterNumber: Character? = afterDigits < characters.count ? characters[afterDigits] : nil
+                            let continuesMath = nextAfterNumber == nil
+                                || "^_\\=+-*/()".contains(nextAfterNumber!)
+                            if foundClose || continuesMath {
                                 openDollars = 1
                             }
                         } else {
@@ -253,11 +262,17 @@ public enum AorusAIReveal {
     ]
 
     /// The text to show, given how much of it has been revealed.
-    public static func visibleText(of text: String, revealed: Int) -> String {
+    ///
+    /// Pass `isStreaming: true` while tokens are still arriving so an unclosed formula at the
+    /// tail (`$$S = \frac{1`, `$ 49`) is held back until closed instead of flashing raw LaTeX
+    /// for one frame and jumping when the closing token lands.
+    public static func visibleText(of text: String, revealed: Int, isStreaming: Bool = false) -> String {
         guard revealed > 0 else { return "" }
         // Plain messages need no syntax scan or full [Character] allocation on every frame.
         let prefix = text.prefix(revealed)
-        guard prefix.endIndex != text.endIndex else { return text }
+        if !isStreaming, prefix.endIndex == text.endIndex {
+            return text
+        }
         guard prefix.utf8.contains(where: {
             switch $0 {
             case 36, 92, 96, 123, 125: return true // $, backslash, backtick, {, }

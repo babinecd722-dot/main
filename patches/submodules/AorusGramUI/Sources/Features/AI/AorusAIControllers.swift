@@ -4529,13 +4529,21 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     /// caret keeps blinking and the copy button does not offer half an answer.
     private func paced(_ message: AorusAIMessage) -> AorusAIMessage {
         guard message.role == .assistant else { return message }
-        guard let revealed = revealedCharacters[message.id], revealed < message.rawText.count else {
-            return message
+        if let revealed = revealedCharacters[message.id], revealed < message.rawText.count {
+            var copy = message
+            copy.rawText = AorusAIReveal.visibleText(of: message.rawText, revealed: revealed, isStreaming: true)
+            if message.state == .complete { copy.state = .streaming }
+            return copy
         }
-        var copy = message
-        copy.rawText = AorusAIReveal.visibleText(of: message.rawText, revealed: revealed)
-        if message.state == .complete { copy.state = .streaming }
-        return copy
+        // Even when the typing pace catches up to a live SSE stream, hold back unclosed math
+        // syntax at the tail (`$$`, `$ 49`, `\frac{1`, `\begin{...}`) until closed so raw LaTeX
+        // never flashes for a frame and jumps when the closing token lands.
+        if message.state == .streaming && !message.rawText.isEmpty {
+            var copy = message
+            copy.rawText = AorusAIReveal.visibleText(of: message.rawText, revealed: message.rawText.count, isStreaming: true)
+            return copy
+        }
+        return message
     }
 
     private func beginReveal(messageId: UUID) {
@@ -4643,14 +4651,34 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
             && row == conversation.messages.count - 1
             && (message.state == .failed || message.state == .complete)
         // §27: during streaming this method fires several times per second. Rebuilding the
-        // whole cell drops the text selection and flickers, so try to push only the changed
-        // text into the live views and let the table re-measure the height.
-        // Whether the list then moves is the reader's choice, `followsNewest`, not where the
-        // offset happens to be. It used to re-anchor on every delta, about eighteen times a
-        // second while an answer streamed, so scrolling up to re-read an earlier message was
-        // a fight: the next delta pulled the list back down.
-        if let cell = tableView.cellForRow(at: indexPath) as? AorusAIMessageCell,
-           cell.applyIncremental(message: message, theme: presentationData.theme, canRetry: canRetry, loadingArtifactIds: loadingArtifactIds) {
+        // whole cell drops the text selection and flickers, so push only the changed text or
+        // newly appended blocks into the live cell and apply height + scroll atomically.
+        if let cell = tableView.cellForRow(at: indexPath) as? AorusAIMessageCell {
+            let updatedInPlace = cell.applyIncremental(
+                message: message,
+                theme: presentationData.theme,
+                canRetry: canRetry,
+                loadingArtifactIds: loadingArtifactIds
+            )
+            if updatedInPlace {
+                if !cell.lastIncrementalDidChange {
+                    return
+                }
+            } else {
+                // A structural rebuild takes the cell's slots apart, so wait while the reader holds a selection.
+                if cell.isReaderHolding {
+                    return
+                }
+                // Reconfigure the live cell in place instead of calling `tableView.reloadRows`,
+                // which destroys the cell, flashes at the estimated row height, and jumps a frame later.
+                cell.configure(
+                    message: message,
+                    context: context,
+                    theme: presentationData.theme,
+                    canRetry: canRetry,
+                    loadingArtifactIds: loadingArtifactIds
+                )
+            }
             let width = tableView.bounds.width
             let previousHeight = tableView.rectForRow(at: indexPath).height
             let newHeight = width == rowMeasurementWidth ? cell.fittingAssistantHeight(for: width) : nil
@@ -4658,29 +4686,36 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
                 assistantRowHeights[id] = newHeight
                 cacheMeasuredHeight(newHeight, id: id)
             }
-            if newHeight.map({ abs($0 - previousHeight) > 0.5 }) ?? true {
-                applyRowHeightUpdates()
+            let heightChanged = newHeight.map({ abs($0 - previousHeight) > 0.5 }) ?? false
+            let shouldStick = followsNewest && !isReturningToNewest && !tableView.isTracking && !tableView.isDecelerating
+            if heightChanged || shouldStick {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                UIView.performWithoutAnimation {
+                    if heightChanged {
+                        tableView.beginUpdates()
+                        tableView.endUpdates()
+                    }
+                    if shouldStick {
+                        stickToBottom()
+                    }
+                }
+                CATransaction.commit()
             }
-        } else {
-            // A rebuild takes the cell apart, and any selection or menu the reader is holding
-            // goes with it. While the answer is still arriving there is another delta along in
-            // a moment, so the rebuild waits until they let go; once it is finished the rebuild
-            // happens anyway, because there is no later delta to carry it.
-            if let cell = tableView.cellForRow(at: indexPath) as? AorusAIMessageCell, cell.isReaderHolding {
-                return
-            }
-            assistantRowHeights.removeValue(forKey: id)
-            measuredHeightTotal -= measuredRowHeights.removeValue(forKey: id) ?? 0.0
-            UIView.performWithoutAnimation {
-                tableView.reloadRows(at: [indexPath], with: .none)
+            updateScrollDownButton(animated: true)
+            return
+        }
+        assistantRowHeights.removeValue(forKey: id)
+        measuredHeightTotal -= measuredRowHeights.removeValue(forKey: id) ?? 0.0
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        UIView.performWithoutAnimation {
+            tableView.reloadRows(at: [indexPath], with: .none)
+            if followsNewest && !isReturningToNewest && !tableView.isTracking && !tableView.isDecelerating {
+                stickToBottom()
             }
         }
-        // The list follows only while the reader lets it: not while their finger is on it,
-        // not while it is still gliding from a flick, and not under a return that is on its
-        // way — that one lands on the end by itself.
-        if followsNewest && !isReturningToNewest && !tableView.isTracking && !tableView.isDecelerating {
-            stickToBottom()
-        }
+        CATransaction.commit()
         updateScrollDownButton(animated: true)
     }
 
@@ -5157,10 +5192,13 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     }
 
     private func applyRowHeightUpdates() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         UIView.performWithoutAnimation {
             tableView.beginUpdates()
             tableView.endUpdates()
         }
+        CATransaction.commit()
     }
 
     func tableView(_ tableView: UITableView, estimatedHeightForRowAt indexPath: IndexPath) -> CGFloat {
@@ -6676,10 +6714,17 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
     }
 
     private var structureSignature: String?
+    private var configuredMetadataSignature: String?
+    private var slotKindSignatures: [String] = []
     private(set) var configuredMessageId: UUID?
     private var configuredTextColor: UIColor = .white
     private var configuredAccent: UIColor = .white
     private var configuredTheme: PresentationTheme?
+    private weak var configuredContext: AccountContext?
+    private var lastAppliedMessage: AorusAIMessage?
+    private var lastAppliedCanRetry = false
+    private var lastAppliedLoadingArtifactIds: Set<String> = []
+    private(set) var lastIncrementalDidChange = true
     private var copyText = ""
     var onArtifact: ((AorusAIArtifact) -> Void)?
     var onCopy: (() -> Void)?
@@ -6934,8 +6979,15 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
         referenceCard = nil
         slots.removeAll()
         slotValues.removeAll()
+        slotKindSignatures.removeAll()
         structureSignature = nil
+        configuredMetadataSignature = nil
         configuredMessageId = nil
+        configuredContext = nil
+        lastAppliedMessage = nil
+        lastAppliedCanRetry = false
+        lastAppliedLoadingArtifactIds = []
+        lastIncrementalDidChange = true
         copyText = ""
         onOpenLink = nil; onArtifact = nil; onCopy = nil; onRetry = nil; onReaderReleased = nil
         onUserMenu = nil; onShare = nil; onMore = nil
@@ -7151,32 +7203,58 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
         copyButton.setImage(Self.copyGlyph, for: .normal)
     }
 
-    /// Streaming path (§27): keeps the existing view tree and only pushes the text that
-    /// actually changed. Returns false when the block structure moved and the caller has
-    /// to fall back to a full rebuild.
+    /// Streaming path (§27): keeps the existing view tree, pushes only the changed tail into
+    /// live text views, and appends newly arrived blocks in place without tearing down earlier
+    /// slots. Returns false only when the structure genuinely cannot be updated incrementally.
     func applyIncremental(message: AorusAIMessage, theme: PresentationTheme, canRetry: Bool, loadingArtifactIds: Set<String>) -> Bool {
         guard configuredMessageId == message.id, configuredTheme === theme else { return false }
+        if lastAppliedMessage == message && lastAppliedCanRetry == canRetry && lastAppliedLoadingArtifactIds == loadingArtifactIds {
+            lastIncrementalDidChange = false
+            return true
+        }
         let mentions = AorusAIMentionRenderer.map(entities: message.telegramEntities, text: message.rawText)
         let blocks = AorusAIMarkdown.blocks(message.rawText)
-        guard Self.signature(blocks: blocks, message: message, mentions: mentions, loadingArtifactIds: loadingArtifactIds) == structureSignature,
-              blocks.count == slots.count, blocks.count == slotValues.count else {
+        let metadataSig = Self.metadataSignature(blocks: blocks, message: message, mentions: mentions, loadingArtifactIds: loadingArtifactIds)
+        guard metadataSig == configuredMetadataSignature,
+              slots.count == slotValues.count,
+              slots.count == slotKindSignatures.count,
+              blocks.count >= slots.count else {
             return false
         }
-        for index in blocks.indices {
+        if blocks.count > slots.count {
+            // Appending new blocks in place requires the live AccountContext and no trailing
+            // artifact cards in `bodyStack` (artifacts always live after body blocks).
+            guard configuredContext != nil, message.artifacts.isEmpty else { return false }
+        }
+        for index in 0 ..< slots.count {
+            if Self.blockKindSignature(blocks[index]) != slotKindSignatures[index] {
+                return false
+            }
+        }
+        let textFitWidth: CGFloat? = (!isUserMessage && bounds.width > contentInsets.left + contentInsets.right + 1.0)
+            ? (bounds.width - contentInsets.left - contentInsets.right)
+            : nil
+        var didMutate = false
+        var skippedHeldSlot = false
+        for index in 0 ..< slots.count {
             let value = Self.value(of: blocks[index])
             guard value != slotValues[index] else { continue }
             // Held text is left exactly as it is, and the slot keeps its old value so that the
             // first delta after the reader lets go brings it all the way up to date.
             if case let .text(view) = slots[index], (view.selectedRange.length > 0 || view.aorusHoldsFormula) {
+                skippedHeldSlot = true
                 continue
             }
             if case let .quote(card) = slots[index], card.isReaderHolding {
+                skippedHeldSlot = true
                 continue
             }
             if case let .code(card) = slots[index], card.isReaderHolding {
+                skippedHeldSlot = true
                 continue
             }
             if case let .table(card) = slots[index], card.isReaderHolding {
+                skippedHeldSlot = true
                 continue
             }
             slotValues[index] = value
@@ -7184,34 +7262,83 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
             case let (.text(view), .text(source)):
                 view.aorusMathInkColor = configuredTextColor
                 view.aorusMathBaseFontSize = AorusAIMarkdown.bodyFont.pointSize
-                view.attributedText = AorusAIMarkdown.attributed(source, color: configuredTextColor, accent: configuredAccent, mentions: mentions)
-                view.refreshMentionImages()
-                view.invalidateMessageHeight()
+                let attributed = AorusAIMarkdown.attributed(source, color: configuredTextColor, accent: configuredAccent, mentions: mentions)
+                if view.aorusApplyAttributedText(attributed, fitWidth: textFitWidth) {
+                    view.refreshMentionImages()
+                    view.invalidateMessageHeight()
+                    didMutate = true
+                }
             case let (.code(card), .code(language, code)):
                 card.configure(language: language, code: code, theme: theme)
                 card.invalidateIntrinsicContentSize()
+                didMutate = true
             case let (.quote(card), .quote(source)):
                 card.configure(text: source, theme: theme, textColor: configuredTextColor, mentions: mentions)
                 card.invalidateIntrinsicContentSize()
+                didMutate = true
             case let (.table(card), .table(table)):
                 card.configure(table: table, theme: theme, mentions: mentions)
+                didMutate = true
             default:
                 return false
             }
         }
+        if blocks.count > slots.count, let context = configuredContext {
+            let palette = AorusAIPalette.resolve(theme)
+            for index in slots.count ..< blocks.count {
+                appendBlock(
+                    blocks[index],
+                    isUser: isUserMessage,
+                    context: context,
+                    theme: theme,
+                    textColor: configuredTextColor,
+                    accent: configuredAccent,
+                    palette: palette,
+                    mentions: mentions,
+                    fitWidth: textFitWidth
+                )
+            }
+            didMutate = true
+        }
+        structureSignature = Self.signature(blocks: blocks, message: message, mentions: mentions, loadingArtifactIds: loadingArtifactIds)
         let workTrailTitle = Self.workTrailTitle(for: message)
-        statusLabel.text = workTrailTitle
-        statusLabel.isHidden = workTrailTitle == nil
+        if statusLabel.text != workTrailTitle || statusLabel.isHidden != (workTrailTitle == nil) {
+            statusLabel.text = workTrailTitle
+            statusLabel.isHidden = workTrailTitle == nil
+            didMutate = true
+        }
+        let workTrailWasHidden = workTrail.isHidden
         configureWorkTrail(message: message, theme: theme)
+        if workTrail.isHidden != workTrailWasHidden || lastAppliedMessage?.workPhases != message.workPhases || lastAppliedMessage?.state != message.state {
+            didMutate = true
+        }
         copyText = message.rawText
-        assistantActions.isHidden = !Self.showsActions(message)
-        retryButton.isHidden = !(message.state == .failed && canRetry)
+        let actionsHidden = !Self.showsActions(message)
+        if assistantActions.isHidden != actionsHidden {
+            assistantActions.isHidden = actionsHidden
+            didMutate = true
+        }
+        let retryHidden = !(message.state == .failed && canRetry)
+        if retryButton.isHidden != retryHidden {
+            retryButton.isHidden = retryHidden
+            didMutate = true
+        }
         applyNotice(message: message, theme: theme, canRetry: canRetry)
-        applyStreamCaret(message: message, palette: AorusAIPalette.resolve(theme))
-        // The stack has to be measured again before the table asks the cell how tall it is;
-        // otherwise it answers with the height it had before this text arrived.
-        contentStack.setNeedsLayout()
-        contentView.setNeedsLayout()
+        if didMutate || lastAppliedMessage?.state != message.state {
+            applyStreamCaret(message: message, palette: AorusAIPalette.resolve(theme))
+            // The stack has to be measured again before the table asks the cell how tall it is;
+            // otherwise it answers with the height it had before this text arrived.
+            contentStack.setNeedsLayout()
+            contentView.setNeedsLayout()
+        }
+        if skippedHeldSlot {
+            lastAppliedMessage = nil
+        } else {
+            lastAppliedMessage = message
+            lastAppliedCanRetry = canRetry
+            lastAppliedLoadingArtifactIds = loadingArtifactIds
+        }
+        lastIncrementalDidChange = didMutate
         return true
     }
 
@@ -7232,27 +7359,118 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
         return blocks.isEmpty && message.artifacts.isEmpty
     }
 
-    private static func signature(blocks: [AorusAIMarkdownBlock], message: AorusAIMessage, mentions: [String: AorusAIMention], loadingArtifactIds: Set<String>) -> String {
+    private static func blockKindSignature(_ block: AorusAIMarkdownBlock) -> String {
+        switch block {
+        case .text: return "t"
+        case let .code(language, _): return "c/\(language ?? "")"
+        case .quote: return "q"
+        case let .table(table): return "b/\(table.columnCount)"
+        case .separator: return "s"
+        }
+    }
+
+    private static func metadataSignature(blocks: [AorusAIMarkdownBlock], message: AorusAIMessage, mentions: [String: AorusAIMention], loadingArtifactIds: Set<String>) -> String {
         var parts: [String] = [message.referencedMessage == nil ? "r0" : "r1"]
         parts.append(showsTyping(blocks: blocks, message: message) ? "y1" : "y0")
         parts.append("n:" + (notice(for: message)?.rawValue ?? ""))
         // A handle that has just resolved changes what the text renders as, so it is part
         // of the structure: the incremental path must not keep drawing the old plain run.
         parts.append("e:" + mentions.keys.sorted().map { "\($0)/\(mentions[$0]?.peerId ?? 0)" }.joined(separator: ","))
-        for block in blocks {
-            switch block {
-            case .text: parts.append("t")
-            case let .code(language, _): parts.append("c/\(language ?? "")")
-            case .quote: parts.append("q")
-            case let .table(table): parts.append("b/\(table.columnCount)")
-            case .separator: parts.append("s")
-            }
-        }
         // The loading flag is part of the structure: a card that started or stopped
         // downloading has to be rebuilt, otherwise the incremental path would keep the
         // old spinner on screen.
         parts.append("a:" + message.artifacts.map { "\($0.artifactId)/\($0.isExpired ? 1 : 0)/\(loadingArtifactIds.contains($0.artifactId) ? 1 : 0)" }.joined(separator: ","))
         return parts.joined(separator: "|")
+    }
+
+    private static func signature(blocks: [AorusAIMarkdownBlock], message: AorusAIMessage, mentions: [String: AorusAIMention], loadingArtifactIds: Set<String>) -> String {
+        var parts: [String] = [metadataSignature(blocks: blocks, message: message, mentions: mentions, loadingArtifactIds: loadingArtifactIds)]
+        for block in blocks {
+            parts.append(blockKindSignature(block))
+        }
+        return parts.joined(separator: "|")
+    }
+
+    private func appendBlock(
+        _ block: AorusAIMarkdownBlock,
+        isUser: Bool,
+        context: AccountContext,
+        theme: PresentationTheme,
+        textColor: UIColor,
+        accent: UIColor,
+        palette: AorusAIPalette,
+        mentions: [String: AorusAIMention],
+        fitWidth: CGFloat?
+    ) {
+        slotValues.append(Self.value(of: block))
+        slotKindSignatures.append(Self.blockKindSignature(block))
+        switch block {
+        case let .text(value):
+            let view = AorusAIMentionTextView.make()
+            view.backgroundColor = .clear
+            view.isEditable = false
+            // The user's own message is held for its menu, not for a selection; "Select
+            // text" in that menu makes it selectable for as long as the reader needs.
+            view.isSelectable = !isUser
+            view.isScrollEnabled = false
+            view.textContainerInset = .zero
+            view.textContainer.lineFragmentPadding = 0
+            view.delegate = self
+            view.linkTextAttributes = [.foregroundColor: accent, .underlineStyle: 0]
+            // The selection, its handles and a held formula in the answer's own accent,
+            // rather than in whatever tint the view happened to inherit.
+            view.tintColor = accent
+            view.aorusMathInkColor = textColor
+            view.aorusMathBaseFontSize = AorusAIMarkdown.bodyFont.pointSize
+            view.onFormulaBoundsChanged = { [weak view] in
+                view?.invalidateMessageHeight()
+            }
+            view.configureMentions(context: context, theme: theme)
+            // The pill is no longer a link, so its tap arrives here instead of through
+            // the text-interaction delegate. Same destination, same URL shape.
+            view.onMentionTap = { [weak self] mention in
+                guard let url = URL(string: "aorus-peer://\(mention.peerId)") else { return }
+                self?.onOpenLink?(url)
+            }
+            let attributed = AorusAIMarkdown.attributed(value, color: textColor, accent: accent, mentions: mentions)
+            view.aorusApplyAttributedText(attributed, fitWidth: fitWidth)
+            view.refreshMentionImages()
+            bodyStack.addArrangedSubview(view)
+            slots.append(.text(view))
+        case let .code(language, code):
+            let card = AorusAICodeCard()
+            card.configure(language: language, code: code, theme: theme)
+            card.onCopy = { [weak self] in self?.onCopy?() }
+            bodyStack.addArrangedSubview(card)
+            slots.append(.code(card))
+        case let .quote(value):
+            let card = AorusAIQuoteCard()
+            card.configureMentions(context: context, theme: theme, delegate: self)
+            card.onMentionTap = { [weak self] mention in
+                guard let url = URL(string: "aorus-peer://\(mention.peerId)") else { return }
+                self?.onOpenLink?(url)
+            }
+            card.configure(text: value, theme: theme, textColor: textColor, mentions: mentions)
+            bodyStack.addArrangedSubview(card)
+            slots.append(.quote(card))
+        case let .table(table):
+            let card = AorusAITableCard()
+            card.onCopied = { [weak self] in self?.onCopy?() }
+            card.configureMentions(context: context, theme: theme, delegate: self)
+            card.onMentionTap = { [weak self] mention in
+                guard let url = URL(string: "aorus-peer://\(mention.peerId)") else { return }
+                self?.onOpenLink?(url)
+            }
+            card.configure(table: table, theme: theme, mentions: mentions)
+            bodyStack.addArrangedSubview(card)
+            slots.append(.table(card))
+        case .separator:
+            let separator = UIView()
+            separator.backgroundColor = palette.separator
+            separator.heightAnchor.constraint(equalToConstant: UIScreenPixel).isActive = true
+            bodyStack.addArrangedSubview(separator)
+            slots.append(.separator)
+        }
     }
 
     func configure(message: AorusAIMessage, context: AccountContext, theme: PresentationTheme, canRetry: Bool, loadingArtifactIds: Set<String>) {
@@ -7264,6 +7482,7 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
         referenceCard = nil
         slots.removeAll()
         slotValues.removeAll()
+        slotKindSignatures.removeAll()
         let isUser = message.role == .user
         // A reload of the row whose picture is up in the menu keeps the bubble hidden: the
         // picture is still where the bubble would be.
@@ -7333,11 +7552,13 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
         configuredTextColor = textColor
         configuredAccent = accent
         configuredTheme = theme
+        configuredContext = context
         configuredMessageId = message.id
         // Handles are drawn as people inside the sentence they were written in — there is
         // no separate strip of chips and nothing is cut out of the text.
         let mentions = AorusAIMentionRenderer.map(entities: message.telegramEntities, text: message.rawText)
         let blocks = AorusAIMarkdown.blocks(message.rawText)
+        configuredMetadataSignature = Self.metadataSignature(blocks: blocks, message: message, mentions: mentions, loadingArtifactIds: loadingArtifactIds)
         structureSignature = Self.signature(blocks: blocks, message: message, mentions: mentions, loadingArtifactIds: loadingArtifactIds)
         if Self.showsTyping(blocks: blocks, message: message) {
             typingIndicator.configure(theme: theme)
@@ -7346,74 +7567,21 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
         } else {
             typingIndicator.setAnimating(false)
         }
+        let textFitWidth: CGFloat? = (!isUser && bounds.width > contentInsets.left + contentInsets.right + 1.0)
+            ? (bounds.width - contentInsets.left - contentInsets.right)
+            : nil
         for block in blocks {
-            slotValues.append(Self.value(of: block))
-            switch block {
-            case let .text(value):
-                let view = AorusAIMentionTextView.make()
-                view.backgroundColor = .clear
-                view.isEditable = false
-                // The user's own message is held for its menu, not for a selection; "Select
-                // text" in that menu makes it selectable for as long as the reader needs.
-                view.isSelectable = !isUser
-                view.isScrollEnabled = false
-                view.textContainerInset = .zero
-                view.textContainer.lineFragmentPadding = 0
-                view.delegate = self
-                view.linkTextAttributes = [.foregroundColor: accent, .underlineStyle: 0]
-                // The selection, its handles and a held formula in the answer's own accent,
-                // rather than in whatever tint the view happened to inherit.
-                view.tintColor = accent
-                view.aorusMathInkColor = textColor
-                view.aorusMathBaseFontSize = AorusAIMarkdown.bodyFont.pointSize
-                view.onFormulaBoundsChanged = { [weak view] in
-                    view?.invalidateMessageHeight()
-                }
-                view.configureMentions(context: context, theme: theme)
-                // The pill is no longer a link, so its tap arrives here instead of through
-                // the text-interaction delegate. Same destination, same URL shape.
-                view.onMentionTap = { [weak self] mention in
-                    guard let url = URL(string: "aorus-peer://\(mention.peerId)") else { return }
-                    self?.onOpenLink?(url)
-                }
-                view.attributedText = AorusAIMarkdown.attributed(value, color: textColor, accent: accent, mentions: mentions)
-                view.refreshMentionImages()
-                bodyStack.addArrangedSubview(view)
-                slots.append(.text(view))
-            case let .code(language, code):
-                let card = AorusAICodeCard()
-                card.configure(language: language, code: code, theme: theme)
-                card.onCopy = { [weak self] in self?.onCopy?() }
-                bodyStack.addArrangedSubview(card)
-                slots.append(.code(card))
-            case let .quote(value):
-                let card = AorusAIQuoteCard()
-                card.configureMentions(context: context, theme: theme, delegate: self)
-                card.onMentionTap = { [weak self] mention in
-                    guard let url = URL(string: "aorus-peer://\(mention.peerId)") else { return }
-                    self?.onOpenLink?(url)
-                }
-                card.configure(text: value, theme: theme, textColor: textColor, mentions: mentions)
-                bodyStack.addArrangedSubview(card)
-                slots.append(.quote(card))
-            case let .table(table):
-                let card = AorusAITableCard()
-                card.onCopied = { [weak self] in self?.onCopy?() }
-                card.configureMentions(context: context, theme: theme, delegate: self)
-                card.onMentionTap = { [weak self] mention in
-                    guard let url = URL(string: "aorus-peer://\(mention.peerId)") else { return }
-                    self?.onOpenLink?(url)
-                }
-                card.configure(table: table, theme: theme, mentions: mentions)
-                bodyStack.addArrangedSubview(card)
-                slots.append(.table(card))
-            case .separator:
-                let separator = UIView()
-                separator.backgroundColor = palette.separator
-                separator.heightAnchor.constraint(equalToConstant: UIScreenPixel).isActive = true
-                bodyStack.addArrangedSubview(separator)
-                slots.append(.separator)
-            }
+            appendBlock(
+                block,
+                isUser: isUser,
+                context: context,
+                theme: theme,
+                textColor: textColor,
+                accent: accent,
+                palette: palette,
+                mentions: mentions,
+                fitWidth: textFitWidth
+            )
         }
 
         for artifact in message.artifacts {
@@ -7446,6 +7614,10 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
         retryButton.isHidden = !(message.state == .failed && canRetry)
         applyNotice(message: message, theme: theme, canRetry: canRetry)
         applyStreamCaret(message: message, palette: palette)
+        lastAppliedMessage = message
+        lastAppliedCanRetry = canRetry
+        lastAppliedLoadingArtifactIds = loadingArtifactIds
+        lastIncrementalDidChange = true
     }
 
     /// A failed or throttled turn is reported by the full-width glass card, so the plain
@@ -8087,9 +8259,12 @@ private final class AorusAIQuoteCard: UIView {
         textView.tintColor = accent
         textView.aorusMathInkColor = textColor
         textView.aorusMathBaseFontSize = AorusAIMarkdown.bodyFont.pointSize
-        textView.attributedText = AorusAIMarkdown.attributed(text, color: textColor, accent: accent, mentions: mentions)
-        textView.refreshMentionImages()
-        textView.invalidateMessageHeight()
+        let quoteFitWidth = bounds.width > 29.0 ? (bounds.width - 28.0) : nil
+        let attributed = AorusAIMarkdown.attributed(text, color: textColor, accent: accent, mentions: mentions)
+        if textView.aorusApplyAttributedText(attributed, fitWidth: quoteFitWidth) {
+            textView.refreshMentionImages()
+            textView.invalidateMessageHeight()
+        }
     }
 }
 

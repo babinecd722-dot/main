@@ -172,10 +172,12 @@ private func liftsEveryFractionWhereverItStands() {
     expect(fenced.drawables.count, 1, "a fence on its own line is a delimiter")
     expect(fenced.text, "До\n\u{FFFC}\nПосле", "and is consumed, not shown")
 
-    // A glyph of its own beats a drawing: ½ keeps the line's height and reads perfectly.
+    // Every LaTeX `\frac` is drawn as a vertical stacked fraction so `\frac{1}{2}` matches
+    // `\frac{a}{b}` instead of shrinking into the diagonal Unicode glyph `½`.
     let half = AorusAIMath.render(#"Возьмём \frac{1}{2} от числа"#)
-    expect(half.drawables.count, 0, "a vulgar fraction is not drawn")
-    expect(half.text, "Возьмём ½ от числа", "it is set")
+    expect(half.drawables.count, 1, "every \\frac including 1/2 is drawn as a stacked fraction")
+    expect(half.text, "Возьмём \u{FFFC} от числа", "leaving its attachment placeholder")
+    expect(AorusAIMath.plainText(half.drawables), "½", "while plainText fallback stays readable")
 
     let noFraction = AorusAIMath.render("$$x = 2$$")
     expect(noFraction.drawables.count, 0, "an equation with no fraction has nothing to draw")
@@ -417,6 +419,17 @@ private func setsTheRestOfWhatAModelWrites() {
 
     // Currency, URLs, mentions, unbraced tokens, and complex environments.
     expect(inline("Price is $5 and $10"), "Price is $5 and $10", "currency range survives intact")
+    expect(inline("Cost is $5 - $10 and from $ 5 to $ 10"),
+           "Cost is $5 - $10 and from $ 5 to $ 10",
+           "hyphenated and spaced currency ranges survive intact")
+    expect(inline("**Ответ: $ 49 $ см²**"), "**Ответ: 49 см²**",
+           "space-padded inline dollar math is stripped cleanly without double spaces")
+    expect(inline("При $ x = 5 $ и $ y = 10 $"), "При x = 5 и y = 10",
+           "multiple space-padded inline dollar formulas on one line work")
+    let area = AorusAIMath.render(#"S = \frac{1}{2} \cdot AB \cdot AC = \frac{1}{2} \cdot x \cdot x = \frac{1}{2} x^2"#)
+    expect(area.drawables.count, 3, "every \\frac{1}{2} in an equation is drawn as a stacked fraction")
+    expect(area.text, "S = \u{FFFC} · AB · AC = \u{FFFC} · x · x = \u{FFFC} x²",
+           "leaving placeholders in place of every stacked fraction")
     expect(inline("Visit https://example.com/item_1 and @alice_1"),
            "Visit https://example.com/item_1 and @alice_1",
            "URLs and mentions are not turned into subscripts")

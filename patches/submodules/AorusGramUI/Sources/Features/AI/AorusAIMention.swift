@@ -1166,6 +1166,137 @@ class AorusAIMentionTextView: UITextView, UIGestureRecognizerDelegate {
         }
     }
 
+    /// Pre-scales wide formula attachments inside `attributed` for `containerWidth` so the very
+    /// first measurement matches final layout without an unscaled->scaled height bounce.
+    private static func aorusPreFitFormulas(in attributed: NSAttributedString, containerWidth: CGFloat) {
+        guard containerWidth > 1.0, attributed.length > 0 else { return }
+        attributed.enumerateAttribute(.aorusAIMathBounds, in: NSRange(location: 0, length: attributed.length), options: []) { value, range, _ in
+            guard let natural = (value as? NSValue)?.cgRectValue, natural.width > 0.0 else { return }
+            for index in range.location ..< NSMaxRange(range) {
+                guard let attachment = attributed.attribute(.attachment, at: index, effectiveRange: nil) as? NSTextAttachment else { continue }
+                let para = attributed.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle
+                let indent = (para?.headIndent ?? 0.0) + ((para?.tailIndent ?? 0.0) < 0.0 ? -(para?.tailIndent ?? 0.0) : 0.0)
+                let available = max(1.0, containerWidth - indent)
+                let scale = min(1.0, available / natural.width)
+                attachment.bounds = CGRect(x: 0.0, y: natural.minY * scale, width: natural.width * scale, height: natural.height * scale)
+            }
+        }
+    }
+
+    private static func aorusAttributesEqual(_ lhs: [NSAttributedString.Key: Any], _ rhs: [NSAttributedString.Key: Any]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for (key, lVal) in lhs {
+            guard let rVal = rhs[key] else { return false }
+            if key == .attachment {
+                guard let lAtt = lVal as? NSTextAttachment, let rAtt = rVal as? NSTextAttachment else { return false }
+                guard lAtt.image === rAtt.image,
+                      abs(lAtt.bounds.origin.x - rAtt.bounds.origin.x) < 0.5,
+                      abs(lAtt.bounds.origin.y - rAtt.bounds.origin.y) < 0.5,
+                      abs(lAtt.bounds.size.width - rAtt.bounds.size.width) < 0.5,
+                      abs(lAtt.bounds.size.height - rAtt.bounds.size.height) < 0.5 else {
+                    return false
+                }
+                continue
+            }
+            if key == .aorusAIMention {
+                guard let lBox = lVal as? AorusAIMentionBox, let rBox = rVal as? AorusAIMentionBox else { return false }
+                guard lBox.mention == rBox.mention, lBox.renderedLength == rBox.renderedLength else { return false }
+                continue
+            }
+            if !(lVal as AnyObject).isEqual(rVal) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func aorusCommonPrefixLength(between existing: NSAttributedString, and updated: NSAttributedString) -> Int {
+        let oldLen = existing.length
+        let newLen = updated.length
+        let limit = min(oldLen, newLen)
+        guard limit > 0 else { return 0 }
+        let oldStr = existing.string as NSString
+        let newStr = updated.string as NSString
+        var offset = 0
+        while offset < limit {
+            var oldRange = NSRange(location: 0, length: 0)
+            var newRange = NSRange(location: 0, length: 0)
+            let oldAttrs = existing.attributes(at: offset, effectiveRange: &oldRange)
+            let newAttrs = updated.attributes(at: offset, effectiveRange: &newRange)
+            guard Self.aorusAttributesEqual(oldAttrs, newAttrs) else { break }
+            let stepEnd = min(limit, min(NSMaxRange(oldRange), NSMaxRange(newRange)))
+            let stepLen = stepEnd - offset
+            guard stepLen > 0 else { break }
+            let sub = NSRange(location: offset, length: stepLen)
+            if oldStr.substring(with: sub) == newStr.substring(with: sub) {
+                offset = stepEnd
+            } else {
+                var pos = offset
+                while pos < stepEnd && oldStr.character(at: pos) == newStr.character(at: pos) {
+                    pos += 1
+                }
+                offset = pos
+                break
+            }
+        }
+        if offset > 0 && offset < oldLen {
+            offset = oldStr.rangeOfComposedCharacterSequence(at: offset).location
+        }
+        if offset > 0 && offset < newLen {
+            offset = min(offset, newStr.rangeOfComposedCharacterSequence(at: offset).location)
+        }
+        if offset > 0 && offset < oldLen {
+            var mentionRange = NSRange(location: 0, length: 0)
+            if existing.attribute(.aorusAIMention, at: offset, effectiveRange: &mentionRange) != nil,
+               mentionRange.location < offset {
+                offset = mentionRange.location
+            }
+        }
+        return offset
+    }
+
+    /// Updates `textStorage` incrementally by mutating only the changed tail so already-streamed
+    /// paragraphs and drawn formulas stay cached in `NSLayoutManager` without flickering.
+    /// Returns `true` if any visible content or attribute actually changed.
+    @discardableResult
+    func aorusApplyAttributedText(_ newValue: NSAttributedString, fitWidth: CGFloat? = nil) -> Bool {
+        let effectiveWidth: CGFloat?
+        if let fitWidth, fitWidth > 1.0 {
+            effectiveWidth = fitWidth - self.textContainerInset.left - self.textContainerInset.right - self.textContainer.lineFragmentPadding * 2.0
+        } else {
+            let currentWidth = self.bounds.width - self.textContainerInset.left - self.textContainerInset.right - self.textContainer.lineFragmentPadding * 2.0
+            effectiveWidth = currentWidth > 1.0 ? currentWidth : nil
+        }
+        if let containerWidth = effectiveWidth, containerWidth > 1.0 {
+            Self.aorusPreFitFormulas(in: newValue, containerWidth: containerWidth)
+        }
+        let storage = self.textStorage
+        let oldLen = storage.length
+        let newLen = newValue.length
+        let common = Self.aorusCommonPrefixLength(between: storage, and: newValue)
+        if common == oldLen && common == newLen {
+            return false
+        }
+        if common > 0 {
+            let replaceRange = NSRange(location: common, length: oldLen - common)
+            let tail = newValue.attributedSubstring(from: NSRange(location: common, length: newLen - common))
+            storage.beginEditing()
+            storage.replaceCharacters(in: replaceRange, with: tail)
+            storage.endEditing()
+            if let containerWidth = effectiveWidth, containerWidth > 1.0 {
+                self.aorusFittedWidth = containerWidth
+            } else {
+                self.aorusFittedWidth = -1.0
+            }
+            return true
+        }
+        self.attributedText = newValue
+        if let containerWidth = effectiveWidth, containerWidth > 1.0 {
+            self.aorusFittedWidth = containerWidth
+        }
+        return true
+    }
+
     /// A formula wider than the text is drawn smaller, to fit it.
     private func aorusFitFormulas() {
         let width = self.bounds.width - self.textContainerInset.left - self.textContainerInset.right - self.textContainer.lineFragmentPadding * 2.0
