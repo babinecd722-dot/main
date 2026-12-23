@@ -379,8 +379,8 @@ final class AorusSettingsTransferSheet: UIViewController, UITextFieldDelegate, U
         switch mode {
         case .save:
             captionLabel.text = aorusL(
-                "Переключатели, подарки, звёзды, юзернеймы и всё остальное, что вы настроили в AorusGram. Вернуть их можно в любой момент.",
-                "Switches, gifts, Stars, usernames and everything else you've set up in AorusGram. You can bring them back any time."
+                "Любой, у кого есть файл, сможет без пароля восстановить настройки, данные VPN, чаты с ИИ и сохранённые удалённые сообщения.",
+                "Anyone with this file can restore your settings, VPN details, AI chats and saved deleted messages without a password."
             )
             let name = currentName()
             let replaces = !name.isEmpty && saves.contains { $0.url.lastPathComponent.lowercased() == AorusSettingsArchive.fileName(for: name).lowercased() }

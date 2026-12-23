@@ -1,0 +1,125 @@
+import Foundation
+
+public struct AorusVlessServer: Codable, Equatable { let id: String }
+// INSERT VPN CONFIG
+
+final class VPNStore {
+    // INSERT VPN METHODS
+    static let suiteName = "test"
+    static let maximumStateBytes = 65536
+    private let lock = NSLock()
+    private let persistQueue = DispatchQueue(label: "vpn.import.test")
+    private var cached = Stored(enabled: false, configs: [], selectedServerId: nil)
+    var readable = true
+    var persistencePending = false
+    var notifications = 0
+    static var canWrite = false
+    static var mirrors = 0
+    func reloadIfUnreadable() -> Bool { readable }
+    private static func persistState(_ stored: Stored, store: UserDefaults?) -> Bool { canWrite }
+    private static func writeMirrors(_ stored: Stored, store: UserDefaults?) { mirrors += 1 }
+    func postChange() { notifications += 1 }
+
+    func check() {
+        for invalid in ["{}", #"{"enabled":false,"configs":"oops"}"#,
+                        #"{"enabled":true,"configs":[{"id":"1","name":"x","servers":{}}]}"#] {
+            precondition(Self.decodeArchiveState(Data(invalid.utf8)) == nil)
+        }
+        let data = Data(#"{"enabled":true,"selectedServerId":"a","configs":[{"id":"1","name":"x","servers":[{"id":"a"}]}]}"#.utf8)
+        let state = Self.decodeArchiveState(data)!
+        cached.selectedServerId = String(repeating: "a", count: Self.maximumStateBytes)
+        precondition(exportedState() == nil && Self.decodeArchiveState(Data(count: Self.maximumStateBytes)) == nil)
+        cached.selectedServerId = nil
+        readable = false
+        precondition(exportedState() == nil && !importState(state))
+        readable = true
+        precondition(!importState(state) && cached.configs.isEmpty && notifications == 0 && Self.mirrors == 0)
+        Self.canWrite = true
+        precondition(importState(state) && cached.enabled && notifications == 1 && Self.mirrors == 1)
+        precondition(Self.decodeArchiveState(exportedState()!)?.selectedServerId == "a")
+        Self.canWrite = false
+        let empty = Self.decodeArchiveState(Data(#"{"enabled":false,"configs":[]}"#.utf8))!
+        precondition(!importState(empty) && cached.selectedServerId == "a" && Self.mirrors == 1)
+    }
+}
+
+enum Archive {
+    static let fileExtension = "aorusgram"
+    enum Failure: Error { case unreadable }
+    // INSERT ARCHIVE METHODS
+    static func check() throws {
+        let row: [String: Any] = ["account": "a", "service": "one", "data": Data()]
+        try validateKeychainRows([row])
+        for rows in [[row, row], [["service": "one"]]] {
+            do {
+                try validateKeychainRows(rows)
+                fatalError("accepted duplicate or incomplete rows")
+            } catch Failure.unreadable {}
+        }
+        for name in ["", ".hidden", "a/b", String(repeating: "👨‍👩‍👧‍👦", count: 80)] {
+            let path = fileName(for: name)
+            precondition(!path.hasPrefix(".") && !path.contains("/") && path.utf8.count <= 240)
+        }
+    }
+}
+
+public typealias MessageId = Int
+enum Wall {
+    static let lock = NSLock()
+    static var displayedCache: [Int64: [String]] = [1: (0..<20000).map(String.init)]
+    static var parsed = 0
+    static func key(_ name: String, accountId: Int64) -> String { name }
+    static func parseMessageKey(_ value: String) -> MessageId? { parsed += 1; return Int(value) }
+    // INSERT WALL METHOD
+}
+
+final class TestQueue {
+    var scheduled: [() -> Void] = []
+    func async(_ action: () -> Void) { action() }
+    func asyncAfter(deadline: DispatchTime, execute action: @escaping () -> Void) { scheduled.append(action) }
+}
+final class Renderer {
+    enum Status { case failed, ready }
+    struct Layer { let status = Status.ready; let requiresFlushToResumeDecoding = false }
+    let queue = TestQueue()
+    let url: URL? = URL(fileURLWithPath: "/video")
+    let layer = Layer()
+    var timebase: Int? = 1
+    var generation = 0, retryAttempt = 0, starts = 0
+    var wantsPlayback = false, retryPending = false, restartOnResume = false, waitingToRestartAtEOF = false
+    func CMTimebaseSetRate(_ timebase: Int, rate: Double) {}
+    func startCycle(url: URL, generation: Int) {
+        starts += 1
+        retryPending = false
+        restartOnResume = false
+    }
+    // INSERT RENDERER METHODS
+    func check() {
+        setPlaying(false, suspending: true)
+        decoderFailed()
+        precondition(starts == 0 && queue.scheduled.isEmpty)
+        setPlaying(true)
+        precondition(starts == 1)
+        for _ in 0..<4 {
+            decoderFailed()
+            decoderFailed()
+            precondition(queue.scheduled.count == 1)
+            queue.scheduled.removeFirst()()
+        }
+        decoderFailed()
+        precondition(starts == 5 && queue.scheduled.isEmpty)
+        setPlaying(false, suspending: true)
+        setPlaying(true)
+        decoderFailed()
+        setPlaying(false)
+        queue.scheduled.removeFirst()()
+        precondition(starts == 6)
+    }
+}
+
+VPNStore().check()
+try Archive.check()
+let batch = Wall.displayedMessageIds(accountId: 1, excluding: [0, 1], limit: 500)
+precondition(batch == Array(2..<502) && Wall.parsed == 502)
+let renderer = Renderer()
+renderer.check()

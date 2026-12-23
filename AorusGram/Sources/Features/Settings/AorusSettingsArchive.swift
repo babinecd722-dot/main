@@ -4,16 +4,9 @@ import Security
 
 /// AorusGram's settings in a file, and a file back into settings, while the app runs.
 ///
-/// Everything the client keeps of its own goes in: switches and the values behind them, fake
-/// gifts, fake Stars and GRAM with their purchase history, fake usernames, quick replies, the
-/// anti-spam lists, connection settings and VPN servers, plugins, masks, fonts, profile
-/// backgrounds, AI chats, saved deleted messages, the pinboard and the account backup. Telegram's
-/// own data does not, and neither does what belongs to this installation alone: the licence, a
-/// restore under way, paths and bookmarks into this device, caches that are rebuilt.
-///
-/// New saves use a password-derived key with a fresh salt and authenticated entries.
-/// Older saves can restore ordinary settings. Secret stores and executable plugin files from
-/// that format are ignored because the original archive key was shared by all installations.
+/// Portable saves include sensitive data such as VPN servers and AI history.
+/// Anyone with the file can import it. Telegram account backups, device credentials,
+/// the chat lock PIN and the licence stay on the device. Legacy saves restore appearance only.
 public enum AorusSettingsArchive {
     public static let fileExtension = "aorusgram"
     /// The type the app declares for its save files (`UTExportedTypeDeclarations`), so a picker
@@ -95,7 +88,10 @@ public enum AorusSettingsArchive {
                 let services = targetKind == .portableSettings ? portableKeychainServices : keychainServices
                 return AorusBackupArchive.Entry(path: Path.keychain, body: try plist(try keychainItems(for: services)))
             },
-            { AorusUserVPNStore.shared.exportedState().map { AorusBackupArchive.Entry(path: Path.vpn, body: $0) } },
+            {
+                guard let snapshot = AorusUserVPNStore.shared.exportedState() else { throw Failure.io }
+                return AorusBackupArchive.Entry(path: Path.vpn, body: snapshot)
+            },
         ]
         for file in capturedFiles() {
             pending.append({
@@ -222,12 +218,12 @@ public enum AorusSettingsArchive {
         fileprivate let standard: [String: Any]
         fileprivate let suite: [String: Any]
         fileprivate let keychain: [[String: Any]]
-        fileprivate let vpn: Data?
+        fileprivate let vpn: AorusUserVPNStore.ArchiveState?
         fileprivate let files: Set<String>
         fileprivate let kind: Kind
         public let name: String
 
-        fileprivate init(staging: URL, standard: [String: Any], suite: [String: Any], keychain: [[String: Any]], vpn: Data?, files: Set<String>, name: String, kind: Kind) {
+        fileprivate init(staging: URL, standard: [String: Any], suite: [String: Any], keychain: [[String: Any]], vpn: AorusUserVPNStore.ArchiveState?, files: Set<String>, name: String, kind: Kind) {
             self.staging = staging
             self.standard = standard
             self.suite = suite
@@ -261,9 +257,10 @@ public enum AorusSettingsArchive {
         var standard: [String: Any] = [:]
         var suite: [String: Any] = [:]
         var keychain: [[String: Any]] = []
-        var vpn: Data?
+        var vpn: AorusUserVPNStore.ArchiveState?
         var files = Set<String>()
         var canonicalPaths = Set<String>()
+        var requiredSections: Set<String> = [Path.defaults, Path.suite, Path.keychain]
         var detectedKind: Kind = .legacyAppearance
         var failure: Failure?
         var coordinationError: NSError?
@@ -309,6 +306,7 @@ public enum AorusSettingsArchive {
                         meta = decoded
                         return
                     }
+                    requiredSections.remove(entry.path)
                     switch entry.path {
                     case Path.defaults:
                         standard = try dictionary(entry.body)
@@ -319,6 +317,7 @@ public enum AorusSettingsArchive {
                         guard let rows = try PropertyListSerialization.propertyList(from: entry.body, format: nil) as? [[String: Any]] else {
                             throw Failure.unreadable
                         }
+                        try validateKeychainRows(rows)
                         if isPortable {
                             keychain = rows.filter { row in
                                 guard let service = row["service"] as? String else { return false }
@@ -328,7 +327,10 @@ public enum AorusSettingsArchive {
                             keychain = rows
                         }
                     case Path.vpn:
-                        if !isLegacy { vpn = entry.body }
+                        if !isLegacy {
+                            guard let state = AorusUserVPNStore.decodeArchiveState(entry.body) else { throw Failure.unreadable }
+                            vpn = state
+                        }
                     default:
                         guard !isLegacy else { return }
                         guard let file = FileEntry(entryPath: entry.path) else { throw Failure.unreadable }
@@ -341,6 +343,7 @@ public enum AorusSettingsArchive {
                         files.insert(file.entryPath)
                     }
                 }
+                guard isLegacy || requiredSections.isEmpty else { throw Failure.unreadable }
                 if let salt = cacheSaltAfterRead {
                     cachePasswordKey(key, forSalt: salt)
                 }
@@ -403,10 +406,17 @@ public enum AorusSettingsArchive {
         case let .placed(files):
             switch replaceKeychain(with: prepared.keychain, services: services) {
             case let .placed(keychain):
+                // An older save without VPN data leaves the device's servers alone.
+                // Commit defaults only after the last fallible write has succeeded.
+                if let vpn = prepared.vpn, !AorusUserVPNStore.shared.importState(vpn) {
+                    let restoredKeys = keychain.rollBack()
+                    let restoredFiles = files.rollBack()
+                    outcome = restoredKeys && restoredFiles ? .rolledBack : .incomplete
+                    break
+                }
                 replaceDefaults(UserDefaults.standard, with: prepared.standard, own: isOwnStandardKey)
                 normalizeInterfaceSelection(in: UserDefaults.standard)
                 replaceDefaults(UserDefaults(suiteName: suiteName), with: prepared.suite, own: isOwnSuiteKey)
-                AorusUserVPNStore.shared.importState(prepared.vpn)
                 keychain.commit()
                 files.commit()
                 outcome = .loaded
@@ -825,6 +835,18 @@ public enum AorusSettingsArchive {
 
     // MARK: - Keychain
 
+    private static func validateKeychainRows(_ rows: [[String: Any]]) throws {
+        var accounts: [String: Set<String>] = [:]
+        for row in rows {
+            guard let service = row["service"] as? String,
+                  let account = row["account"] as? String,
+                  row["data"] is Data,
+                  accounts[service, default: []].insert(account).inserted else {
+                throw Failure.unreadable
+            }
+        }
+    }
+
     private struct SaveIncomplete: Error {}
 
     /// The items of one service, with their data and protection class. Nil when the keychain
@@ -1086,7 +1108,16 @@ public enum AorusSettingsArchive {
         let forbidden = CharacterSet(charactersIn: "/\\?%*|\"<>:").union(.controlCharacters).union(.newlines)
         let cleaned = name.components(separatedBy: forbidden).joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let base = cleaned.isEmpty || cleaned.hasPrefix(".") ? "AorusGram" : String(cleaned.prefix(80))
+        // Leave space for the extension and the numeric suffix used on duplicate imports.
+        // A single composed character can occupy many bytes on disk.
+        var base = ""
+        var bytes = 0
+        for character in cleaned.prefix(80) {
+            bytes += String(character).utf8.count
+            guard bytes <= 224 else { break }
+            base.append(character)
+        }
+        if base.isEmpty || base.hasPrefix(".") { base = "AorusGram" }
         return base + "." + fileExtension
     }
 

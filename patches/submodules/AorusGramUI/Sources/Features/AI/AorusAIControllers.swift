@@ -6722,6 +6722,7 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
     private var configuredTheme: PresentationTheme?
     private weak var configuredContext: AccountContext?
     private var lastAppliedMessage: AorusAIMessage?
+    private var configuredArtifactExpiry: [Bool] = []
     private var lastAppliedCanRetry = false
     private var lastAppliedLoadingArtifactIds: Set<String> = []
     private(set) var lastIncrementalDidChange = true
@@ -6982,6 +6983,7 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
         slotKindSignatures.removeAll()
         structureSignature = nil
         configuredMetadataSignature = nil
+        configuredArtifactExpiry.removeAll()
         configuredMessageId = nil
         configuredContext = nil
         lastAppliedMessage = nil
@@ -7208,7 +7210,9 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
     /// slots. Returns false only when the structure genuinely cannot be updated incrementally.
     func applyIncremental(message: AorusAIMessage, theme: PresentationTheme, canRetry: Bool, loadingArtifactIds: Set<String>) -> Bool {
         guard configuredMessageId == message.id, configuredTheme === theme else { return false }
-        if lastAppliedMessage == message && lastAppliedCanRetry == canRetry && lastAppliedLoadingArtifactIds == loadingArtifactIds {
+        // A file can expire between updates even when the message payload is identical.
+        if lastAppliedMessage == message && lastAppliedCanRetry == canRetry && lastAppliedLoadingArtifactIds == loadingArtifactIds,
+           configuredArtifactExpiry.elementsEqual(message.artifacts.lazy.map { $0.isExpired }) {
             lastIncrementalDidChange = false
             return true
         }
@@ -7558,6 +7562,7 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
         // no separate strip of chips and nothing is cut out of the text.
         let mentions = AorusAIMentionRenderer.map(entities: message.telegramEntities, text: message.rawText)
         let blocks = AorusAIMarkdown.blocks(message.rawText)
+        configuredArtifactExpiry = message.artifacts.map { $0.isExpired }
         configuredMetadataSignature = Self.metadataSignature(blocks: blocks, message: message, mentions: mentions, loadingArtifactIds: loadingArtifactIds)
         structureSignature = Self.signature(blocks: blocks, message: message, mentions: mentions, loadingArtifactIds: loadingArtifactIds)
         if Self.showsTyping(blocks: blocks, message: message) {

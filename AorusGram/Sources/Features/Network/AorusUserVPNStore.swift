@@ -11,6 +11,7 @@ import UIKit
 /// itself and pick the fastest node, a single key from a friend's private server should not be
 /// touched at all.
 public struct AorusVlessConfig: Codable, Equatable {
+    fileprivate static let requireSavedServers = CodingUserInfoKey(rawValue: "AorusGram.requireSavedServers")!
     public let id: String
     public var name: String
     /// nil when the configuration came from a pasted key list rather than a URL, in which case
@@ -83,7 +84,11 @@ public struct AorusVlessConfig: Codable, Equatable {
         self.id = try container.decode(String.self, forKey: .id)
         self.name = try container.decode(String.self, forKey: .name)
         self.subscriptionUrl = try container.decodeIfPresent(String.self, forKey: .subscriptionUrl)
-        self.servers = (try? container.decode([AorusVlessServer].self, forKey: .servers)) ?? []
+        if decoder.userInfo[Self.requireSavedServers] as? Bool == true {
+            self.servers = try container.decode([AorusVlessServer].self, forKey: .servers)
+        } else {
+            self.servers = (try? container.decode([AorusVlessServer].self, forKey: .servers)) ?? []
+        }
         self.updatedAt = try container.decodeIfPresent(TimeInterval.self, forKey: .updatedAt) ?? 0.0
         self.autoUpdate = try container.decodeIfPresent(Bool.self, forKey: .autoUpdate) ?? true
         self.autoSelectFastest = try container.decodeIfPresent(Bool.self, forKey: .autoSelectFastest) ?? false
@@ -756,25 +761,47 @@ public final class AorusUserVPNStore {
     /// The servers in the clear, for a settings save: what is stored is sealed to this device,
     /// and a save has to open on another.
     func exportedState() -> Data? {
+        guard self.reloadIfUnreadable() else { return nil }
         self.lock.lock()
-        defer { self.lock.unlock() }
-        return try? JSONEncoder().encode(self.cached)
+        let snapshot = self.cached
+        self.lock.unlock()
+        guard let data = try? JSONEncoder().encode(snapshot),
+              data.count <= Self.maximumStateBytes - 28 else { return nil }
+        return data
     }
 
-    /// A save's servers, sealed again for this device and in force at once. A save without any
-    /// leaves none; bytes that are not this store's own JSON are taken for none as well.
-    func importState(_ data: Data?) {
-        let stored = data.flatMap { try? JSONDecoder().decode(Stored.self, from: $0) } ?? Stored(enabled: false, configs: [], selectedServerId: nil)
-        self.lock.lock()
-        let changed = stored != self.cached
-        self.cached = stored
-        // A load replaces the state outright, so what was stored before no longer matters.
-        self.storedStateUnreadable = false
-        self.lock.unlock()
-        self.persistLatest()
-        if changed {
-            self.postChange()
+    // The on-device decoder tolerates missing fields for migration. An imported
+    // list must decode in full before it can replace local servers.
+    struct ArchiveState: Decodable {
+        let enabled: Bool
+        let configs: [AorusVlessConfig]
+        let selectedServerId: String?
+    }
+
+    static func decodeArchiveState(_ data: Data) -> ArchiveState? {
+        guard data.count <= maximumStateBytes - 28 else { return nil }
+        let decoder = JSONDecoder()
+        decoder.userInfo[AorusVlessConfig.requireSavedServers] = true
+        return try? decoder.decode(ArchiveState.self, from: data)
+    }
+
+    func importState(_ state: ArchiveState) -> Bool {
+        guard self.reloadIfUnreadable() else { return false }
+        let stored = Stored(enabled: state.enabled, configs: state.configs, selectedServerId: state.selectedServerId)
+        var changed = false
+        let saved = self.persistQueue.sync { () -> Bool in
+            let store = UserDefaults(suiteName: Self.suiteName)
+            guard Self.persistState(stored, store: store) else { return false }
+            self.lock.lock()
+            changed = self.cached != stored
+            self.cached = stored
+            self.persistencePending = false
+            self.lock.unlock()
+            Self.writeMirrors(stored, store: store)
+            return true
         }
+        if changed { self.postChange() }
+        return saved
     }
 
     private static func writeMirrors(_ stored: Stored, store: UserDefaults?) {

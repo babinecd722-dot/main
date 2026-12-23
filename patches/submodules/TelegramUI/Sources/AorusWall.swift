@@ -2196,13 +2196,8 @@ private func aorusInstallWallCacheCleanup(context: AccountContext) {
             guard let context else {
                 return
             }
-            let allRecorded = AorusWallSettingsStore.displayedMessageIds(accountId: accountId).filter { !activeIds.contains($0) }
-            guard !allRecorded.isEmpty else {
-                return
-            }
-            // Bound each sweep batch so a large accumulated wall history cannot lock Postbox
-            // or stall foreground resume.
-            let recorded = Array(allRecorded.prefix(500))
+            let recorded = AorusWallSettingsStore.displayedMessageIds(accountId: accountId, excluding: activeIds, limit: 500)
+            guard !recorded.isEmpty else { return }
             let _ = (context.account.postbox.transaction { transaction -> [Message] in
                 var result: [Message] = []
                 result.reserveCapacity(recorded.count)
@@ -2219,21 +2214,18 @@ private func aorusInstallWallCacheCleanup(context: AccountContext) {
                 guard !AorusWallChatContents.aorusIsAnyWallVisible else {
                     return
                 }
-                // Retire exactly the ids this sweep read, never the whole list: the lookup above is
-                // asynchronous, and anything the feed recorded in the meantime has not been cleaned
-                // yet. Wiping wholesale would drop those on the floor and leak their media for good.
-                //
-                // Ids whose message is gone from the database are retired too — there is nothing
-                // left to reclaim for them, and keeping them would grow a list that can never act.
+                // A new page can become active while the Postbox lookup is running.
+                let activeNow = AorusWallChatContents.aorusActiveFeedIds(accountId: accountId)
+                let retired = recorded.filter { !activeNow.contains($0) }
+                guard !retired.isEmpty else { return }
                 DispatchQueue.global(qos: .utility).async {
-                    AorusWallSettingsStore.removeDisplayedMessages(recorded, accountId: accountId)
+                    AorusWallSettingsStore.removeDisplayedMessages(retired, accountId: accountId)
                 }
-                guard !messages.isEmpty else {
-                    return
-                }
+                let inactive = messages.filter { !activeNow.contains($0.id) }
+                guard !inactive.isEmpty else { return }
                 // Resolves and removes resources on a background queue of its own; nothing waits.
                 let _ = context.engine.resources.clearStorage(
-                    messages: messages.map { EngineMessage($0) }
+                    messages: inactive.map { EngineMessage($0) }
                 ).startStandalone()
             })
         }

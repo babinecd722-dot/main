@@ -418,6 +418,11 @@ private func setsTheRestOfWhatAModelWrites() {
     }
 
     // Currency, URLs, mentions, unbraced tokens, and complex environments.
+    expect(inline("Цена $5, ответ $x^2$."), "Цена $5, ответ x².", "price before a formula")
+    expect(inline("$ 5 - $ 10"), "$ 5 - $ 10", "spaced prices retain their signs")
+    expect(inline("Cost $10 + tax. Then $ x $"), "Cost $10 + tax. Then x", "math after a price and tax")
+    expect(inline("Code `x  $  y`"), "Code `x  $  y`", "literal code spacing survives a dollar")
+    expect(inline("😊$ x $👍"), "😊 x 👍", "emoji adjoining math")
     expect(inline("Price is $5 and $10"), "Price is $5 and $10", "currency range survives intact")
     expect(inline("Cost is $5 - $10 and from $ 5 to $ 10"),
            "Cost is $5 - $10 and from $ 5 to $ 10",

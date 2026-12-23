@@ -67,10 +67,12 @@ private struct AorusShareUpload {
 final class AorusShareHandoff {
     private let waiting = MetaDisposable()
     private var activeType: String?
+    private var reception: Progress?
     private var lastConsumed: String?
     private let processing = Queue(name: "Aorusgram.Share.Receive", qos: .userInitiated)
 
     deinit {
+        reception?.cancel()
         waiting.dispose()
     }
 
@@ -79,9 +81,11 @@ final class AorusShareHandoff {
         // Never forward malformed or expired tickets to a browser or a link preview.
         guard let packet = AorusSharePacket(url: url), packet.pasteboardType != activeType,
               packet.pasteboardType != lastConsumed else { return true }
+        reception?.cancel()
+        reception = nil
         activeType = packet.pasteboardType
         whenUnlocked(app) { [weak self, weak app] in
-            guard let self, let app else { return }
+            guard let self, let app, self.activeType == packet.pasteboardType else { return }
             self.receive(packet, in: app)
         }
         return true
@@ -104,11 +108,16 @@ final class AorusShareHandoff {
             failed(in: app)
             return
         }
-        _ = provider.loadDataRepresentation(forTypeIdentifier: type) { [weak self, weak app, processing] data, _ in
+        let job = Progress(totalUnitCount: 1)
+        self.reception = job
+        let request = provider.loadDataRepresentation(forTypeIdentifier: type) { [weak self, weak app, processing] data, _ in
+            guard !job.isCancelled else { return }
             processing.async { [weak self, weak app] in
-                let items = data.flatMap { try? packet.decode($0) }
+                guard !job.isCancelled else { return }
+                let items = data.flatMap { try? packet.decode($0, progress: job) }
                 DispatchQueue.main.async { [weak self, weak app] in
-                    guard let self, let app, self.activeType == type else { return }
+                    guard let self, let app, self.reception === job, self.activeType == type else { return }
+                    self.reception = nil
                     self.whenUnlocked(app) { [weak self, weak app] in
                         guard let self, let app, self.activeType == type else { return }
                         guard let items, packet.expires > Date() else {
@@ -125,6 +134,7 @@ final class AorusShareHandoff {
                 }
             }
         }
+        job.addChild(request, withPendingUnitCount: 1)
     }
 
     private func failed(in app: AuthorizedApplicationContext) {

@@ -357,6 +357,8 @@ private final class AorusVideoOnlyLoopRenderer {
     private var firstFrameDelivered = false
     private var waitingToRestartAtEOF = false
     private var retryAttempt = 0
+    private var retryPending = false
+    private var restartOnResume = false
     private var url: URL?
     private var layerObservers: [NSObjectProtocol] = []
 
@@ -373,7 +375,7 @@ private final class AorusVideoOnlyLoopRenderer {
             object: self.layer,
             queue: nil
         ) { [weak self] _ in
-            self?.recover()
+            self?.decoderFailed()
         })
     }
 
@@ -392,24 +394,18 @@ private final class AorusVideoOnlyLoopRenderer {
             self.firstFrameDelivered = false
             self.waitingToRestartAtEOF = false
             self.retryAttempt = 0
-            self.startCycle(url: url, generation: generation)
+            self.retryPending = false
+            if self.wantsPlayback {
+                self.startCycle(url: url, generation: generation)
+            }
         }
     }
 
-    // Re-arm the read/enqueue pump after a lifecycle pause or decoder reset. iOS stops
-    // calling the requestMediaDataWhenReady handler while the app is suspended, and an
-    // AVSampleBufferDisplayLayer can fall into .failed or requiresFlushToResumeDecoding
-    // after backgrounding — leaving the last frame frozen even once playback rate is
-    // restored. Rebuilding the cycle flushes the layer safely on main, re-creates the
-    // reader + timebase, and re-arms the pump without flashing black.
-    func recover() {
+    private func decoderFailed() {
         self.queue.async { [weak self] in
             guard let self, let url = self.url else { return }
-            self.generation &+= 1
-            let generation = self.generation
-            self.waitingToRestartAtEOF = false
-            self.retryAttempt = 0
-            self.startCycle(url: url, generation: generation)
+            self.restartOnResume = true
+            self.scheduleRetry(url: url, generation: self.generation)
         }
     }
 
@@ -417,27 +413,24 @@ private final class AorusVideoOnlyLoopRenderer {
     /// state, the timebase was lost, or a paused cycle reached EOF.
     func recoverIfNeeded() {
         self.queue.async { [weak self] in
-            guard let self, self.wantsPlayback, let url = self.url else { return }
+            guard let self, self.wantsPlayback, !self.retryPending, let url = self.url else { return }
             let layerBroken = self.layer.status == .failed || self.layer.requiresFlushToResumeDecoding
             if layerBroken || self.timebase == nil || self.waitingToRestartAtEOF {
-                self.generation &+= 1
-                let generation = self.generation
-                self.waitingToRestartAtEOF = false
-                self.retryAttempt = 0
-                self.startCycle(url: url, generation: generation)
+                self.scheduleRetry(url: url, generation: self.generation)
             } else if let timebase = self.timebase {
                 CMTimebaseSetRate(timebase, rate: 1.0)
             }
         }
     }
 
-    func setPlaying(_ playing: Bool) {
+    func setPlaying(_ playing: Bool, suspending: Bool = false) {
         self.queue.async { [weak self] in
             guard let self else { return }
             self.wantsPlayback = playing
+            if suspending { self.restartOnResume = true }
             if playing {
                 let layerBroken = self.layer.status == .failed || self.layer.requiresFlushToResumeDecoding
-                if let url = self.url, (layerBroken || self.timebase == nil || self.waitingToRestartAtEOF) {
+                if let url = self.url, (self.restartOnResume || layerBroken || self.timebase == nil || self.waitingToRestartAtEOF) {
                     self.generation &+= 1
                     let generation = self.generation
                     self.waitingToRestartAtEOF = false
@@ -455,37 +448,45 @@ private final class AorusVideoOnlyLoopRenderer {
     }
 
     func invalidate() {
-        self.queue.async { [weak self] in
-            guard let self else { return }
+        // The view releases its renderer immediately. Retain it until cleanup has
+        // been queued on main and make late decoder notifications harmless.
+        self.queue.async {
+            self.url = nil
+            self.wantsPlayback = false
             self.generation &+= 1
             self.waitingToRestartAtEOF = false
             self.reader?.cancelReading()
             self.reader = nil
             self.output = nil
             self.timebase = nil
-            let layer = self.layer
             DispatchQueue.main.async {
-                layer.stopRequestingMediaData()
-                layer.flushAndRemoveImage()
+                self.layer.stopRequestingMediaData()
+                self.layer.flushAndRemoveImage()
             }
         }
     }
 
     private func scheduleRetry(url: URL, generation: Int) {
-        guard generation == self.generation, self.wantsPlayback, self.retryAttempt < 4 else {
+        guard generation == self.generation, self.wantsPlayback, !self.retryPending, self.retryAttempt < 4 else {
             return
         }
         let delays: [TimeInterval] = [0.2, 0.5, 1.0, 2.0]
         let delay = delays[min(self.retryAttempt, delays.count - 1)]
         self.retryAttempt += 1
+        self.retryPending = true
         self.queue.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, generation == self.generation, self.wantsPlayback else { return }
-            self.startCycle(url: url, generation: generation)
+            guard let self, generation == self.generation, self.retryPending else { return }
+            self.retryPending = false
+            guard self.wantsPlayback else { return }
+            self.generation &+= 1
+            self.startCycle(url: url, generation: self.generation)
         }
     }
 
     private func startCycle(url: URL, generation: Int) {
         guard generation == self.generation else { return }
+        self.retryPending = false
+        self.restartOnResume = false
         self.reader?.cancelReading()
         self.reader = nil
         self.output = nil
@@ -510,12 +511,16 @@ private final class AorusVideoOnlyLoopRenderer {
             return
         }
 
-        let firstSample = output.copyNextSampleBuffer()
+        guard let firstSample = output.copyNextSampleBuffer() else {
+            reader.cancelReading()
+            self.scheduleRetry(url: url, generation: generation)
+            return
+        }
         var initialTime: CMTime = .zero
         let trackStart = track.timeRange.start
         if trackStart.isValid && trackStart.isNumeric && trackStart.seconds.isFinite && trackStart.seconds >= 0.0 {
             initialTime = trackStart
-        } else if let firstSample {
+        } else {
             let pts = CMSampleBufferGetPresentationTimeStamp(firstSample)
             if pts.isValid && pts.isNumeric && pts.seconds.isFinite && pts.seconds >= 0.0 {
                 initialTime = pts
@@ -551,8 +556,7 @@ private final class AorusVideoOnlyLoopRenderer {
         self.reader = reader
         self.output = output
         self.timebase = timebase
-        self.duration = resolvedDuration
-        self.retryAttempt = 0
+        self.duration = initialTime.seconds + resolvedDuration
 
         let layer = self.layer
         let renderQueue = self.queue
@@ -567,24 +571,19 @@ private final class AorusVideoOnlyLoopRenderer {
                 guard let self, generation == self.generation, self.timebase === timebase else { return }
                 CMTimebaseSetTime(timebase, time: initialTime)
                 CMTimebaseSetRate(timebase, rate: self.wantsPlayback ? 1.0 : 0.0)
-                if let firstSample {
-                    if layer.status == .failed || layer.requiresFlushToResumeDecoding {
-                        self.scheduleRetry(url: url, generation: generation)
-                        return
-                    }
-                    layer.enqueue(firstSample)
-                    if !self.firstFrameDelivered {
-                        self.firstFrameDelivered = true
-                        DispatchQueue.main.async { [weak self] in
-                            self?.firstFrameEnqueued?()
-                        }
-                    }
-                } else {
-                    self.waitForCycleEnd(url: url, generation: generation)
+                guard layer.status != .failed, !layer.requiresFlushToResumeDecoding else {
+                    self.scheduleRetry(url: url, generation: generation)
                     return
                 }
-                layer.requestMediaDataWhenReady(on: renderQueue) { [weak self] in
-                    guard let self, generation == self.generation else { return }
+                layer.enqueue(firstSample)
+                if !self.firstFrameDelivered {
+                    self.firstFrameDelivered = true
+                    DispatchQueue.main.async { [weak self] in
+                        self?.firstFrameEnqueued?()
+                    }
+                }
+                layer.requestMediaDataWhenReady(on: renderQueue) { [weak self, weak layer] in
+                    guard let self, let layer, generation == self.generation, self.timebase === timebase else { return }
                     if layer.status == .failed || layer.requiresFlushToResumeDecoding {
                         layer.stopRequestingMediaData()
                         self.scheduleRetry(url: url, generation: generation)
@@ -598,15 +597,14 @@ private final class AorusVideoOnlyLoopRenderer {
                         }
                         if let sample = output.copyNextSampleBuffer() {
                             layer.enqueue(sample)
-                            if !self.firstFrameDelivered {
-                                self.firstFrameDelivered = true
-                                DispatchQueue.main.async { [weak self] in
-                                    self?.firstFrameEnqueued?()
-                                }
-                            }
                         } else {
                             layer.stopRequestingMediaData()
-                            self.waitForCycleEnd(url: url, generation: generation)
+                            if reader.status == .completed {
+                                self.waitForCycleEnd(url: url, generation: generation)
+                            } else {
+                                self.restartOnResume = true
+                                self.scheduleRetry(url: url, generation: generation)
+                            }
                             break
                         }
                     }
@@ -632,7 +630,13 @@ private final class AorusVideoOnlyLoopRenderer {
             guard let timebase = self.timebase else { return }
             let current = CMTimeGetSeconds(CMTimebaseGetTime(timebase))
             if !current.isFinite || current + 0.025 >= self.duration {
-                self.startCycle(url: url, generation: generation)
+                guard !self.retryPending, self.layer.status != .failed else {
+                    self.scheduleRetry(url: url, generation: generation)
+                    return
+                }
+                self.retryAttempt = 0
+                self.generation &+= 1
+                self.startCycle(url: url, generation: self.generation)
             } else {
                 self.waitForCycleEnd(url: url, generation: generation)
             }
@@ -809,6 +813,7 @@ public final class AorusAnimatedProfileBackgroundView: UIView {
     }
 
     deinit {
+        self.renderer?.invalidate()
         self.remoteRefreshTimer?.invalidate()
         self.settleViewportHeightWorkItem?.cancel()
         self.cancelPlaybackRechecks()
@@ -1223,15 +1228,13 @@ public final class AorusAnimatedProfileBackgroundView: UIView {
         // Otherwise didBecomeActive considers playback already requested and
         // leaves the display layer's timebase paused after Control Center.
         self.lastPlaybackRequest = false
-        self.renderer?.setPlaying(false)
+        self.renderer?.setPlaying(false, suspending: true)
     }
 
     private func resumeAfterLifecyclePause() {
         self.updatePlayback()
-        // A long suspension leaves the reader pump stopped / the display layer
-        // failed, so restoring the playback rate alone keeps the frame frozen.
-        // Re-arm the read cycle so the loop actually moves again.
-        self.renderer?.recover()
+        // A suspended renderer restarts once, when it is actually visible.
+        guard self.lastPlaybackRequest == true else { return }
         self.postResumeRecheckWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }

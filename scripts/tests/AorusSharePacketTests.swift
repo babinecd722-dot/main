@@ -30,6 +30,10 @@ struct AorusSharePacketTests {
         precondition(url.absoluteString.count < 128 && !url.absoluteString.contains("unknown"))
         guard let reader = AorusSharePacket(url: url, now: now) else { fatalError("invalid ticket") }
         precondition(reader.pasteboardType == sender.pasteboardType)
+        do {
+            _ = try reader.decode(encoded, now: now, progress: cancelled)
+            fatalError("cancelled incoming packet was processed")
+        } catch let error as CocoaError where error.code == .userCancelled {}
         let decoded = try reader.decode(encoded, now: now)
         precondition(decoded.count == items.count)
         for (index, value) in decoded.enumerated() {

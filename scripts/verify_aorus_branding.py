@@ -567,8 +567,10 @@ def main() -> None:
     animated_background = tg / "submodules" / "AorusGramUI" / "Sources" / "Features" / "UI" / "AorusAnimatedProfileBackground.swift"
     if animated_background.is_file():
         animated_background_text = animated_background.read_text(encoding="utf-8")
-        lifecycle_resume_guard = "self.lastPlaybackRequest = false\n        self.renderer?.setPlaying(false)"
-        if lifecycle_resume_guard not in animated_background_text:
+        lifecycle_resume_guard = "self.lastPlaybackRequest = false\n        self.renderer?.setPlaying(false, suspending: true)"
+        if (lifecycle_resume_guard not in animated_background_text
+                or "if suspending { self.restartOnResume = true }" not in animated_background_text
+                or "self.restartOnResume || layerBroken" not in animated_background_text):
             err.append("ProfilePersonalization: animated background lifecycle resume guard is missing")
 
     aorus_l10n = tg / "submodules" / "AorusGramUI" / "Sources" / "Core" / "AorusL10n.swift"

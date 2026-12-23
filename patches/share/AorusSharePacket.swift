@@ -141,12 +141,13 @@ struct AorusSharePacket {
         }
     }
 
-    func decode(_ bytes: Data, now: Date = Date()) throws -> [Item] {
+    func decode(_ bytes: Data, now: Date = Date(), progress: Progress? = nil) throws -> [Item] {
         guard now < expires else { throw Failure.expired }
         var cursor = bytes.startIndex
         var ordinal = 0
         let key = self.key
         func record() throws -> Data {
+            if progress?.isCancelled == true { throw CocoaError(.userCancelled) }
             guard bytes.endIndex - cursor >= 4 else { throw Failure.invalid }
             let count = bytes[cursor ..< cursor + 4].reduce(0) { ($0 << 8) | Int($1) }
             cursor += 4
@@ -164,6 +165,7 @@ struct AorusSharePacket {
         // Bound the whole batch, while avoiding files for captions and small attachments.
         var memoryRemaining = Self.chunk
         for header in headers {
+            if progress?.isCancelled == true { throw CocoaError(.userCancelled) }
             guard header.size >= 0, header.size <= bytes.endIndex - cursor,
                   !header.name.isEmpty, header.name != ".", header.name != "..",
                   !header.name.contains("/"), !header.name.contains("\\"),

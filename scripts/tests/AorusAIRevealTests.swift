@@ -169,10 +169,21 @@ private func neverCutsAFormulaInHalf() {
            "nested fraction releases when complete")
 
     // A stray currency dollar `$5` must not freeze the rest of the answer.
+    let priceAndMath = "Цена $5, ответ $x^2$."
+    expect(AorusAIReveal.visibleText(of: priceAndMath, revealed: priceAndMath.count, isStreaming: true),
+           priceAndMath, "a price cannot consume a formula opener")
     let currency = "Цена $5 за штуку.\nСледующая строка."
     expect(AorusAIReveal.safeLength(of: currency, atMost: currency.count), currency.count,
            "currency dollar never freezes reveal")
 
+    for chunk in ["\\", "\\fr", "\\frac", "\\frac ", "\\frac{1}", "\\sqrt[3", "\\sqrt[3]"] {
+        let text = "Ответ: " + chunk
+        expect(AorusAIReveal.visibleText(of: text, revealed: text.count, isStreaming: true), "Ответ: ",
+               "incomplete unfenced command stays hidden: " + chunk)
+        expect(AorusAIReveal.visibleText(of: text, revealed: text.count), text, "completed message loses no text")
+    }
+    let complete = "Ответ: \\frac{1}{2}"
+    expect(AorusAIReveal.visibleText(of: complete, revealed: complete.count, isStreaming: true), complete, "complete fraction appears")
     // Live streaming (`isStreaming: true`) must hold back unclosed tail formulas even when
     // `revealed == text.count` so raw `$ 49`, `$14^2`, or `$$S = \frac{1` never flash.
     expect(AorusAIReveal.visibleText(of: "Ответ: $ 49", revealed: 11, isStreaming: true), "Ответ: ",

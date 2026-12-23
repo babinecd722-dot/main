@@ -1,4 +1,4 @@
-"""Regression probes for deferred chat activation and dictation completion."""
+"""Regression probes for chat, media, settings transfers and interface lifecycle."""
 from pathlib import Path
 import subprocess
 import sys
@@ -40,16 +40,39 @@ class RecentChangeTests(unittest.TestCase):
                     self.assertLess(gate.index("self.state.set"), gate.index("return"))
                 self.assertIn("self.state.set(CachedState.getCached(", initializer)
 
+    def test_transfer_and_media_lifecycle(self):
+        core = ROOT / "AorusGram/Sources/Features"
+        ui = ROOT / "patches/submodules/AorusGramUI/Sources"
+        vpn = (core / "Network/AorusUserVPNStore.swift").read_text()
+        archive = (core / "Settings/AorusSettingsArchive.swift").read_text()
+        wall = (ui / "AorusWallSettingsController.swift").read_text()
+        renderer = (ui / "Features/UI/AorusAnimatedProfileBackground.swift").read_text()
+        fixture = Path(__file__).with_name("TransferLifecycle.fixture").read_text()
+        for label, source, markers in (
+            ("VPN CONFIG", vpn, ["public struct AorusVlessConfig:"]),
+            ("VPN METHODS", vpn, ["private struct Stored:", "struct ArchiveState:", "func exportedState(",
+                                  "static func decodeArchiveState(", "func importState("]),
+            ("ARCHIVE METHODS", archive, ["private static func validateKeychainRows(", "public static func fileName("]),
+            ("WALL METHOD", wall, ["public static func displayedMessageIds("]),
+            ("RENDERER METHODS", renderer, ["private func decoderFailed(", "func setPlaying(", "private func scheduleRetry("]),
+        ):
+            fixture = fixture.replace("// INSERT " + label, "\n".join(block(source, marker) for marker in markers))
+        self.run_swift(fixture)
+
     def test_dictation(self):
         code = (ROOT / "patches/submodules/AorusGramUI/Sources/Features/AI/AorusAIControllers.swift").read_text()
         methods = "\n".join(block(code, "private func " + name + "(") for name in (
             "toggleDictation", "finishDictationAndSend", "dictationDraft", "cancelDictation",
         ))
         fixture = Path(__file__).with_name("Dictation.fixture").read_text()
+        self.run_swift(fixture.replace("// INSERT METHODS", methods))
+
+    @staticmethod
+    def run_swift(source):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "main.swift"
-            path.write_text(fixture.replace("// INSERT METHODS", methods))
-            binary = Path(temp) / "dictation"
+            path.write_text(source)
+            binary = Path(temp) / "probe"
             subprocess.run(["swiftc", "-warnings-as-errors", str(path), "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 

@@ -105,13 +105,21 @@ public enum AorusWallSettingsStore {
     private static let displayedLimit = 20000
     private static var displayedCache: [Int64: [String]] = [:]
 
-    public static func displayedMessageIds(accountId: Int64) -> [MessageId] {
+    public static func displayedMessageIds(accountId: Int64, excluding active: Set<MessageId> = [], limit: Int = Int.max) -> [MessageId] {
         lock.lock()
         let stored = displayedCache[accountId]
             ?? (UserDefaults.standard.array(forKey: key("wall_displayed", accountId: accountId)) as? [String] ?? [])
         displayedCache[accountId] = stored
         lock.unlock()
-        return stored.compactMap(parseMessageKey)
+        guard limit > 0 else { return [] }
+        var result: [MessageId] = []
+        result.reserveCapacity(min(limit, stored.count))
+        for value in stored {
+            guard let id = parseMessageKey(value), !active.contains(id) else { continue }
+            result.append(id)
+            if result.count == limit { break }
+        }
+        return result
     }
 
     /// Called once per collected page, not per scrolled row.

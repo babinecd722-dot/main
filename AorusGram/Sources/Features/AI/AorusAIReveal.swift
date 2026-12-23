@@ -62,7 +62,7 @@ public enum AorusAIReveal {
     ///
     /// Returns a count of Characters, not of bytes or of UTF-16 units, so the caller may use
     /// it with `prefix(_:)` directly.
-    public static func safeLength(of text: String, atMost limit: Int) -> Int {
+    public static func safeLength(of text: String, atMost limit: Int, isStreaming: Bool = false) -> Int {
         let characters = Array(text)
         let ceiling = max(0, min(limit, characters.count))
         guard ceiling > 0 else { return 0 }
@@ -140,6 +140,7 @@ public enum AorusAIReveal {
                 // A command, an escape, or a line break. Whatever it is, the text is not
                 // whole until it has been read to the end.
                 var cursor = index + 1
+                if isStreaming && cursor == characters.count { break }
                 if cursor < characters.count, characters[cursor].isLetter {
                     while cursor < characters.count, characters[cursor].isLetter { cursor += 1 }
                     let name = String(characters[(index + 1)..<cursor])
@@ -151,11 +152,14 @@ public enum AorusAIReveal {
                         // Optional argument before the required `{...}`, e.g. `\sqrt[3]{8}`.
                         var opt = look + 1
                         while opt < characters.count, characters[opt] != "]", characters[opt] != "\n" { opt += 1 }
+                        if isStreaming && opt == characters.count { break }
                         if opt < characters.count, characters[opt] == "]" {
                             look = opt + 1
                             while look < characters.count, characters[look] == " " { look += 1 }
                         }
                     }
+                    // A stream can pause after a command name or inside its optional argument.
+                    if isStreaming && look == characters.count { break }
                     if look < characters.count, characters[look] == "{" {
                         pendingArguments[braceDepth] = twoArgumentCommands.contains(name) ? 2 : 1
                     }
@@ -199,12 +203,15 @@ public enum AorusAIReveal {
                                 }
                                 look += 1
                             }
-                            let nextAfterNumber: Character? = afterDigits < characters.count ? characters[afterDigits] : nil
-                            let continuesMath = nextAfterNumber == nil
-                                || "^_\\=+-*/()".contains(nextAfterNumber!)
-                            if foundClose || continuesMath {
-                                openDollars = 1
-                            }
+                            let continuesMath = afterDigits == characters.count
+                                || "^_\\=+-*/()".contains(characters[afterDigits])
+                            // A price followed by prose and another formula does not
+                            // consume the opening delimiter of that formula.
+                            let prose = foundClose && afterDigits < look
+                                && characters[afterDigits].isWhitespace
+                                && characters[afterDigits..<look].contains(where: { $0.isLetter })
+                                && !characters[afterDigits..<look].contains(where: { "^_\\=+-*/()".contains($0) })
+                            if (foundClose && !prose) || continuesMath { openDollars = 1 }
                         } else {
                             openDollars = dollarRun
                         }
@@ -279,6 +286,6 @@ public enum AorusAIReveal {
             default: return false
             }
         }) else { return String(prefix) }
-        return String(text.prefix(safeLength(of: text, atMost: revealed)))
+        return String(text.prefix(safeLength(of: text, atMost: revealed, isStreaming: isStreaming)))
     }
 }

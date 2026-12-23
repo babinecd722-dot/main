@@ -94,7 +94,7 @@ public enum AorusAIMath {
                     emit(parse(fragment), into: &text, drawables: &drawables)
                 }
             }
-            lines.append(tidy(text, touched: line.contains("\\") || line.contains("$")))
+            lines.append(tidy(text, touched: line.contains("\\")))
         }
         return Rendered(text: lines.joined(separator: "\n"), drawables: drawables)
     }
@@ -108,7 +108,7 @@ public enum AorusAIMath {
                 forEachFragment(of: line) { fragment, isCode in
                     text += isCode ? fragment : plainText(parse(fragment))
                 }
-                return tidy(text, touched: line.contains("\\") || line.contains("$"))
+                return tidy(text, touched: line.contains("\\"))
             }
             .joined(separator: "\n")
     }
@@ -296,6 +296,9 @@ public enum AorusAIMath {
         guard let first = trimmed.first, first.isNumber else { return false }
         // `$5 and $10`, `$5 - $10`: inner starts with digits and closing `$` starts another amount.
         if let trailing = trailingChar, trailing.isNumber { return true }
+        if let last = trimmed.last, "+-–—".contains(last) { return true }
+        if trimmed.contains(" "), trimmed.contains(where: { $0.isLetter }),
+           !trimmed.contains("\\"), trimmed.contains(". ") { return true }
         // Multi-word prose between two prices (spaces without any LaTeX backslash or math operator).
         if trimmed.contains(" "), !trimmed.contains("\\"),
            trimmed.rangeOfCharacter(from: CharacterSet(charactersIn: "=+-*/^_<>≤≥≠·×÷")) == nil {
@@ -335,11 +338,11 @@ public enum AorusAIMath {
             for match in matches.reversed() {
                 let inner = ns.substring(with: match.range(at: 1))
                 let leading: Character? = match.range.location > 0
-                    ? ns.substring(with: NSRange(location: match.range.location - 1, length: 1)).first
+                    ? ns.substring(with: ns.rangeOfComposedCharacterSequence(at: match.range.location - 1)).first
                     : nil
                 let afterEnd = match.range.location + match.range.length
                 let trailing: Character? = afterEnd < ns.length
-                    ? ns.substring(with: NSRange(location: afterEnd, length: 1)).first
+                    ? ns.substring(with: ns.rangeOfComposedCharacterSequence(at: afterEnd)).first
                     : nil
                 let replacement = trimMathDelimiterPadding(inner, leadingChar: leading, trailingChar: trailing)
                 text.replaceCharacters(in: match.range, with: replacement)
@@ -348,22 +351,29 @@ public enum AorusAIMath {
         }
         if let regex = inlineDollarExpression {
             let ns = value as NSString
-            let text = NSMutableString(string: value)
-            let matches = regex.matches(in: value, range: NSRange(location: 0, length: ns.length))
-            for match in matches.reversed() {
+            var cursor = 0
+            var copied = 0
+            var result = ""
+            while cursor < ns.length,
+                  let match = regex.firstMatch(in: value, options: .withTransparentBounds,
+                                               range: NSRange(location: cursor, length: ns.length - cursor)) {
                 let inner = ns.substring(with: match.range(at: 1))
-                let leading: Character? = match.range.location > 0
-                    ? ns.substring(with: NSRange(location: match.range.location - 1, length: 1)).first
-                    : nil
-                let afterEnd = match.range.location + match.range.length
-                let trailing: Character? = afterEnd < ns.length
-                    ? ns.substring(with: NSRange(location: afterEnd, length: 1)).first
-                    : nil
-                if looksLikeCurrencyRange(inner, trailingChar: trailing) { continue }
-                let replacement = trimMathDelimiterPadding(inner, leadingChar: leading, trailingChar: trailing)
-                text.replaceCharacters(in: match.range, with: replacement)
+                let afterEnd = NSMaxRange(match.range)
+                let trailing = afterEnd < ns.length ? ns.substring(with: ns.rangeOfComposedCharacterSequence(at: afterEnd)).first : nil
+                if looksLikeCurrencyRange(inner, trailingChar: trailing) {
+                    // A price can precede a formula. Reconsider its apparent closing
+                    // delimiter as the start of the next pair.
+                    cursor = afterEnd - 1
+                    continue
+                }
+                let start = match.range.location
+                let leading = start > 0 ? ns.substring(with: ns.rangeOfComposedCharacterSequence(at: start - 1)).first : nil
+                result += ns.substring(with: NSRange(location: copied, length: start - copied))
+                result += trimMathDelimiterPadding(inner, leadingChar: leading, trailingChar: trailing)
+                copied = afterEnd
+                cursor = afterEnd
             }
-            value = text as String
+            if copied > 0 { value = result + ns.substring(from: copied) }
         }
         return value
     }
