@@ -287,8 +287,12 @@ def check_wall_tab_and_max_menus(tg):
 
     tab_node = (tg / "submodules/TabBarUI/Sources/TabBarNode.swift").read_text()
     assert "!AorusMaxInterface.isEnabled && item.contextActionType != .none" in tab_node
-    assert "aorusMaxPress" not in tab_node and "aorusMaxSetPressedIndex" not in tab_node
-    assert "node.extractedContainerNode.contentNode.frame = node.extractedContainerNode.bounds" in tab_node
+    assert "func aorusMaxPressGesture(_ recognizer: UILongPressGestureRecognizer)" in tab_node
+    assert "CGAffineTransform(scaleX: 0.86, y: 0.86)" in tab_node
+    assert "node.extractedContainerNode.contentNode.bounds = node.extractedContainerNode.bounds" in tab_node
+    assert "pressRecognizer.minimumPressDuration = 0.0" in tab_node
+    assert "pressRecognizer.cancelsTouchesInView = false" in tab_node
+    assert "self.view.addGestureRecognizer(pressRecognizer)" in tab_node
     assert "self.contextAction(index, container, gesture)" in action
     assert "self.tapped(at: location, longTap: false)" in tab_node
 
@@ -305,7 +309,7 @@ def check_wall_tab_and_max_menus(tg):
     assert "if longTap, !AorusMaxInterface.isEnabled, let controller = strongSelf.controllers[index] as? TabBarContainedController" in tab_controller
     assert "if AorusMaxInterface.isEnabled {\n                gesture.cancel()\n                return\n            }" in tab_controller
     assert "controller.longTapWithTabBar?()" in block(tab_controller, "if !AorusMaxInterface.isEnabled {")
-    print("Static Wall icons, ordinary taps and MAX-only tab menu suppression passed")
+    print("Static Wall icons, MAX tab press feedback and MAX-only tab menu suppression passed")
 
 
 def check_notification_expansion(tg, swiftc, work):
