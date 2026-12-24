@@ -225,7 +225,7 @@ private final class FlagView: UIView {
 // banner stays sharp at every scale. The animation is deliberately layer-only: it
 // does not schedule display-link work or redraw the view while it is on screen.
 private final class ATunnelDiagnosticsBannerView: UIView {
-    private let accent = UIColor(red: 0.48, green: 0.40, blue: 0.97, alpha: 1.0)
+    private let accent = AorusMaxInterface.isEnabled ? AorusMaxInterface.accent : UIColor(red: 0.48, green: 0.40, blue: 0.97, alpha: 1.0)
     private let backgroundGradient = CAGradientLayer()
     private let accentGlow = CAGradientLayer()
     private let scanGradient = CAGradientLayer()
@@ -438,7 +438,7 @@ private final class ATunnelDiagnosticsBannerView: UIView {
 private enum ATunnelFlowState { case active, down, unknown }
 
 private final class ATunnelFlowView: UIView {
-    private let purple = UIColor(red: 0.48, green: 0.40, blue: 0.97, alpha: 1.0)
+    private let purple = AorusMaxInterface.isEnabled ? AorusMaxInterface.accent : UIColor(red: 0.48, green: 0.40, blue: 0.97, alpha: 1.0)
 
     private let leftIcon = UIImageView()
     private let centerBadge = UIView()
@@ -471,7 +471,7 @@ private final class ATunnelFlowView: UIView {
 
         // Centre badge: purple circle with "A"
         centerBadge.layer.cornerRadius = 18
-        centerBadge.backgroundColor = UIColor(red: 0.48, green: 0.40, blue: 0.97, alpha: 1)
+        centerBadge.backgroundColor = self.purple
         centerLabel.text = "A"
         centerLabel.font = Font.bold(14.0)
         centerLabel.textColor = .white
@@ -656,7 +656,7 @@ final class ATunnelStatusViewController: UIViewController {
     private var palette: ATunnelPalette
     private var themeSubscription: AorusLiveThemeSubscription?
     private let isRu: Bool
-    private let purple = UIColor(red: 0.48, green: 0.40, blue: 0.97, alpha: 1.0)
+    private let purple = AorusMaxInterface.isEnabled ? AorusMaxInterface.accent : UIColor(red: 0.48, green: 0.40, blue: 0.97, alpha: 1.0)
 
     private let scrollView  = UIScrollView()
     private let contentView = UIView()
@@ -1237,7 +1237,7 @@ private final class ATunnelDiagnosticsViewController: UIViewController {
     private var palette: ATunnelPalette
     private var themeSubscription: AorusLiveThemeSubscription?
     private let isRu:  Bool
-    private let purple = UIColor(red: 0.48, green: 0.40, blue: 0.97, alpha: 1.0)
+    private let purple = AorusMaxInterface.isEnabled ? AorusMaxInterface.accent : UIColor(red: 0.48, green: 0.40, blue: 0.97, alpha: 1.0)
 
     private lazy var diagnosticsBanner = ATunnelDiagnosticsBannerView(
         title: aorusL("Диагностика", "Diagnostics"),

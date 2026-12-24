@@ -1,4 +1,5 @@
 import UIKit
+import Display
 import Photos
 import AVFoundation
 import ImageIO
@@ -264,7 +265,7 @@ public final class AorusGifWallpaperPicker: UIViewController, UICollectionViewDa
     private let russian: Bool
     // The accent theme's violet (0x9b4dff), light and dark alike; the page itself is drawn in
     // system colours, so it follows the phone's appearance as the theme does.
-    private let accent = UIColor(red: 155.0 / 255.0, green: 77.0 / 255.0, blue: 1.0, alpha: 1.0)
+    private let accent = AorusMaxInterface.isEnabled ? AorusMaxInterface.accent : UIColor(red: 155.0 / 255.0, green: 77.0 / 255.0, blue: 1.0, alpha: 1.0)
 
     private let imageManager = PHCachingImageManager()
     private var collectionView: UICollectionView!

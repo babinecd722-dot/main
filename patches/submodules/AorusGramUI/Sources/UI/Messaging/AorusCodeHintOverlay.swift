@@ -16,8 +16,8 @@ import Display
 
 public final class AorusCodeHintOverlay: UIView {
 
-    private let accent = UIColor(red: 0.49, green: 0.36, blue: 0.96, alpha: 1.0)
-    private let accentDark = UIColor(red: 0.36, green: 0.24, blue: 0.84, alpha: 1.0)
+    private let accent = AorusMaxInterface.isEnabled ? AorusMaxInterface.accent : UIColor(red: 0.49, green: 0.36, blue: 0.96, alpha: 1.0)
+    private let accentDark = AorusMaxInterface.isEnabled ? UIColor(rgb: 0x065ec4) : UIColor(red: 0.36, green: 0.24, blue: 0.84, alpha: 1.0)
     private let ringLayer = CAShapeLayer()
     private let glowLayer = CAShapeLayer()
     private let bubble = UIView()

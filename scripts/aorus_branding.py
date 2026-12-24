@@ -9145,6 +9145,9 @@ _AORUS_ACCENT_THEME_HELPER = r'''// AorusGram: the accent theme. Telegram's two 
 // theme, and either of these two once the user picks an accent for it, stays exactly as
 // Telegram draws it.
 public func aorusAccentThemeApplies(reference: PresentationThemeReference, settings: PresentationThemeSettings) -> Bool {
+    if AorusMaxInterface.isEnabled {
+        return false
+    }
     guard case let .builtin(builtin) = reference, builtin == .dayClassic || builtin == .night else {
         return false
     }
@@ -9161,6 +9164,9 @@ public func aorusAccentTheme(_ theme: PresentationTheme, reference: Presentation
 
 /// The accent theme, over Telegram's Classic (light) or Night (dark) theme built with no accent.
 public func aorusApplyAccentTheme(_ theme: PresentationTheme) -> PresentationTheme {
+    if AorusMaxInterface.isEnabled {
+        return theme
+    }
     let accent = UIColor(rgb: 0x9b4dff)
     let accentDark = UIColor(rgb: 0x7c30d8)
     let accentHighlight = UIColor(rgb: 0xb15cff)
@@ -20047,7 +20053,7 @@ def patch_mask_picker_round_video(tg: Path) -> None:
         + "        func update(component: AorusMaskButtonComponent, availableSize: CGSize, transition: ComponentTransition) -> CGSize {\n"
         + "            self.component = component\n"
         + "            let size = CGSize(width: 40.0, height: 40.0)\n"
-        + "            let tint = component.isActive ? UIColor(red: 0.58, green: 0.35, blue: 0.96, alpha: 1.0) : UIColor.white\n"
+        + "            let tint = component.isActive ? (AorusMaxInterface.isEnabled ? AorusMaxInterface.accent : UIColor(red: 0.58, green: 0.35, blue: 0.96, alpha: 1.0)) : UIColor.white\n"
         + "            self.iconView.image = AorusMaskPickerView.buttonIcon(pointSize: 20.0, color: tint)\n"
         + "            self.iconView.frame = CGRect(origin: CGPoint(), size: size)\n"
         + "            return size\n"
@@ -20080,7 +20086,7 @@ def patch_mask_picker_round_video(tg: Path) -> None:
         + "    }\n"
         + "    \n"
         + "    final class View: UIView {\n"
-        + "        private let picker = AorusMaskPickerView(accentColor: UIColor(red: 0.58, green: 0.35, blue: 0.96, alpha: 1.0))\n"
+        + "        private let picker = AorusMaskPickerView(accentColor: AorusMaxInterface.isEnabled ? AorusMaxInterface.accent : UIColor(red: 0.58, green: 0.35, blue: 0.96, alpha: 1.0))\n"
         + "        private var component: AorusMaskPickerComponent?\n"
         + "        \n"
         + "        override init(frame: CGRect) {\n"
@@ -31821,7 +31827,7 @@ def patch_login_backup_key_button(tg: Path) -> None:
         "        if let current = self.aorusKeyItem {\n"
         "            aorusKeyItem = current\n"
         "        } else {\n"
-        "            let aorusKeyColor = UIColor(red: 0.62, green: 0.28, blue: 1.0, alpha: 1.0)\n"
+        "            let aorusKeyColor = AorusMaxInterface.isEnabled ? AorusMaxInterface.accent : UIColor(red: 0.62, green: 0.28, blue: 1.0, alpha: 1.0)\n"
         "            let aorusKeyImage = UIImage(systemName: \"key.fill\")?.withTintColor(aorusKeyColor, renderingMode: .alwaysOriginal)\n"
         "            aorusKeyItem = UIBarButtonItem(image: aorusKeyImage, style: .plain, target: self, action: #selector(self.aorusBackupKeyPressed))\n"
         "            aorusKeyItem.tintColor = aorusKeyColor\n"

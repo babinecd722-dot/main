@@ -203,7 +203,7 @@ private final class AorusMaskCanvasView: UIView, UIGestureRecognizerDelegate {
             self.setNeedsDisplay()
         }
     }
-    var guideAccentColor = UIColor.systemPurple
+    var guideAccentColor: UIColor = AorusMaxInterface.isEnabled ? AorusMaxInterface.accent : UIColor.systemPurple
     var onContentChanged: (() -> Void)?
     var onLayerSelected: ((AorusMaskLayer) -> Void)?
     var onTransformSelectionChanged: ((Bool) -> Void)?

@@ -15,7 +15,9 @@ import AorusGramUI
 // The screen is deliberately drawn by hand (gradient avatars, rounded cards, a
 // soft accent glow) so it matches the AorusGram look instead of a stock list.
 
-private let aorusLoginBackupAccent = UIColor(red: 0.62, green: 0.28, blue: 1.0, alpha: 1.0)
+private var aorusLoginBackupAccent: UIColor {
+    return AorusMaxInterface.isEnabled ? AorusMaxInterface.accent : UIColor(red: 0.62, green: 0.28, blue: 1.0, alpha: 1.0)
+}
 
 private func aorusMix(_ a: UIColor, _ b: UIColor, _ t: CGFloat) -> UIColor {
     var ar: CGFloat = 0, ag: CGFloat = 0, ab: CGFloat = 0, aa: CGFloat = 0

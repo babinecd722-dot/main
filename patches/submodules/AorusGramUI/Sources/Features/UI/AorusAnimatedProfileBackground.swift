@@ -2593,7 +2593,7 @@ private final class AorusAnimatedProfileCropController: UIViewController, UIScro
         self.view.addSubview(self.cancelButton)
 
         self.applyButton.setTitle(self.l10n.animatedProfileCropApply, for: .normal)
-        self.applyButton.setTitleColor(UIColor(red: 0.67, green: 0.31, blue: 1.0, alpha: 1.0), for: .normal)
+        self.applyButton.setTitleColor(AorusMaxInterface.isEnabled ? AorusMaxInterface.accent : UIColor(red: 0.67, green: 0.31, blue: 1.0, alpha: 1.0), for: .normal)
         self.applyButton.titleLabel?.font = aorusUIFont(17.0, .semibold)
         self.applyButton.addTarget(self, action: #selector(self.applyPressed), for: .touchUpInside)
         self.view.addSubview(self.applyButton)
