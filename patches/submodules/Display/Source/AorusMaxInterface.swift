@@ -380,6 +380,8 @@ public enum AorusMaxInterface {
             return "AorusMaxTabContacts"
         case "TabSettings":
             return "AorusMaxTabProfile"
+        case "TabWall":
+            return "AorusMaxTabWall"
         default:
             return name
         }

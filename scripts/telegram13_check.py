@@ -282,12 +282,19 @@ def check_max_tab_menu_reference(tg):
     tab_bar = (tg / "submodules/TabBarUI/Sources/TabBarContollerNode.swift").read_text()
     action = block(tab_bar, "private func aorusClassicContextAction(")
     max_path = block(action, "        if AorusMaxInterface.isEnabled {")
-    assert "snapshot" not in max_path and "asyncAfter" not in max_path
-    assert "host.subviews.first" in max_path and "host.addSubview(anchor)" in max_path
-    assert "anchor.contentView.frame = anchor.bounds" in max_path
-    assert "anchor.isUserInteractionEnabled = false" in max_path and "anchor.accessibilityElementsHidden = true" in max_path
-    assert "self.contextAction(index, anchor, gesture)\n            return" in max_path
-    print("MAX tab menu references its live tab without copying or hiding the icon")
+    assert "gesture.cancel()" in max_path and "return" in max_path
+    assert "self.contextAction(" not in max_path
+
+    tab_node = (tg / "submodules/TabBarUI/Sources/TabBarNode.swift").read_text()
+    assert "!AorusMaxInterface.isEnabled && item.contextActionType != .none" in tab_node
+    assert "func aorusMaxPressGesture(_ recognizer: UILongPressGestureRecognizer)" in tab_node
+    assert "CGAffineTransform(scaleX: 0.86, y: 0.86)" in tab_node
+    assert "node.extractedContainerNode.contentNode.bounds = node.extractedContainerNode.bounds" in tab_node
+
+    tab_controller = (tg / "submodules/TabBarUI/Sources/TabBarController.swift").read_text()
+    assert "if longTap, !AorusMaxInterface.isEnabled, let controller = strongSelf.controllers[index] as? TabBarContainedController" in tab_controller
+    assert "if AorusMaxInterface.isEnabled {\n                gesture.cancel()\n                return\n            }" in tab_controller
+    print("MAX tab bar disables long-press context menus and installs tactile press-down animation")
 
 
 def check_notification_expansion(tg, swiftc, work):

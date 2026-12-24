@@ -224,34 +224,55 @@ def patch_classic_tab_context(tg: Path) -> None:
         "        guard node.isNodeLoaded, let snapshot = node.view.snapshotView(afterScreenUpdates: false) else {\n",
         "    private func aorusClassicContextAction(index: Int, node: ContextExtractedContentContainingNode, gesture: ContextGesture) {\n"
         "        if AorusMaxInterface.isEnabled {\n"
-        "            guard node.isNodeLoaded else { return }\n"
-        "            // Tab menus use a reference for positioning. Keep their empty anchor attached\n"
-        "            // to the live tab so moving or resizing the bar also moves the menu source.\n"
-        "            let host = node.view\n"
-        "            let anchor: ContextExtractedContentContainingView\n"
-        "            if let current = host.subviews.first(where: { $0 is ContextExtractedContentContainingView }) as? ContextExtractedContentContainingView {\n"
-        "                anchor = current\n"
-        "            } else {\n"
-        "                anchor = ContextExtractedContentContainingView(frame: host.bounds)\n"
-        "                anchor.isUserInteractionEnabled = false\n"
-        "                anchor.accessibilityElementsHidden = true\n"
-        "                anchor.autoresizingMask = [.flexibleWidth, .flexibleHeight]\n"
-        "                anchor.contentView.autoresizingMask = [.flexibleWidth, .flexibleHeight]\n"
-        "                host.addSubview(anchor)\n"
-        "            }\n"
-        "            anchor.frame = host.bounds\n"
-        "            anchor.contentView.frame = anchor.bounds\n"
-        "            anchor.contentRect = anchor.bounds\n"
-        "            self.contextAction(index, anchor, gesture)\n"
+        "            // MAX tab bar icons press in without opening long-press context menus.\n"
+        "            gesture.cancel()\n"
         "            return\n"
         "        }\n"
         "        guard node.isNodeLoaded, let snapshot = node.view.snapshotView(afterScreenUpdates: false) else {\n",
-        "MAX tab menu uses the live tab's bounds",
+        "MAX tab bar disables long-press context menu",
     )
     path.write_text(text, encoding="utf-8")
 
+    controller_path = tg / "submodules/TabBarUI/Sources/TabBarController.swift"
+    controller_text = _read(controller_path)
+    controller_text = _edit(
+        controller_text,
+        "                if longTap, let controller = strongSelf.controllers[index] as? TabBarContainedController {\n",
+        "                if longTap, !AorusMaxInterface.isEnabled, let controller = strongSelf.controllers[index] as? TabBarContainedController {\n",
+        "MAX tab bar suppresses previewing controller on long tap",
+    )
+    controller_text = _edit(
+        controller_text,
+        "                                if longTap {\n"
+        "                                    controller.longTapWithTabBar?()\n"
+        "                                } else {\n",
+        "                                if longTap {\n"
+        "                                    if !AorusMaxInterface.isEnabled {\n"
+        "                                        controller.longTapWithTabBar?()\n"
+        "                                    }\n"
+        "                                } else {\n",
+        "MAX tab bar suppresses longTapWithTabBar",
+    )
+    controller_text = _edit(
+        controller_text,
+        "        }, contextAction: { [weak self] index, view, gesture in\n"
+        "            guard let strongSelf = self else {\n"
+        "                return\n"
+        "            }\n",
+        "        }, contextAction: { [weak self] index, view, gesture in\n"
+        "            if AorusMaxInterface.isEnabled {\n"
+        "                gesture.cancel()\n"
+        "                return\n"
+        "            }\n"
+        "            guard let strongSelf = self else {\n"
+        "                return\n"
+        "            }\n",
+        "MAX tab bar suppresses controller contextAction",
+    )
+    controller_path.write_text(controller_text, encoding="utf-8")
+
 def patch_tab_bar(tg: Path) -> None:
-    """MAX's tab animations (30pt, matching MAX's 28pt glyphs), and its four tabs: Contacts, Calls, Chats and Settings."""
+    """MAX's tab animations (30pt, matching MAX's 28pt glyphs), tactile press-down feedback, and its four tabs: Contacts, Calls, Chats and Settings."""
     patch_classic_tab_context(tg)
     path = tg / "submodules/TabBarUI/Sources/TabBarNode.swift"
     text = _read(path)
@@ -260,6 +281,203 @@ def patch_tab_bar(tg: Path) -> None:
         'imageRect = CGRect(origin: CGPoint(x: floorToScreenPixels((size.width - imageSize.width) / 2.0), y: centered ? floor((size.height - imageSize.height) / 2.0) : 0.0), size: imageSize)',
         'imageRect = CGRect(origin: CGPoint(x: floorToScreenPixels((size.width - imageSize.width) / 2.0), y: centered ? floor((size.height - imageSize.height) / 2.0) : (AorusMaxInterface.isEnabled && imageSize.height <= 28.0 ? 1.0 : 0.0)), size: imageSize)',
         "MAX static tab icon vertical alignment",
+    )
+    text = _edit(
+        text,
+        "        imageNode.containerNode.isGestureEnabled = item.contextActionType != .none\n"
+        "        let contextActionType = item.contextActionType\n"
+        "        imageNode.containerNode.shouldBegin = { [weak imageNode] _ in\n",
+        "        imageNode.containerNode.isGestureEnabled = !AorusMaxInterface.isEnabled && item.contextActionType != .none\n"
+        "        let contextActionType = item.contextActionType\n"
+        "        imageNode.containerNode.shouldBegin = { [weak imageNode] _ in\n"
+        "            if AorusMaxInterface.isEnabled {\n"
+        "                return false\n"
+        "            }\n",
+        "MAX tab bar disables ContextControllerSourceNode long-press gesture",
+    )
+    text = _edit(
+        text,
+        "    private var tapRecognizer: TapLongTapOrDoubleTapGestureRecognizer?\n",
+        "    private var tapRecognizer: TapLongTapOrDoubleTapGestureRecognizer?\n"
+        "    private var aorusMaxPressRecognizer: UILongPressGestureRecognizer?\n"
+        "    private var aorusMaxPressedIndex: Int?\n",
+        "MAX tab bar press-down state",
+    )
+    text = _edit(
+        text,
+        "        self.tapRecognizer = recognizer\n"
+        "        self.view.addGestureRecognizer(recognizer)\n"
+        "    }\n",
+        "        self.tapRecognizer = recognizer\n"
+        "        self.view.addGestureRecognizer(recognizer)\n"
+        "        if AorusMaxInterface.isEnabled {\n"
+        "            let pressRecognizer = UILongPressGestureRecognizer(target: self, action: #selector(self.aorusMaxPressGesture(_:)))\n"
+        "            pressRecognizer.minimumPressDuration = 0.0\n"
+        "            pressRecognizer.allowableMovement = 28.0\n"
+        "            pressRecognizer.cancelsTouchesInView = false\n"
+        "            pressRecognizer.delaysTouchesBegan = false\n"
+        "            pressRecognizer.delaysTouchesEnded = false\n"
+        "            pressRecognizer.delegate = self.wrappedGestureRecognizerDelegate\n"
+        "            self.aorusMaxPressRecognizer = pressRecognizer\n"
+        "            self.view.addGestureRecognizer(pressRecognizer)\n"
+        "        }\n"
+        "    }\n",
+        "MAX tab bar tactile press-down recognizer",
+    )
+    text = _edit(
+        text,
+        "    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {\n"
+        "        if otherGestureRecognizer is UIPanGestureRecognizer {\n",
+        "    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {\n"
+        "        if gestureRecognizer === self.aorusMaxPressRecognizer || otherGestureRecognizer === self.aorusMaxPressRecognizer {\n"
+        "            return true\n"
+        "        }\n"
+        "        if otherGestureRecognizer is UIPanGestureRecognizer {\n",
+        "MAX tab bar press recognizer never blocks taps or swipes",
+    )
+    text = _edit(
+        text,
+        "    @objc private func tapLongTapOrDoubleTapGesture(_ recognizer: TapLongTapOrDoubleTapGestureRecognizer) {\n"
+        "        switch recognizer.state {\n"
+        "        case .ended:\n"
+        "            if let (gesture, location) = recognizer.lastRecognizedGestureAndLocation {\n"
+        "                if case .tap = gesture {\n"
+        "                    self.tapped(at: location, longTap: false)\n"
+        "                }\n"
+        "            }\n"
+        "        default:\n"
+        "            break\n"
+        "        }\n"
+        "    }\n",
+        "    @objc private func tapLongTapOrDoubleTapGesture(_ recognizer: TapLongTapOrDoubleTapGestureRecognizer) {\n"
+        "        switch recognizer.state {\n"
+        "        case .ended:\n"
+        "            if let (gesture, location) = recognizer.lastRecognizedGestureAndLocation {\n"
+        "                if case .tap = gesture {\n"
+        "                    self.tapped(at: location, longTap: false)\n"
+        "                }\n"
+        "            }\n"
+        "        default:\n"
+        "            break\n"
+        "        }\n"
+        "    }\n"
+        "\n"
+        "    private func aorusMaxTabIndex(at location: CGPoint) -> Int? {\n"
+        "        guard AorusMaxInterface.isEnabled, let bottomInset = self.validLayout?.4 else {\n"
+        "            return nil\n"
+        "        }\n"
+        "        guard location.y >= -8.0 && location.y <= self.bounds.size.height - bottomInset + 6.0 else {\n"
+        "            return nil\n"
+        "        }\n"
+        "        var closest: (Int, CGFloat)?\n"
+        "        for i in 0 ..< self.tabBarNodeContainers.count {\n"
+        "            let node = self.tabBarNodeContainers[i].imageNode\n"
+        "            guard node.isUserInteractionEnabled, !node.isHidden, node.alpha > 0.01 else {\n"
+        "                continue\n"
+        "            }\n"
+        "            let distance = abs(location.x - node.position.x)\n"
+        "            let halfHitWidth = max(node.bounds.width * 0.5 + 14.0, abs(node.hitTestSlop.left) + node.bounds.width * 0.5)\n"
+        "            guard distance <= halfHitWidth else {\n"
+        "                continue\n"
+        "            }\n"
+        "            if let previous = closest {\n"
+        "                if distance < previous.1 {\n"
+        "                    closest = (i, distance)\n"
+        "                }\n"
+        "            } else {\n"
+        "                closest = (i, distance)\n"
+        "            }\n"
+        "        }\n"
+        "        return closest?.0\n"
+        "    }\n"
+        "\n"
+        "    private func aorusMaxSetPressedIndex(_ index: Int?, animated: Bool) {\n"
+        "        if self.aorusMaxPressedIndex == index {\n"
+        "            return\n"
+        "        }\n"
+        "        let previousIndex = self.aorusMaxPressedIndex\n"
+        "        self.aorusMaxPressedIndex = index\n"
+        "        if let previousIndex, previousIndex >= 0 && previousIndex < self.tabBarNodeContainers.count {\n"
+        "            let contentNode = self.tabBarNodeContainers[previousIndex].imageNode.extractedContainerNode.contentNode\n"
+        "            if contentNode.isNodeLoaded {\n"
+        "                let targetView = contentNode.view\n"
+        "                if animated {\n"
+        "                    UIView.animate(\n"
+        "                        withDuration: 0.28,\n"
+        "                        delay: 0.0,\n"
+        "                        usingSpringWithDamping: 0.68,\n"
+        "                        initialSpringVelocity: 0.2,\n"
+        "                        options: [.beginFromCurrentState, .allowUserInteraction],\n"
+        "                        animations: {\n"
+        "                            targetView.transform = .identity\n"
+        "                        },\n"
+        "                        completion: nil\n"
+        "                    )\n"
+        "                } else {\n"
+        "                    targetView.layer.removeAllAnimations()\n"
+        "                    targetView.transform = .identity\n"
+        "                }\n"
+        "            }\n"
+        "        }\n"
+        "        if let index, index >= 0 && index < self.tabBarNodeContainers.count {\n"
+        "            let contentNode = self.tabBarNodeContainers[index].imageNode.extractedContainerNode.contentNode\n"
+        "            if contentNode.isNodeLoaded {\n"
+        "                let targetView = contentNode.view\n"
+        "                let pressedTransform = CGAffineTransform(scaleX: 0.86, y: 0.86)\n"
+        "                if animated {\n"
+        "                    UIView.animate(\n"
+        "                        withDuration: 0.11,\n"
+        "                        delay: 0.0,\n"
+        "                        options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction],\n"
+        "                        animations: {\n"
+        "                            targetView.transform = pressedTransform\n"
+        "                        },\n"
+        "                        completion: nil\n"
+        "                    )\n"
+        "                } else {\n"
+        "                    targetView.transform = pressedTransform\n"
+        "                }\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "\n"
+        "    @objc private func aorusMaxPressGesture(_ recognizer: UILongPressGestureRecognizer) {\n"
+        "        guard AorusMaxInterface.isEnabled, self.aorusPreviewDragItem == nil else {\n"
+        "            self.aorusMaxSetPressedIndex(nil, animated: true)\n"
+        "            return\n"
+        "        }\n"
+        "        switch recognizer.state {\n"
+        "        case .began:\n"
+        "            let location = recognizer.location(in: self.view)\n"
+        "            self.aorusMaxSetPressedIndex(self.aorusMaxTabIndex(at: location), animated: true)\n"
+        "        case .changed:\n"
+        "            let location = recognizer.location(in: self.view)\n"
+        "            if let currentIndex = self.aorusMaxPressedIndex, self.aorusMaxTabIndex(at: location) != currentIndex {\n"
+        "                self.aorusMaxSetPressedIndex(nil, animated: true)\n"
+        "            }\n"
+        "        case .ended, .cancelled, .failed:\n"
+        "            self.aorusMaxSetPressedIndex(nil, animated: true)\n"
+        "        default:\n"
+        "            break\n"
+        "        }\n"
+        "    }\n",
+        "MAX tab bar press-down animation helpers",
+    )
+    text = _edit(
+        text,
+        "    private func reloadTabBarItems() {\n"
+        "        for node in self.tabBarNodeContainers {\n",
+        "    private func reloadTabBarItems() {\n"
+        "        self.aorusMaxPressedIndex = nil\n"
+        "        for node in self.tabBarNodeContainers {\n",
+        "MAX tab bar clears press state on reload",
+    )
+    text = _edit(
+        text,
+        "                node.extractedContainerNode.contentNode.frame = node.extractedContainerNode.bounds\n",
+        "                node.extractedContainerNode.contentNode.bounds = node.extractedContainerNode.bounds\n"
+        "                node.extractedContainerNode.contentNode.position = node.extractedContainerNode.bounds.center\n",
+        "MAX tab bar transform-safe contentNode layout",
     )
     text = _edit(
         text,

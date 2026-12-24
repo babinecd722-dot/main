@@ -2142,6 +2142,10 @@ public final class AorusWallChatContents: NSObject, ChatCustomContentsProtocol {
             if controller.tabBarItem.selectedImage !== selectedImage {
                 controller.tabBarItem.selectedImage = selectedImage
             }
+            let wallAnimationName: String? = (presentationData.reduceMotion || AorusPluginIconValues.affects("AorusGram/Tabs/Wall")) ? nil : "TabWall"
+            if controller.tabBarItem.animationName != wallAnimationName {
+                controller.tabBarItem.animationName = wallAnimationName
+            }
         })
     }
 
@@ -2288,8 +2292,10 @@ public func makeAorusWallController(context: AccountContext, isTabRoot: Bool = t
     if isTabRoot {
         controller.tabBarItemContextActionType = .always
     }
-    let tabBarTheme = context.sharedContext.currentPresentationData.with { $0 }.theme.rootController.tabBar
+    let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+    let tabBarTheme = presentationData.theme.rootController.tabBar
     controller.tabBarItem.image = AorusPluginIconValues.own(aorusFilledHouseTabImage(color: tabBarTheme.iconColor), named: "AorusGram/Tabs/Wall")
     controller.tabBarItem.selectedImage = AorusPluginIconValues.own(aorusFilledHouseTabImage(color: tabBarTheme.selectedIconColor), named: "AorusGram/Tabs/Wall")
+    controller.tabBarItem.animationName = (presentationData.reduceMotion || AorusPluginIconValues.affects("AorusGram/Tabs/Wall")) ? nil : "TabWall"
     return controller
 }
