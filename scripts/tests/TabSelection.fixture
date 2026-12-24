@@ -1,0 +1,51 @@
+import Foundation
+enum AorusMaxInterface { static var isEnabled = false }
+func CFAbsoluteTimeGetCurrent() -> Double { 1 }
+final class Tab {
+    var longTapWithTabBar: (() -> Void)?
+    var scrollToTopWithTabBar: (() -> Void)?
+}
+final class Bar {
+    var controllers: [Tab] = []
+    var selectedIndex = 0
+    var currentController: Tab? { controllers[selectedIndex] }
+    func tap(_ index: Int, longTap: Bool = false) -> (Bool) -> Void {
+        let startTime = CFAbsoluteTimeGetCurrent()
+        let targetController = controllers[index]
+        // The outer selection handler in TabBarController holds self weakly.
+        let handler: () -> (Bool) -> Void = { [weak self] in
+            return // CALLBACK
+        }
+        return handler()
+    }
+}
+
+let bar = Bar(), chats = Tab(), wall = Tab(), settings = Tab()
+var scrolls = 0, menus = 0
+chats.scrollToTopWithTabBar = { scrolls += 1 }
+chats.longTapWithTabBar = { menus += 1 }
+bar.controllers = [chats, wall]
+let pending = bar.tap(1)
+bar.controllers = [chats, settings]
+pending(true)
+precondition(bar.selectedIndex == 0, "the replacement tab inherited a pending tap")
+bar.controllers = [chats, wall]
+let removed = bar.tap(1)
+bar.controllers = [chats]
+removed(true)
+precondition(bar.selectedIndex == 0, "a removed tab was selected")
+bar.controllers = [chats, wall]
+let moved = bar.tap(1)
+bar.controllers = [wall, chats]
+bar.selectedIndex = 1
+moved(true)
+precondition(scrolls == 0, "a stale tap scrolled the new tab")
+bar.selectedIndex = 0
+bar.controllers = [chats, wall]
+bar.tap(0)(true)
+bar.tap(0, longTap: true)(true)
+AorusMaxInterface.isEnabled = true
+bar.tap(0, longTap: true)(true)
+bar.tap(0)(true)
+bar.tap(1)(true)
+precondition(bar.selectedIndex == 1 && menus == 1 && scrolls == 2)

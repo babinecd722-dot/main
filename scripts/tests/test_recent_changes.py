@@ -40,6 +40,18 @@ class RecentChangeTests(unittest.TestCase):
                     self.assertLess(gate.index("self.state.set"), gate.index("return"))
                 self.assertIn("self.state.set(CachedState.getCached(", initializer)
 
+    def test_pending_tab_selection(self):
+        source = Path("telegram-ios/submodules/TabBarUI/Sources/TabBarController.swift")
+        if not source.is_file():
+            self.skipTest("requires the prepared tab bar")
+        text = source.read_text()
+        selection = text.split("strongSelf.pendingControllerDisposable.set((", 1)[1]
+        from swift_protocol_conformance_check import matching_brace, strip_comments
+        start = selection.index("{", selection.index(".start(next:"))
+        callback = selection[start:matching_brace(strip_comments(selection), start)]
+        fixture = Path(__file__).with_name("TabSelection.fixture").read_text()
+        self.run_swift(fixture.replace("// CALLBACK", callback))
+
     def test_transfer_and_media_lifecycle(self):
         core = ROOT / "AorusGram/Sources/Features"
         ui = ROOT / "patches/submodules/AorusGramUI/Sources"

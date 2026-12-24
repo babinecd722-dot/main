@@ -10,6 +10,7 @@ Root causes fixed:
    `index` in `itemSelected`.
 3. TabBarControllerNode.setCurrentController inserted `currentControllerNode` above `previousNode`
    without verifying `previousNode.supernode === self` (unlike `insertNeighbourController`).
+4. A delayed ready callback could select a different tab after removal or reordering.
 """
 from pathlib import Path
 from aorus_attachment_drafts import edit
@@ -56,6 +57,36 @@ def patch_tab_switch_safety(tg: Path) -> None:
         "                    return\n"
         "                }\n",
         "TabBarController itemSelected index bounds guard",
+    )
+    # Layout and readiness can outlive the tapped tab. A replacement at the same
+    # index must not inherit the tap, even if the original controller is still alive.
+    s = edit(
+        s,
+        "                guard index >= 0 && index < strongSelf.controllers.count else {\n"
+        "                    return\n"
+        "                }\n",
+        "                guard index >= 0 && index < strongSelf.controllers.count else {\n"
+        "                    return\n"
+        "                }\n"
+        "                let targetController = strongSelf.controllers[index]\n",
+        "TabBarController original tap target",
+    )
+    s = edit(
+        s,
+        "                    strongSelf.controllers[index].containerLayoutUpdated(updatedLayout, transition: .immediate)\n",
+        "                    targetController.containerLayoutUpdated(updatedLayout, transition: .immediate)\n",
+        "TabBarController layout for the tapped controller",
+    )
+    s = edit(
+        s,
+        "                strongSelf.pendingControllerDisposable.set((strongSelf.controllers[index].ready.get()\n"
+        "                |> deliverOnMainQueue).start(next: { _ in\n"
+        "                    if let strongSelf = self {\n",
+        "                strongSelf.pendingControllerDisposable.set((targetController.ready.get()\n"
+        "                |> deliverOnMainQueue).start(next: { [weak targetController] _ in\n"
+        "                    if let strongSelf = self, let targetController,\n"
+        "                       strongSelf.controllers.indices.contains(index), strongSelf.controllers[index] === targetController {\n",
+        "TabBarController ignores stale tab readiness",
     )
     s = edit(
         s,
@@ -119,6 +150,8 @@ def verify_tab_switch_safety(tg: Path) -> list:
     for marker in (
         "private var debugTapCounter: (Double, Int, Int) = (0.0, 0, -1)",
         "guard index >= 0 && index < strongSelf.controllers.count else {",
+        "pendingControllerDisposable.set((targetController.ready.get()",
+        "strongSelf.controllers.indices.contains(index), strongSelf.controllers[index] === targetController",
         "strongSelf.debugTapCounter.2 != index",
         "self.completeTabSelectionTransitions()",
         "currentView.frame.height > 3.0",
