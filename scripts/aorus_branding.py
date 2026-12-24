@@ -22017,8 +22017,6 @@ private func aorusTabBarStillImage(animationName: String) -> UIImage? {
         name = "Chat List/Tabs/IconCalls"
     case "TabSettings":
         name = "Chat List/Tabs/IconSettings"
-    case "TabWall":
-        name = "AorusGram/Tabs/Wall"
     default:
         return nil
     }
@@ -34224,8 +34222,6 @@ def main() -> None:
     patch_chat_context_menu_hide_name_forward(tg)
     from aorus_wall_context_menu import patch_wall_context_menu
     patch_wall_context_menu(tg)
-    from aorus_wall_tab_animation import install_wall_tab_animation
-    install_wall_tab_animation(tg)
     # After the menu items it sits among (Edit Locally, Metadata, Hide Name) and the
     # screens whose titles and menus it extends (User's Messages, the Wall).
     from aorus_edit_history import patch_edit_history, patch_one_time_round_video

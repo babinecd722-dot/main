@@ -5,6 +5,7 @@ enum AorusMaxInterface {
     private static let appearanceCacheLock = NSLock()
     private static var cachedAppearance: (presetId: String, table: [String: Any])?
     // INSERT APPEARANCE
+    // INSERT TAB MAPPING
 }
 let table = AorusMaxInterface.appearance
 for key in ["header.buttons", "input.icons", "input.fieldIcons", "search.icon", "chat.scrollButtonIcon"] {
@@ -14,5 +15,24 @@ for key in ["header.buttons", "input.icons", "input.fieldIcons", "search.icon", 
 precondition(table["input.disabled@dark"] as? String == "4a4c52")
 precondition(table["input.placeholder@dark"] as? String == "aaaeb3")
 precondition(table["input.accent"] as? String == "0a7df7")
+precondition(table["chatList.storyRing"] as? [String] == ["34c76f", "3da1fd"])
+precondition(table["chatList.storyCloseFriends"] as? [String] == ["7cd636", "26b470"])
+precondition(table["chatList.storySeen@dark"] as? String == "48484a")
+precondition(table["chatList.storySeen@light"] as? String == "d8d8e1")
+precondition(table["chatList.pending"] as? String == "0a7df7")
+precondition(table["bubble.checks"] as? String == "ffffffc8")
+for key in ["bubble.outgoing.fileDescription", "bubble.outgoing.secondaryText"] {
+    precondition(table[key] as? String == "ffffffb8")
+}
+let tabs = ["TabChats": "AorusMaxTabChats", "TabCalls": "AorusMaxTabCalls",
+            "TabContacts": "AorusMaxTabContacts", "TabSettings": "AorusMaxTabProfile"]
+for (name, mapped) in tabs {
+    precondition(AorusMaxInterface.tabAnimationName(name) == mapped)
+}
+precondition(AorusMaxInterface.tabAnimationName(nil) == nil)
+precondition(AorusMaxInterface.tabAnimationName("TabWall") == "TabWall")
 AorusMaxInterface.isEnabled = false
+for name in tabs.keys {
+    precondition(AorusMaxInterface.tabAnimationName(name) == name)
+}
 precondition(AorusMaxInterface.appearance.isEmpty)

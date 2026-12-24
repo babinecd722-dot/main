@@ -163,6 +163,7 @@ precondition(Input.preferredType([.plainText], suggested: nil) == nil)
                 lines = [line for line in pinned.splitlines() if key in line and "color:" in line.lower()]
                 self.assertTrue(lines and all("theme.chat.inputPanel.panelControlColor" in line for line in lines))
         fixture = Path(__file__).with_name("MaxChatColors.fixture").read_text()
+        fixture = fixture.replace("// INSERT TAB MAPPING", block(source, "public static func tabAnimationName("))
         self.run_swift(fixture.replace("// INSERT APPEARANCE", block(source, "public static var appearance:")))
 
     def test_hosted_sheet(self):

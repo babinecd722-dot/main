@@ -234,13 +234,14 @@ def main():
             expected_logo = Path(__file__).resolve().parent.parent / "AorusGram/Animations" / (logo + ".tgs")
             if bundled not in archive.namelist() or archive.read(bundled) != expected_logo.read_bytes():
                 raise RuntimeError("IPA must embed the settings logo " + logo + ".tgs in the main bundle")
-        if app_root + "/TabWall.json" not in archive.namelist():
-            raise RuntimeError("IPA must embed TabWall.json in the main bundle")
+        for obsolete in ("TabWall.json", "AorusMaxTabWall.json"):
+            if app_root + "/" + obsolete in archive.namelist():
+                raise RuntimeError("Unexpected animation for the static Wall tab: " + obsolete)
         # The MAXimal interface's own resources (patches/assets/max): a missing one costs no build
         # error, only a tab with no animation, a chat with no wallpaper or an alert with no icon.
         for resource in (
             "AorusMaxTabChats.json", "AorusMaxTabCalls.json", "AorusMaxTabContacts.json",
-            "AorusMaxTabProfile.json", "AorusMaxTabWall.json", "AorusMaxRecordLock.json", "AorusMaxRecordPause.json",
+            "AorusMaxTabProfile.json", "AorusMaxRecordLock.json", "AorusMaxRecordPause.json",
             "AorusMaxSafeModeLock.json", "AorusMaxDigitalId.json", "AorusMaxStringsRu.json", "AorusMaxStringsEn.json",
             "AorusMaxWallpaperDark.jpg", "AorusMaxWallpaperLight.jpg", "AorusMaxAppIconPreview.png",
             "AorusMaxSentMessage.aiff", "AorusMaxMessageIn.m4a", "AorusMaxVoStart.m4a",

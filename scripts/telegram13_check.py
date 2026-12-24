@@ -276,7 +276,7 @@ for width in sizes {
     print("MAX channel controls: native callbacks, symmetric insets, 125 width and press cases passed")
 
 
-def check_max_tab_menu_reference(tg):
+def check_wall_tab_and_max_menus(tg):
     from telegram13_list_check import block
 
     tab_bar = (tg / "submodules/TabBarUI/Sources/TabBarContollerNode.swift").read_text()
@@ -287,14 +287,25 @@ def check_max_tab_menu_reference(tg):
 
     tab_node = (tg / "submodules/TabBarUI/Sources/TabBarNode.swift").read_text()
     assert "!AorusMaxInterface.isEnabled && item.contextActionType != .none" in tab_node
-    assert "func aorusMaxPressGesture(_ recognizer: UILongPressGestureRecognizer)" in tab_node
-    assert "CGAffineTransform(scaleX: 0.86, y: 0.86)" in tab_node
-    assert "node.extractedContainerNode.contentNode.bounds = node.extractedContainerNode.bounds" in tab_node
+    assert "aorusMaxPress" not in tab_node and "aorusMaxSetPressedIndex" not in tab_node
+    assert "node.extractedContainerNode.contentNode.frame = node.extractedContainerNode.bounds" in tab_node
+    assert "self.contextAction(index, container, gesture)" in action
+    assert "self.tapped(at: location, longTap: false)" in tab_node
+
+    wall = (tg / "submodules/TelegramUI/Sources/AorusWall.swift").read_text()
+    assert 'UIImage(systemName: "house.fill"' in wall
+    assert "tabBarItem.animationName" not in wall
+    for tint in ("iconColor", "selectedIconColor"):
+        # Both initial creation and theme changes must keep the plugin-aware static icon.
+        icon = f'AorusPluginIconValues.own(aorusFilledHouseTabImage(color: tabBarTheme.{tint}), named: "AorusGram/Tabs/Wall")'
+        assert wall.count(icon) == 2, tint
+    assert "controller.tabBarItemContextActionType = .always" in wall
 
     tab_controller = (tg / "submodules/TabBarUI/Sources/TabBarController.swift").read_text()
     assert "if longTap, !AorusMaxInterface.isEnabled, let controller = strongSelf.controllers[index] as? TabBarContainedController" in tab_controller
     assert "if AorusMaxInterface.isEnabled {\n                gesture.cancel()\n                return\n            }" in tab_controller
-    print("MAX tab bar disables long-press context menus and installs tactile press-down animation")
+    assert "controller.longTapWithTabBar?()" in block(tab_controller, "if !AorusMaxInterface.isEnabled {")
+    print("Static Wall icons, ordinary taps and MAX-only tab menu suppression passed")
 
 
 def check_notification_expansion(tg, swiftc, work):
@@ -857,7 +868,7 @@ def main():
         check_experimental_profile_route(args.telegram_source, args.swiftc, work)
         check_channel_tab_selection(args.telegram_source, args.swiftc, work)
         check_max_channel_controls(args.telegram_source, args.swiftc, work)
-        check_max_tab_menu_reference(args.telegram_source)
+        check_wall_tab_and_max_menus(args.telegram_source)
         check_notification_expansion(args.telegram_source, args.swiftc, work)
         attachments = work / "AttachmentTests.swift"
         attachments.write_text(attachment_test_source(args.telegram_source))
