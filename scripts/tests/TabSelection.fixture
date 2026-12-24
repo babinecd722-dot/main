@@ -10,10 +10,12 @@ final class Bar {
     var selectedIndex = 0
     var currentController: Tab? { controllers[selectedIndex] }
     func tap(_ index: Int, longTap: Bool = false) -> (Bool) -> Void {
-        let startTime = CFAbsoluteTimeGetCurrent()
-        let targetController = controllers[index]
-        // The outer selection handler in TabBarController holds self weakly.
+        // Match TabBarController: the tap handler creates the local target
+        // and only the delayed readiness callback captures that target weakly.
         let handler: () -> (Bool) -> Void = { [weak self] in
+            guard let strongSelf = self else { preconditionFailure("Missing tab bar") }
+            let targetController = strongSelf.controllers[index]
+            let startTime = CFAbsoluteTimeGetCurrent()
             return // CALLBACK
         }
         return handler()
