@@ -633,6 +633,7 @@ public final class AorusRealityManager {
         waitForCoreStop()
         activePort = nil
         activeEndpoint = nil
+        lastPreflightFailureCode = nil
         clearEndpoint(postUpdate: false)
 
         let endpointOrder = rankedEndpoints.isEmpty ? profile.validEndpoints : rankedEndpoints
@@ -679,11 +680,13 @@ public final class AorusRealityManager {
         // Nothing published. Telegram is released rather than left pointing at the reserved
         // loopback port: a client with no working bridge keeps whatever route it had, and the
         // retry ladder below goes on trying to earn the requirement back.
+        let finalFailure = lastPreflightFailureCode ?? "all_endpoints_failed"
         recordDiagnostic(
             stage: "no_endpoint_published",
-            errorCode: "all_endpoints_failed",
+            errorCode: finalFailure,
             detail: "tried=\(endpointOrder.count)"
         )
+        AorusProxyManager.shared.recordTunnelError(finalFailure)
         clearEndpoint(postUpdate: true)
         AorusHybridRoute.shared.tunnelDidExhaustEndpoints()
         scheduleRestartRetryLocked()
@@ -731,6 +734,7 @@ public final class AorusRealityManager {
             )
             let response = invoke(method: "runXrayFromJson", payload: ["configJSON": config])
             guard response?.success == true else {
+                lastPreflightFailureCode = "xray_start_rejected"
                 recordDiagnostic(
                     stage: "core_start_failed",
                     errorCode: "xray_start_rejected",
@@ -962,6 +966,7 @@ public final class AorusRealityManager {
         endpoint: AorusRealityEndpoint?,
         penalizeEndpoint: Bool = true
     ) {
+        lastPreflightFailureCode = result.diagnosticCode
         recordDiagnostic(
             stage: "reality_preflight_failed",
             errorCode: result.diagnosticCode,
@@ -1045,8 +1050,13 @@ public final class AorusRealityManager {
                                 }
                                 let probe = Self.buildMtprotoReqPQMulti()
                                 Self.socksExchange(connection, request: probe.packet, minReplyLength: 41, maxReplyLength: 256) { payload in
-                                    let valid = Self.isValidMtprotoResPQ(payload, expectedNonce: probe.nonce)
-                                    state.finish(valid ? .ready : .tunnelConnectFailed(0xfd))
+                                    if Self.isValidMtprotoResPQ(payload, expectedNonce: probe.nonce) {
+                                        state.finish(.ready)
+                                    } else if payload == nil || payload?.isEmpty == true {
+                                        state.finish(.tunnelConnectFailed(0xfc))
+                                    } else {
+                                        state.finish(.tunnelConnectFailed(0xfd))
+                                    }
                                     connection.cancel()
                                 }
                             }
@@ -1249,15 +1259,13 @@ public final class AorusRealityManager {
         if !profile.credential.flow.isEmpty {
             user["flow"] = profile.credential.flow
         }
-        var realitySettings: [String: Any] = [
+        let realitySettings: [String: Any] = [
             "fingerprint": endpoint.fingerprint,
             "serverName": endpoint.serverName,
             "publicKey": endpoint.publicKey,
+            "shortId": endpoint.shortId,
             "spiderX": endpoint.spiderX
         ]
-        if !endpoint.shortId.isEmpty {
-            realitySettings["shortId"] = endpoint.shortId
-        }
         let config: [String: Any] = [
             "log": ["loglevel": "warning"],
             "inbounds": [[

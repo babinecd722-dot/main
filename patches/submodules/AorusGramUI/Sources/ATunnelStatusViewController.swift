@@ -36,6 +36,7 @@ private struct ATunnelDiag: Codable, Equatable {
     let updatedAt: Double
     let probing: Bool?
     let routeMode: String?
+    let lastError: String?
 }
 
 private struct ATunnelProcessBoundState {
@@ -325,10 +326,14 @@ private final class FlagView: UIView {
 // does not schedule display-link work or redraw the view while it is on screen.
 private final class ATunnelDiagnosticsBannerView: UIView {
     private let accent = AorusMaxInterface.isEnabled ? AorusMaxInterface.accent : UIColor(red: 0.48, green: 0.40, blue: 0.97, alpha: 1.0)
-    private let backgroundGradient = CAGradientLayer()
     private let accentGlow = CAGradientLayer()
-    private let scanGradient = CAGradientLayer()
+    private let gridContainer = CALayer()
+    private let gridMask = CAGradientLayer()
     private let gridLayer = CAShapeLayer()
+    private let scanContainer = CALayer()
+    private let scanMask = CAGradientLayer()
+    private let scanGradient = CAGradientLayer()
+    private let scanBloom = CAGradientLayer()
     private let eyebrowLabel = UILabel()
     private let titleLabel = UILabel()
     private let meterView = UIView()
@@ -336,9 +341,11 @@ private final class ATunnelDiagnosticsBannerView: UIView {
     private var animatedWidth: CGFloat = 0
     private var isCompleted = false
 
+    /// Extra vertical depth below the banner where the shimmer and glow fade out volumetrically.
+    private let bleedHeight: CGFloat = 62
+
     /// The banner in another theme; its animation keeps running.
     func update(palette: ATunnelPalette) {
-        backgroundGradient.colors = [palette.background.cgColor, palette.background.cgColor]
         gridLayer.strokeColor = palette.grid.cgColor
         titleLabel.textColor = palette.primaryText
     }
@@ -346,35 +353,73 @@ private final class ATunnelDiagnosticsBannerView: UIView {
     init(title: String, palette: ATunnelPalette) {
         super.init(frame: .zero)
 
-        layer.masksToBounds = true
-
-        // The opaque base must be identical to the diagnostics screen. All visual
-        // depth comes from transparent overlays, so the banner never reads as an
-        // embedded bitmap with a slightly different black level.
-        backgroundGradient.colors = [palette.background.cgColor, palette.background.cgColor]
-        backgroundGradient.startPoint = CGPoint(x: 0, y: 0.5)
-        backgroundGradient.endPoint = CGPoint(x: 1, y: 0.5)
-        layer.addSublayer(backgroundGradient)
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        // Keep masksToBounds off so the luminous sweep and soft downward silhouette
+        // bleed organically into the sheet below instead of clipping at a hard rectangle.
+        layer.masksToBounds = false
 
         accentGlow.type = .radial
-        accentGlow.colors = [accent.withAlphaComponent(0.24).cgColor, UIColor.clear.cgColor]
-        accentGlow.locations = [0.0, 1.0]
-        accentGlow.startPoint = CGPoint(x: 0.5, y: 0.5)
+        accentGlow.colors = [
+            accent.withAlphaComponent(0.22).cgColor,
+            accent.withAlphaComponent(0.08).cgColor,
+            UIColor.clear.cgColor
+        ]
+        accentGlow.locations = [0.0, 0.55, 1.0]
+        accentGlow.startPoint = CGPoint(x: 0.5, y: 0.42)
         accentGlow.endPoint = CGPoint(x: 1.0, y: 1.0)
         layer.addSublayer(accentGlow)
 
         gridLayer.fillColor = UIColor.clear.cgColor
         gridLayer.strokeColor = palette.grid.cgColor
         gridLayer.lineWidth = 0.5
-        layer.addSublayer(gridLayer)
+        gridContainer.addSublayer(gridLayer)
 
-        scanGradient.colors = [UIColor.clear.cgColor,
-                               accent.withAlphaComponent(0.16).cgColor,
-                               UIColor.clear.cgColor]
+        gridMask.colors = [
+            UIColor.white.cgColor,
+            UIColor.white.withAlphaComponent(0.75).cgColor,
+            UIColor.clear.cgColor
+        ]
+        gridMask.locations = [0.0, 0.62, 1.0]
+        gridMask.startPoint = CGPoint(x: 0.5, y: 0.0)
+        gridMask.endPoint = CGPoint(x: 0.5, y: 1.0)
+        gridContainer.mask = gridMask
+        layer.addSublayer(gridContainer)
+
+        scanGradient.colors = [
+            UIColor.clear.cgColor,
+            accent.withAlphaComponent(0.18).cgColor,
+            UIColor.clear.cgColor
+        ]
         scanGradient.locations = [0.0, 0.5, 1.0]
-        scanGradient.startPoint = CGPoint(x: 0, y: 0.5)
-        scanGradient.endPoint = CGPoint(x: 1, y: 0.5)
-        layer.addSublayer(scanGradient)
+        scanGradient.startPoint = CGPoint(x: 0, y: 0.45)
+        scanGradient.endPoint = CGPoint(x: 1, y: 0.55)
+        scanContainer.addSublayer(scanGradient)
+
+        // Volumetric soft elliptical glow travelling under the sweep so its silhouette
+        // spills gently downward beyond the header area.
+        scanBloom.type = .radial
+        scanBloom.colors = [
+            accent.withAlphaComponent(0.20).cgColor,
+            accent.withAlphaComponent(0.09).cgColor,
+            UIColor.clear.cgColor
+        ]
+        scanBloom.locations = [0.0, 0.48, 1.0]
+        scanBloom.startPoint = CGPoint(x: 0.5, y: 0.36)
+        scanBloom.endPoint = CGPoint(x: 1.0, y: 1.0)
+        scanContainer.addSublayer(scanBloom)
+
+        scanMask.colors = [
+            UIColor.white.cgColor,
+            UIColor.white.withAlphaComponent(0.92).cgColor,
+            UIColor.white.withAlphaComponent(0.36).cgColor,
+            UIColor.clear.cgColor
+        ]
+        scanMask.locations = [0.0, 0.52, 0.78, 1.0]
+        scanMask.startPoint = CGPoint(x: 0.5, y: 0.0)
+        scanMask.endPoint = CGPoint(x: 0.5, y: 1.0)
+        scanContainer.mask = scanMask
+        layer.addSublayer(scanContainer)
 
         eyebrowLabel.text = "ATUNNEL"
         eyebrowLabel.font = Font.semibold(10.0)
@@ -426,23 +471,39 @@ private final class ATunnelDiagnosticsBannerView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        backgroundGradient.frame = bounds
-        accentGlow.frame = CGRect(x: bounds.width * 0.57, y: -bounds.height * 0.75,
-                                  width: bounds.width * 0.62, height: bounds.height * 2.5)
-        scanGradient.frame = CGRect(x: -bounds.width * 0.35, y: 0,
-                                    width: bounds.width * 0.35, height: bounds.height)
+        let extendedHeight = bounds.height + bleedHeight
+
+        accentGlow.frame = CGRect(x: bounds.width * 0.52, y: -bounds.height * 0.45,
+                                  width: bounds.width * 0.68, height: extendedHeight * 1.45)
+
+        let gridFrame = CGRect(x: 0, y: 0, width: bounds.width, height: bounds.height + 24)
+        gridContainer.frame = gridFrame
+        gridMask.frame = gridContainer.bounds
+        gridLayer.frame = gridContainer.bounds
 
         let gridPath = UIBezierPath()
-        let gridStartX = bounds.width * 0.58
+        let gridStartX = bounds.width * 0.56
         stride(from: gridStartX, through: bounds.width, by: 22).forEach { x in
             gridPath.move(to: CGPoint(x: x, y: 0))
-            gridPath.addLine(to: CGPoint(x: x, y: bounds.height))
+            gridPath.addLine(to: CGPoint(x: x, y: gridFrame.height))
         }
-        stride(from: CGFloat(16), through: bounds.height, by: 18).forEach { y in
+        stride(from: CGFloat(16), through: gridFrame.height, by: 18).forEach { y in
             gridPath.move(to: CGPoint(x: gridStartX, y: y))
             gridPath.addLine(to: CGPoint(x: bounds.width, y: y))
         }
         gridLayer.path = gridPath.cgPath
+
+        scanContainer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: extendedHeight)
+        scanMask.frame = scanContainer.bounds
+
+        let sweepWidth = bounds.width * 0.38
+        scanGradient.frame = CGRect(x: -sweepWidth, y: 0,
+                                    width: sweepWidth, height: bounds.height + 24)
+        let bloomWidth = bounds.width * 0.52
+        scanBloom.frame = CGRect(x: -sweepWidth - (bloomWidth - sweepWidth) * 0.5,
+                                 y: bounds.height * 0.12,
+                                 width: bloomWidth,
+                                 height: extendedHeight - bounds.height * 0.12)
 
         let heights: [CGFloat] = [12, 21, 31, 18, 26]
         let barWidth: CGFloat = 5
@@ -486,6 +547,7 @@ private final class ATunnelDiagnosticsBannerView: UIView {
             applyCompletedAppearance()
         } else {
             scanGradient.opacity = 1
+            scanBloom.opacity = 1
             meterBars.forEach { $0.opacity = 1 }
             startAnimatingIfNeeded()
         }
@@ -497,11 +559,12 @@ private final class ATunnelDiagnosticsBannerView: UIView {
 
         let scan = CABasicAnimation(keyPath: "transform.translation.x")
         scan.fromValue = 0
-        scan.toValue = bounds.width * 1.35
+        scan.toValue = bounds.width * 1.44
         scan.duration = 4.8
         scan.repeatCount = .infinity
         scan.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         scanGradient.add(scan, forKey: "aorus.scan")
+        scanBloom.add(scan, forKey: "aorus.scan")
 
         for (index, bar) in meterBars.enumerated() {
             let pulse = CAKeyframeAnimation(keyPath: "opacity")
@@ -517,6 +580,7 @@ private final class ATunnelDiagnosticsBannerView: UIView {
 
     private func stopLayerAnimations() {
         scanGradient.removeAnimation(forKey: "aorus.scan")
+        scanBloom.removeAnimation(forKey: "aorus.scan")
         meterBars.forEach { $0.removeAnimation(forKey: "aorus.meter") }
     }
 
@@ -525,6 +589,7 @@ private final class ATunnelDiagnosticsBannerView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         scanGradient.opacity = 0
+        scanBloom.opacity = 0
         for (bar, opacity) in zip(meterBars, opacities) {
             bar.opacity = opacity
         }
@@ -781,6 +846,9 @@ final class ATunnelStatusViewController: UIViewController {
     private var lastRenderedBypassEnabled: Bool?
     private var lastRenderedRouteMode: AorusRouteMode?
     private var lastRenderedProbing: Bool?
+    private var lastRenderedError: String?
+    private var diagCooldownUntil: TimeInterval = 0
+    private var diagCooldownTimer: Foundation.Timer?
     private var refreshTimer: Foundation.Timer?
     private var observers: [NSObjectProtocol] = []
     private var serverCardViews: [UIView] = []
@@ -804,6 +872,7 @@ final class ATunnelStatusViewController: UIViewController {
 
     deinit {
         stopRefreshTimer()
+        diagCooldownTimer?.invalidate()
         let center = NotificationCenter.default
         for observer in observers {
             center.removeObserver(observer)
@@ -1124,16 +1193,19 @@ final class ATunnelStatusViewController: UIViewController {
         let bypassEnabled = AorusConnectionPreferences.shared.bypassEnabled
         let routeMode = AorusHybridRoute.shared.mode
         let probing = diag?.probing ?? false
+        let currentError = diag?.lastError
         let needsRebuild = forceRebuild
             || lastRenderedServers != currentServers
             || lastRenderedBypassEnabled != bypassEnabled
             || lastRenderedRouteMode != routeMode
             || lastRenderedProbing != probing
+            || lastRenderedError != currentError
         if needsRebuild {
             lastRenderedServers = currentServers
             lastRenderedBypassEnabled = bypassEnabled
             lastRenderedRouteMode = routeMode
             lastRenderedProbing = probing
+            lastRenderedError = currentError
             buildServerCards()
         }
         applyData()
@@ -1141,6 +1213,7 @@ final class ATunnelStatusViewController: UIViewController {
 
     private func requestProbeIfNeeded() {
         guard AorusConnectionPreferences.shared.bypassEnabled else { return }
+        guard diag?.probing != true else { return }
         let servers = diag?.servers ?? []
         let now = Date().timeIntervalSince1970
         let staleOrEmpty = servers.isEmpty || servers.contains { server in
@@ -1182,15 +1255,19 @@ final class ATunnelStatusViewController: UIViewController {
                     iconColor: purple,
                     showSpinner: true,
                     title: aorusL("Получение серверов…", "Fetching servers…"),
-                    subtitle: aorusL("Проверка и восстановление ATunnel", "Checking and restoring ATunnel")
+                    subtitle: aorusL("Данные ещё не получены. Подождите немного.", "Data not yet available. Wait a moment.")
                 )
             } else {
+                var subtitleText = aorusL("Проверьте интернет или запустите диагностику.", "Check your internet or run diagnostics.")
+                if let code = diag?.lastError, !code.isEmpty {
+                    subtitleText += "\n(\(code))"
+                }
                 card = makeStatusCard(
                     iconName: "exclamationmark.triangle.fill",
                     iconColor: .systemOrange,
                     showSpinner: false,
                     title: aorusL("Серверы не загружены", "Servers not loaded"),
-                    subtitle: aorusL("Проверьте интернет или запустите диагностику.", "Check your internet or run diagnostics.")
+                    subtitle: subtitleText
                 )
             }
             serverCardsStack.addArrangedSubview(card)
@@ -1320,9 +1397,32 @@ final class ATunnelStatusViewController: UIViewController {
         let showButton = AorusConnectionPreferences.shared.bypassEnabled
         let wasHidden = diagButton.isHidden
         diagButton.isHidden = !showButton
-        if wasHidden && showButton {
+        guard showButton else { return }
+        let probing = (diag?.probing == true) || AorusHybridRoute.shared.mode == .escalating
+        let coolingDown = Date().timeIntervalSince1970 < diagCooldownUntil
+        let busy = probing || coolingDown || presentedViewController != nil
+        diagButton.isEnabled = !busy
+        let title = probing
+            ? aorusL("Проверка…", "Checking…")
+            : aorusL("Запустить диагностику", "Run diagnostics")
+        if diagButton.title(for: .normal) != title {
+            diagButton.setTitle(title, for: .normal)
+        }
+        let targetAlpha: CGFloat = busy ? 0.52 : 1.0
+        if wasHidden {
             diagButton.alpha = 0
-            UIView.animate(withDuration: 0.35) { self.diagButton.alpha = 1 }
+            UIView.animate(withDuration: 0.35) { self.diagButton.alpha = targetAlpha }
+        } else {
+            diagButton.alpha = targetAlpha
+        }
+    }
+
+    private func startDiagCooldown(_ seconds: TimeInterval) {
+        diagCooldownUntil = Date().timeIntervalSince1970 + seconds
+        diagCooldownTimer?.invalidate()
+        diagCooldownTimer = Foundation.Timer.scheduledTimer(withTimeInterval: seconds + 0.1, repeats: false) { [weak self] _ in
+            self?.diagCooldownTimer = nil
+            self?.applyDiagButton()
         }
     }
 
@@ -1461,17 +1561,41 @@ final class ATunnelStatusViewController: UIViewController {
     // MARK: - Actions
 
     @objc private func diagButtonTapped() {
+        guard presentedViewController == nil,
+              Date().timeIntervalSince1970 >= diagCooldownUntil,
+              diag?.probing != true else {
+            return
+        }
         diagButton.isEnabled = false
+        diagButton.alpha = 0.52
         let vc = ATunnelDiagnosticsViewController(theme: theme, isRu: isRu)
         vc.onDismiss = { [weak self] in
-            self?.refreshUI(forceRebuild: true)
-            self?.diagButton.isEnabled = true
+            guard let self else { return }
+            self.loadData()
+            let servers = self.diag?.servers ?? []
+            let hasReachable = servers.contains(where: { $0.available })
+            self.startDiagCooldown(hasReachable ? 5.0 : 15.0)
+            self.refreshUI(forceRebuild: true)
         }
         if let sheet = vc.sheetPresentationController {
-            sheet.detents = [.large()]
-            sheet.prefersGrabberVisible = false
+            if #available(iOS 16.0, *) {
+                let presenterWidth = self.view.bounds.width > 0 ? self.view.bounds.width : 390
+                let fitDetent = UISheetPresentationController.Detent.custom(
+                    identifier: UISheetPresentationController.Detent.Identifier("aorusDiagnosticsFit")
+                ) { [weak vc] context in
+                    let viewWidth = vc?.view.bounds.width ?? 0
+                    let targetWidth = viewWidth > 0 ? viewWidth : presenterWidth
+                    let preferred = vc?.preferredSheetHeight(forWidth: targetWidth) ?? 508
+                    return min(preferred, context.maximumDetentValue * 0.88)
+                }
+                sheet.detents = [fitDetent]
+            } else {
+                sheet.detents = [.medium()]
+            }
+            sheet.prefersGrabberVisible = true
             sheet.prefersScrollingExpandsWhenScrolledToEdge = false
-            sheet.preferredCornerRadius = 24
+            sheet.prefersEdgeAttachedInCompactHeight = true
+            sheet.preferredCornerRadius = 28
         }
         present(vc, animated: true)
     }
@@ -1493,7 +1617,6 @@ private final class ATunnelDiagnosticsViewController: UIViewController {
         title: aorusL("Диагностика", "Diagnostics"),
         palette: palette
     )
-    private let subtitleLabel = UILabel()
     private let stepsStack   = UIStackView()
     private let resultCard   = UIView()
     private let resultIcon   = UIImageView()
@@ -1509,6 +1632,8 @@ private final class ATunnelDiagnosticsViewController: UIViewController {
     private var pollElapsed: TimeInterval = 0
     private let pollInterval: TimeInterval = 0.4
     private let pollTimeout:  TimeInterval = 12.0
+    private var didStartDiagnostics = false
+    private var didNotifyDismiss = false
 
     private let kStepAnalyze = 0
     private let kStepScan    = 1
@@ -1527,7 +1652,6 @@ private final class ATunnelDiagnosticsViewController: UIViewController {
             self.view.backgroundColor = self.palette.background
             self.overrideUserInterfaceStyle = self.palette.interfaceStyle
             self.diagnosticsBanner.update(palette: self.palette)
-            self.subtitleLabel.textColor = self.palette.detailText
             for row in self.stepRows {
                 row.update(palette: self.palette)
             }
@@ -1541,23 +1665,53 @@ private final class ATunnelDiagnosticsViewController: UIViewController {
     deinit { pollTimer?.invalidate() }
 
     override func viewDidLoad() { super.viewDidLoad(); setupUI() }
-    override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); runDiagnostics() }
-    override func viewWillDisappear(_ animated: Bool) { super.viewWillDisappear(animated); pollTimer?.invalidate() }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard !didStartDiagnostics else { return }
+        didStartDiagnostics = true
+        runDiagnostics()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        pollTimer?.invalidate()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed {
+            notifyDismissOnce()
+        }
+    }
+
+    func preferredSheetHeight(forWidth width: CGFloat) -> CGFloat {
+        loadViewIfNeeded()
+        let contentWidth = max(280, width - 40)
+        let cardFit = resultCard.systemLayoutSizeFitting(
+            CGSize(width: contentWidth, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel
+        ).height
+        let cardHeight = max(84, ceil(cardFit))
+        // Top inset (10) + banner (94) + gap (8) + 4 steps (4 * 54 = 216)
+        // + gap (16) + resultCard + gap (14) + closeButton (50) + bottom breathing room (16).
+        return 10 + 94 + 8 + (4 * 54) + 16 + cardHeight + 14 + 50 + 16
+    }
+
+    private func notifyDismissOnce() {
+        guard !didNotifyDismiss else { return }
+        didNotifyDismiss = true
+        onDismiss?()
+    }
 
     private func setupUI() {
         view.backgroundColor = palette.background
+        view.clipsToBounds = true
         overrideUserInterfaceStyle = palette.interfaceStyle
 
         diagnosticsBanner.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(diagnosticsBanner)
-
-        subtitleLabel.text = aorusL("Проверка и восстановление ATunnel", "Checking and restoring ATunnel")
-        subtitleLabel.font = Font.regular(14.0)
-        subtitleLabel.textColor = palette.detailText
-        subtitleLabel.textAlignment = .center
-        subtitleLabel.numberOfLines = 2
-        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(subtitleLabel)
 
         stepsStack.axis = .vertical; stepsStack.spacing = 0
         stepsStack.translatesAutoresizingMaskIntoConstraints = false
@@ -1590,7 +1744,7 @@ private final class ATunnelDiagnosticsViewController: UIViewController {
         resultCard.addSubview(resultTitle)
 
         resultBody.font = Font.regular(13.0)
-        resultBody.textColor = palette.detailText; resultBody.numberOfLines = 3
+        resultBody.textColor = palette.detailText; resultBody.numberOfLines = 4
         resultBody.translatesAutoresizingMaskIntoConstraints = false
         resultCard.addSubview(resultBody)
 
@@ -1605,38 +1759,35 @@ private final class ATunnelDiagnosticsViewController: UIViewController {
         view.addSubview(closeButton)
 
         NSLayoutConstraint.activate([
-            diagnosticsBanner.topAnchor.constraint(equalTo: view.topAnchor),
+            diagnosticsBanner.topAnchor.constraint(equalTo: view.topAnchor, constant: 10),
             diagnosticsBanner.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             diagnosticsBanner.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            diagnosticsBanner.heightAnchor.constraint(equalToConstant: 104),
+            diagnosticsBanner.heightAnchor.constraint(equalToConstant: 94),
 
-            subtitleLabel.topAnchor.constraint(equalTo: diagnosticsBanner.bottomAnchor, constant: 12),
-            subtitleLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
-            subtitleLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24),
-
-            stepsStack.topAnchor.constraint(equalTo: subtitleLabel.bottomAnchor, constant: 28),
+            stepsStack.topAnchor.constraint(equalTo: diagnosticsBanner.bottomAnchor, constant: 8),
             stepsStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
             stepsStack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
 
-            resultCard.topAnchor.constraint(equalTo: stepsStack.bottomAnchor, constant: 20),
+            resultCard.topAnchor.constraint(equalTo: stepsStack.bottomAnchor, constant: 16),
             resultCard.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
             resultCard.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
-            resultCard.heightAnchor.constraint(equalToConstant: 90),
+            resultCard.heightAnchor.constraint(greaterThanOrEqualToConstant: 84),
 
             resultIcon.leadingAnchor.constraint(equalTo: resultCard.leadingAnchor, constant: 16),
             resultIcon.centerYAnchor.constraint(equalTo: resultCard.centerYAnchor),
             resultIcon.widthAnchor.constraint(equalToConstant: 36),
             resultIcon.heightAnchor.constraint(equalToConstant: 36),
 
-            resultTitle.topAnchor.constraint(equalTo: resultCard.topAnchor, constant: 16),
+            resultTitle.topAnchor.constraint(equalTo: resultCard.topAnchor, constant: 14),
             resultTitle.leadingAnchor.constraint(equalTo: resultIcon.trailingAnchor, constant: 14),
             resultTitle.trailingAnchor.constraint(equalTo: resultCard.trailingAnchor, constant: -16),
 
             resultBody.topAnchor.constraint(equalTo: resultTitle.bottomAnchor, constant: 4),
             resultBody.leadingAnchor.constraint(equalTo: resultIcon.trailingAnchor, constant: 14),
             resultBody.trailingAnchor.constraint(equalTo: resultCard.trailingAnchor, constant: -16),
+            resultBody.bottomAnchor.constraint(equalTo: resultCard.bottomAnchor, constant: -14),
 
-            closeButton.topAnchor.constraint(equalTo: resultCard.bottomAnchor, constant: 16),
+            closeButton.topAnchor.constraint(equalTo: resultCard.bottomAnchor, constant: 14),
             closeButton.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
             closeButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
             closeButton.heightAnchor.constraint(equalToConstant: 50),
@@ -1722,6 +1873,7 @@ private final class ATunnelDiagnosticsViewController: UIViewController {
     private func showResult(prev: String?, new: String?, serversDown: Bool, tunnelBlocked: Bool) {
         diagnosticsBanner.setCompleted(!serversDown && !tunnelBlocked && new != nil)
         let cfg = UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)
+        let errorSuffix = parsedDiag()?.lastError.flatMap { $0.isEmpty ? nil : " (\($0))" } ?? ""
         if tunnelBlocked {
             resultIcon.image = UIImage(systemName: "lock.slash.fill", withConfiguration: cfg)
             resultIcon.tintColor = .systemRed
@@ -1729,12 +1881,12 @@ private final class ATunnelDiagnosticsViewController: UIViewController {
             resultBody.text = aorusL(
                 "Сервер отвечает, но защищённый маршрут не установлен.",
                 "The server responds, but the protected route is not established."
-            )
+            ) + errorSuffix
         } else if serversDown {
             resultIcon.image = UIImage(systemName: "wifi.slash", withConfiguration: cfg)
             resultIcon.tintColor = .systemRed
             resultTitle.text = aorusL("Серверы недоступны", "Servers unreachable")
-            resultBody.text  = aorusL("Нет ответа ни от одного сервера. Проверьте интернет.", "No server responded. Check your internet.")
+            resultBody.text  = aorusL("Нет ответа ни от одного сервера. Проверьте интернет.", "No server responded. Check your internet.") + errorSuffix
         } else if let n = new, n != prev, let p = prev {
             resultIcon.image = UIImage(systemName: "arrow.triangle.2.circlepath", withConfiguration: cfg)
             resultIcon.tintColor = UIColor(red: 0.20, green: 0.78, blue: 0.35, alpha: 1)
@@ -1750,6 +1902,12 @@ private final class ATunnelDiagnosticsViewController: UIViewController {
             resultIcon.tintColor = .systemOrange
             resultTitle.text = aorusL("Нет данных", "No data")
             resultBody.text  = aorusL("Данные ещё не получены. Подождите немного.", "Data not yet available. Wait a moment.")
+        }
+        view.layoutIfNeeded()
+        if #available(iOS 16.0, *), let sheet = sheetPresentationController {
+            sheet.animateChanges {
+                sheet.invalidateDetents()
+            }
         }
         UIView.animate(withDuration: 0.4) { self.resultCard.alpha = 1; self.closeButton.alpha = 1 }
     }
@@ -1805,7 +1963,7 @@ private final class ATunnelDiagnosticsViewController: UIViewController {
 
     @objc private func closeTapped() {
         closeButton.isEnabled = false
-        dismiss(animated: true) { [weak self] in self?.onDismiss?() }
+        dismiss(animated: true) { [weak self] in self?.notifyDismissOnce() }
     }
 }
 
@@ -1864,7 +2022,7 @@ private final class DiagStepRow: UIView {
         addSubview(sep)
 
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 60),
+            heightAnchor.constraint(equalToConstant: 54),
 
             iconBg.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
             iconBg.centerYAnchor.constraint(equalTo: centerYAnchor),

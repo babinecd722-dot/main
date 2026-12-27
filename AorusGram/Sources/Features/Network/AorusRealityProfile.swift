@@ -39,8 +39,16 @@ private let aorusAllowedFingerprints: Set<String> = [
 ]
 
 private let aorusAllowedRealityNetworks: Set<String> = [
-    "tcp", "raw", "xhttp", "grpc"
+    "tcp", "raw", "xhttp", "grpc", "ws", "h2", "httpupgrade"
 ]
+
+private struct AorusLossyRealityEndpoint: Decodable {
+    let endpoint: AorusRealityEndpoint?
+
+    init(from decoder: Decoder) {
+        self.endpoint = try? AorusRealityEndpoint(from: decoder)
+    }
+}
 
 struct AorusRealityEndpoint: Decodable, Equatable {
     let address: String
@@ -92,9 +100,9 @@ struct AorusRealityEndpoint: Decodable, Equatable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         self.region = (rawRegion?.isEmpty == false) ? rawRegion : nil
 
-        self.serverName = try container.decode(String.self, forKey: .serverName)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
+        self.serverName = Self.normalizeServerName(
+            try container.decode(String.self, forKey: .serverName)
+        )
 
         // Repair standard base64 (+, /, =) into Xray's unpadded base64url form.
         let rawKey = try container.decode(String.self, forKey: .publicKey)
@@ -104,19 +112,39 @@ struct AorusRealityEndpoint: Decodable, Equatable {
             .replacingOccurrences(of: "=", with: "")
         self.publicKey = rawKey
 
-        let rawShortId = try container.decodeIfPresent(String.self, forKey: .shortId) ?? ""
+        let rawShortId: String
+        if let stringShortId = try? container.decodeIfPresent(String.self, forKey: .shortId) {
+            rawShortId = stringShortId
+        } else if let intShortId = try? container.decodeIfPresent(Int64.self, forKey: .shortId) {
+            rawShortId = String(intShortId)
+        } else {
+            rawShortId = ""
+        }
         self.shortId = rawShortId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         let rawSpiderX = (try container.decodeIfPresent(String.self, forKey: .spiderX) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        self.spiderX = rawSpiderX.isEmpty ? "/" : rawSpiderX
+        if rawSpiderX.isEmpty {
+            self.spiderX = "/"
+        } else if rawSpiderX.hasPrefix("/") {
+            self.spiderX = rawSpiderX
+        } else {
+            self.spiderX = "/" + rawSpiderX
+        }
 
         let rawFingerprint = (try container.decodeIfPresent(String.self, forKey: .fingerprint) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
-        self.fingerprint = rawFingerprint.isEmpty ? "chrome" : rawFingerprint
+        self.fingerprint = Self.normalizeFingerprint(rawFingerprint)
 
-        self.priority = try container.decodeIfPresent(Int.self, forKey: .priority) ?? 1
+        if let intPriority = try? container.decodeIfPresent(Int.self, forKey: .priority) {
+            self.priority = intPriority
+        } else if let stringPriority = try? container.decodeIfPresent(String.self, forKey: .priority),
+                  let parsed = Int(stringPriority.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            self.priority = parsed
+        } else {
+            self.priority = 1
+        }
 
         let rawId = try container.decodeIfPresent(String.self, forKey: .id)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -138,6 +166,32 @@ struct AorusRealityEndpoint: Decodable, Equatable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         self.network = (rawNetwork?.isEmpty == false) ? rawNetwork : nil
+    }
+
+    private static func normalizeServerName(_ raw: String) -> String {
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let schemeRange = value.range(of: "://") {
+            value = String(value[schemeRange.upperBound...])
+        }
+        if let slashIndex = value.firstIndex(of: "/") {
+            value = String(value[..<slashIndex])
+        }
+        if let colonIndex = value.firstIndex(of: ":") {
+            value = String(value[..<colonIndex])
+        }
+        while value.hasSuffix(".") {
+            value.removeLast()
+        }
+        return value
+    }
+
+    private static func normalizeFingerprint(_ raw: String) -> String {
+        guard !raw.isEmpty else { return "chrome" }
+        if aorusAllowedFingerprints.contains(raw) { return raw }
+        for known in ["firefox", "chrome", "safari", "ios", "android", "edge", "randomized", "random", "360", "qq"] {
+            if raw.hasPrefix(known) { return known }
+        }
+        return raw
     }
 
     /// Transport network passed to Xray (`raw` is mapped to `tcp` for maximum core compatibility).
@@ -162,8 +216,7 @@ struct AorusRealityEndpoint: Decodable, Equatable {
         if aorusIsLoopbackProxyHost(normalizedAddress) { return "address_loopback" }
         if !(1 ... 65_535).contains(port) { return "port_range" }
         if !(0 ... 1000).contains(priority) { return "priority_range" }
-        // X25519 public key is 32 bytes = 43 characters of unpadded base64url.
-        if publicKey.count != 43 || !publicKey.utf8.allSatisfy(Self.isBase64URLByte) { return "public_key" }
+        if !(40 ... 64).contains(publicKey.count) || !publicKey.utf8.allSatisfy(Self.isBase64URLByte) { return "public_key" }
         if shortId.count > 16 || !shortId.count.isMultiple(of: 2) { return "short_id_length" }
         if !shortId.allSatisfy({ $0.isASCII && $0.isHexDigit }) { return "short_id_charset" }
         if !Self.isValidHostname(serverName) { return "server_name" }
@@ -235,6 +288,18 @@ struct AorusRealityProfile: Decodable, Equatable {
     let activeUntil: Int64
     let credential: AorusRealityCredential
     let endpoints: [AorusRealityEndpoint]
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.schema = try container.decode(Int.self, forKey: .schema)
+        self.deviceHash = try container.decode(String.self, forKey: .deviceHash)
+        self.issuedAt = try container.decode(Int64.self, forKey: .issuedAt)
+        self.expiresAt = try container.decode(Int64.self, forKey: .expiresAt)
+        self.activeUntil = try container.decode(Int64.self, forKey: .activeUntil)
+        self.credential = try container.decode(AorusRealityCredential.self, forKey: .credential)
+        let rawEndpoints = try container.decode([AorusLossyRealityEndpoint].self, forKey: .endpoints)
+        self.endpoints = rawEndpoints.compactMap(\.endpoint)
+    }
 
     /// The endpoints that survived validation, deduplicated by wire configuration in control-plane order.
     var validEndpoints: [AorusRealityEndpoint] {

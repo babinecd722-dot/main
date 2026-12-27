@@ -100,6 +100,15 @@ public final class AorusHybridRoute {
         self.evaluate(reason: "direct_stalled", force: true)
     }
 
+    /// A provisioning fetch or retry started while ATunnel is enabled: show connecting
+    /// instead of remaining stuck on `.unavailable` during an active fetch.
+    func tunnelDidBeginBringUp() {
+        guard self.allowsTunnelBringUp, AorusRealityManager.shared.tunnelIsAuthorized else { return }
+        if self.mode == .unavailable || self.mode == .unknown {
+            self.setMode(.escalating, reason: "provisioning_active")
+        }
+    }
+
     /// A local inbound is up and proven end to end. This is the only path to `required: true`.
     func tunnelDidActivate() {
         self.setMode(.tunnel, reason: "endpoint_published")

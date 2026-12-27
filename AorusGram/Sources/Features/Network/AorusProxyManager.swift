@@ -41,6 +41,8 @@ private struct ATunnelDiagData: Codable {
     let probing: Bool?
     /// Current ATunnel route mode (`escalating`, `tunnel`, `unavailable`, …).
     let routeMode: String?
+    /// Safe internal failure code (never IPs, keys, UUIDs, or URLs) when provisioning or tunnel fails.
+    let lastError: String?
 }
 
 private struct AorusEndpointProbeMetrics {
@@ -63,6 +65,7 @@ public final class AorusProxyManager {
     private var rankedEndpoints: [AorusRealityEndpoint] = []
     private var statuses: [ATunnelDiagData.Server] = []
     private var activeEndpoint: AorusRealityEndpoint?
+    private var lastError: String?
     private var inFlight = false
     private var inFlightStartedAt = Date.distantPast
     private var inFlightPathSignature: String?
@@ -90,7 +93,7 @@ public final class AorusProxyManager {
     private let keyVersion = "1"
     private let pathSettleDelay: TimeInterval = 1.25
     private let diagnosticCooldown: TimeInterval = 20
-    private let manualDiagnosticCooldown: TimeInterval = 3
+    private let manualDiagnosticCooldown: TimeInterval = 15
     private let minForcedFetchInterval: TimeInterval = 10
     private let inFlightCoalesceWindow: TimeInterval = 10
     private let minRefreshFloor: TimeInterval = 30
@@ -167,10 +170,18 @@ public final class AorusProxyManager {
         clearProvisioning(stopTunnel: true)
     }
 
+    func recordTunnelError(_ code: String) {
+        lock.lock()
+        lastError = code
+        lock.unlock()
+        writeDiagnostics()
+    }
+
     func realityEndpointDidActivate(_ endpoint: AorusRealityEndpoint) {
         lock.lock()
         let didChangeEndpoint = activeEndpoint != endpoint
         activeEndpoint = endpoint
+        lastError = nil
         penalizedEndpoints.removeValue(forKey: endpointKey(endpoint))
         if let index = rankedEndpoints.firstIndex(of: endpoint), index != 0 {
             rankedEndpoints.remove(at: index)
@@ -291,17 +302,24 @@ public final class AorusProxyManager {
         lock.unlock()
         // Bumping the generation above already made the old response a no-op.
         supersededTask?.cancel()
+        AorusHybridRoute.shared.tunnelDidBeginBringUp()
         writeDiagnostics()
 
         guard let signedRequest = buildSignedRequest() else {
+            lock.lock()
+            let reason = lastError ?? "sign_failed"
+            lock.unlock()
+            AorusRealityManager.shared.recordProxyEvent(
+                stage: "provisioning_sign_failed",
+                errorCode: reason
+            )
             // Keychain can be briefly unavailable while the device is unlocking.
-            // Keep the subscribed session fail-closed, but do not strand it until
-            // the next foreground transition: retry the complete signed flow.
-            handleFetchFailure(generation: requestGeneration, retryAfter: nil, completion: nil)
+            // Keep the subscribed session fail-closed, and retry with bounded backoff.
+            handleFetchFailure(generation: requestGeneration, retryAfter: nil, errorCode: reason, transient: true, completion: nil)
             return
         }
 
-        let task = apiSession.dataTask(with: signedRequest) { [weak self] data, response, _ in
+        let task = apiSession.dataTask(with: signedRequest) { [weak self] data, response, error in
             guard let self else { return }
             self.lock.lock()
             let current = self.generation == requestGeneration
@@ -309,14 +327,25 @@ public final class AorusProxyManager {
             guard current else { return }
 
             guard let http = response as? HTTPURLResponse else {
-                self.handleFetchFailure(generation: requestGeneration, retryAfter: nil, completion: nil)
+                let code = (error as? URLError).map { "url_error_\($0.code.rawValue)" } ?? "network_error"
+                AorusRealityManager.shared.recordProxyEvent(
+                    stage: "provisioning_network_error",
+                    errorCode: code
+                )
+                self.handleFetchFailure(generation: requestGeneration, retryAfter: nil, errorCode: code, transient: true, completion: nil)
                 return
             }
             if http.statusCode == 401 || http.statusCode == 403 {
+                let code = "http_\(http.statusCode)"
+                AorusRealityManager.shared.recordProxyEvent(
+                    stage: "profile_http",
+                    errorCode: code,
+                    detail: "status=\(http.statusCode)"
+                )
                 // An authorization rejection invalidates the current tunnel
                 // immediately. Retry only to recover from a stale edge/cache;
                 // traffic remains fail-closed and no rejected profile is reused.
-                self.handleProvisioningRejection(generation: requestGeneration, completion: nil)
+                self.handleProvisioningRejection(generation: requestGeneration, errorCode: code, completion: nil)
                 return
             }
 
@@ -325,13 +354,14 @@ public final class AorusProxyManager {
                 detail: "status=\(http.statusCode)"
             )
             guard http.statusCode == 200 else {
+                let code = "http_\(http.statusCode)"
                 if http.statusCode == 408 || http.statusCode == 429 || (500 ... 599).contains(http.statusCode) {
                     let retryAfter = Self.parseRetryAfter(http) ?? (http.statusCode == 429 ? 60 : nil)
-                    self.handleFetchFailure(generation: requestGeneration, retryAfter: retryAfter, completion: nil)
+                    self.handleFetchFailure(generation: requestGeneration, retryAfter: retryAfter, errorCode: code, transient: true, completion: nil)
                 } else {
                     // Unknown client errors must not become a permanent closed-port
                     // state. Discard all tunnel material, then retry from scratch.
-                    self.handleProvisioningRejection(generation: requestGeneration, completion: nil)
+                    self.handleProvisioningRejection(generation: requestGeneration, errorCode: code, completion: nil)
                 }
                 return
             }
@@ -347,12 +377,13 @@ public final class AorusProxyManager {
                     stage: "profile_decode_failed",
                     errorCode: "worker_response_invalid"
                 )
-                self.handleFetchFailure(generation: requestGeneration, retryAfter: nil, completion: nil)
+                self.handleFetchFailure(generation: requestGeneration, retryAfter: nil, errorCode: "worker_response_invalid", transient: false, completion: nil)
                 return
             }
 
             let deviceHash = DeviceFingerprint.deviceHash()
             let decodedProfile: AorusRealityProfile?
+            var decodeErrorCode: String?
             switch AorusRealityEnvelopeVerifier.decodeResult(
                 worker.realityEnvelope,
                 expectedDeviceHash: deviceHash
@@ -360,6 +391,7 @@ public final class AorusProxyManager {
             case let .success(verified):
                 decodedProfile = verified
             case let .failure(reason):
+                decodeErrorCode = reason
                 AorusRealityManager.shared.recordProxyEvent(
                     stage: "profile_decode_failed",
                     errorCode: reason
@@ -370,7 +402,7 @@ public final class AorusProxyManager {
                 )
             }
             guard let profile = decodedProfile else {
-                self.handleFetchFailure(generation: requestGeneration, retryAfter: nil, completion: nil)
+                self.handleFetchFailure(generation: requestGeneration, retryAfter: nil, errorCode: decodeErrorCode ?? "profile_decode_failed", transient: false, completion: nil)
                 return
             }
 
@@ -400,6 +432,7 @@ public final class AorusProxyManager {
                 self.profile = profile
                 self.rankedEndpoints = provisional
                 self.statuses = provisionalCards
+                self.lastError = nil
                 if let currentActive = self.activeEndpoint, !provisional.contains(currentActive) {
                     self.activeEndpoint = nil
                 }
@@ -476,6 +509,8 @@ public final class AorusProxyManager {
     private func handleFetchFailure(
         generation: UInt64,
         retryAfter: TimeInterval?,
+        errorCode: String,
+        transient: Bool,
         completion: ((Bool) -> Void)?
     ) {
         guard isCurrent(generation) else {
@@ -486,7 +521,9 @@ public final class AorusProxyManager {
         let usable = profile?.isValid(for: DeviceFingerprint.deviceHash()) == true
         let cachedProfile = profile
         let endpoints = rankedEndpoints
+        let isFirstTransientAttempt = transient && !usable && provisioningRetryAttempt == 0 && (retryAfter ?? 0) <= 5
         isProbing = false
+        lastError = errorCode
         if usable, let cachedProfile {
             let delayIndex = min(provisioningRetryAttempt, provisioningRetryDelays.count - 1)
             let backoff = max(provisioningRetryDelays[delayIndex], retryAfter ?? 0)
@@ -499,7 +536,12 @@ public final class AorusProxyManager {
         if usable, let cachedProfile {
             AorusRealityManager.shared.apply(profile: cachedProfile, rankedEndpoints: endpoints)
             scheduleRefresh()
-        } else if clearProvisioning(stopTunnel: true, cancelProvisioningRetry: false, onlyIfGeneration: generation) {
+        } else if clearProvisioning(
+            stopTunnel: !isFirstTransientAttempt,
+            cancelProvisioningRetry: false,
+            onlyIfGeneration: generation,
+            preserveError: errorCode
+        ) {
             scheduleProvisioningRetry(minDelay: retryAfter)
         }
         finish(generation: generation, success: usable, completion: completion)
@@ -508,12 +550,14 @@ public final class AorusProxyManager {
     /// Handles an authoritative HTTP rejection without weakening fail-closed.
     /// Existing VLESS material is removed immediately; retries can only restore
     /// connectivity after a new authenticated request and signed profile succeed.
-    private func handleProvisioningRejection(generation: UInt64, completion: ((Bool) -> Void)?) {
+    private func handleProvisioningRejection(generation: UInt64, errorCode: String, completion: ((Bool) -> Void)?) {
         // Only the current refresh's rejection clears anything; the check and the clearing
         // happen under one lock, so a refresh started in between is never torn down.
-        if clearProvisioning(stopTunnel: true, cancelProvisioningRetry: false, onlyIfGeneration: generation),
-           licenseAllowsReality {
-            scheduleProvisioningRetry()
+        if clearProvisioning(stopTunnel: true, cancelProvisioningRetry: false, onlyIfGeneration: generation) {
+            recordTunnelError(errorCode)
+            if licenseAllowsReality {
+                scheduleProvisioningRetry()
+            }
         }
         finish(generation: generation, success: false, completion: completion)
     }
@@ -542,7 +586,12 @@ public final class AorusProxyManager {
     /// Returns false, having done nothing, when `onlyIfGeneration` is given and is no longer
     /// the current refresh.
     @discardableResult
-    private func clearProvisioning(stopTunnel: Bool, cancelProvisioningRetry: Bool = true, onlyIfGeneration: UInt64? = nil) -> Bool {
+    private func clearProvisioning(
+        stopTunnel: Bool,
+        cancelProvisioningRetry: Bool = true,
+        onlyIfGeneration: UInt64? = nil,
+        preserveError: String? = nil
+    ) -> Bool {
         lock.lock()
         if let onlyIfGeneration, generation != onlyIfGeneration {
             lock.unlock()
@@ -559,6 +608,7 @@ public final class AorusProxyManager {
         rankedEndpoints.removeAll(keepingCapacity: false)
         statuses.removeAll(keepingCapacity: false)
         activeEndpoint = nil
+        lastError = preserveError
         penalizedEndpoints.removeAll(keepingCapacity: false)
         lastFailoverAt = .distantPast
         nextRefreshAt = .distantPast
@@ -637,14 +687,20 @@ public final class AorusProxyManager {
         stateQueue.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
+    private func setSignFailure(_ code: String) -> URLRequest? {
+        lock.lock()
+        lastError = code
+        lock.unlock()
+        return nil
+    }
+
     private func buildSignedRequest() -> URLRequest? {
-        guard licenseAllowsReality,
-              DeviceFingerprint.isIdentityAvailable,
-              !AorusSessionMetrics.metricFlag,
-              !AorusSessionCounter.shared.isTripped else {
-            return nil
+        guard licenseAllowsReality else { return setSignFailure("sign_auth_disabled") }
+        guard DeviceFingerprint.isIdentityAvailable else { return setSignFailure("sign_device_unavailable") }
+        guard !AorusSessionMetrics.metricFlag, !AorusSessionCounter.shared.isTripped else {
+            return setSignFailure("sign_integrity_blocked")
         }
-        guard let url = URL(string: Obf.reveal(Obf.url)) else { return nil }
+        guard let url = URL(string: Obf.reveal(Obf.url)) else { return setSignFailure("sign_url_invalid") }
         let timestamp = String(Int(Date().timeIntervalSince1970))
         let nonce = Self.randomHex(16)
         let device = DeviceFingerprint.deviceHash()
@@ -652,12 +708,12 @@ public final class AorusProxyManager {
             timestamp: timestamp,
             nonce: nonce,
             deviceHash: device
-        ) else { return nil }
+        ) else { return setSignFailure("sign_proof_failed") }
 
         let message = "\(timestamp)\n\(nonce)\n\(device)\n\(keyVersion)"
         guard let signature = Obf.withRevealedBytes(Obf.k, { keyBytes in
             hmacHex(message: message, keyHexBytes: keyBytes)
-        }) else { return nil }
+        }) else { return setSignFailure("sign_hmac_failed") }
 
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.httpMethod = "GET"
@@ -1102,9 +1158,10 @@ public final class AorusProxyManager {
         let isManual = (note.userInfo?["manual"] as? Bool) == true
         let now = Date()
         lock.lock()
+        let busy = inFlight || isProbing
         let cooldown = isManual ? manualDiagnosticCooldown : diagnosticCooldown
         let lastRun = isManual ? lastManualDiagnosticRefresh : lastDiagnosticRefresh
-        let allowed = now.timeIntervalSince(lastRun) >= cooldown
+        let allowed = !busy && now.timeIntervalSince(lastRun) >= cooldown
         if allowed {
             if isManual {
                 lastManualDiagnosticRefresh = now
@@ -1121,7 +1178,9 @@ public final class AorusProxyManager {
             return
         }
         guard allowed else {
-            writeDiagnostics()
+            if !busy {
+                writeDiagnostics()
+            }
             return
         }
         if !hasValidProfile || !hasStatuses {
@@ -1313,6 +1372,7 @@ public final class AorusProxyManager {
         lock.lock()
         let currentStatuses = statuses
         let probingNow = isProbing || inFlight
+        let currentError = lastError
         let tunnelEnabled = activeEndpoint != nil &&
             profile?.isValid(for: deviceHash) == true &&
             routeMode == .tunnel
@@ -1322,7 +1382,8 @@ public final class AorusProxyManager {
             callTunnel: tunnelEnabled,
             updatedAt: Date().timeIntervalSince1970,
             probing: probingNow,
-            routeMode: routeMode.rawValue
+            routeMode: routeMode.rawValue,
+            lastError: tunnelEnabled ? nil : currentError
         )
         guard let data = try? JSONEncoder().encode(diagnostics),
               let text = String(data: data, encoding: .utf8) else { return }
