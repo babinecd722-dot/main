@@ -113,9 +113,9 @@ struct AorusRealityEndpoint: Decodable, Equatable {
         self.publicKey = rawKey
 
         let rawShortId: String
-        if let stringShortId = try? container.decodeIfPresent(String.self, forKey: .shortId) {
+        if let stringShortId = try? container.decode(String.self, forKey: .shortId) {
             rawShortId = stringShortId
-        } else if let intShortId = try? container.decodeIfPresent(Int64.self, forKey: .shortId) {
+        } else if let intShortId = try? container.decode(Int64.self, forKey: .shortId) {
             rawShortId = String(intShortId)
         } else {
             rawShortId = ""
@@ -137,9 +137,9 @@ struct AorusRealityEndpoint: Decodable, Equatable {
             .lowercased()
         self.fingerprint = Self.normalizeFingerprint(rawFingerprint)
 
-        if let intPriority = try? container.decodeIfPresent(Int.self, forKey: .priority) {
+        if let intPriority = try? container.decode(Int.self, forKey: .priority) {
             self.priority = intPriority
-        } else if let stringPriority = try? container.decodeIfPresent(String.self, forKey: .priority),
+        } else if let stringPriority = try? container.decode(String.self, forKey: .priority),
                   let parsed = Int(stringPriority.trimmingCharacters(in: .whitespacesAndNewlines)) {
             self.priority = parsed
         } else {
