@@ -260,9 +260,9 @@ public final class AorusRealityManager {
     /// and only a failure that ran out of time — rather than one that was refused — earns the
     /// patient second pass. Confirming a core that is already up is neither of those: it
     /// happens with the user waiting, so it gets the middle figure.
-    private let preflightFastTimeout: TimeInterval = 2.5
-    private let preflightPatientTimeout: TimeInterval = 6.0
-    private let preflightConfirmTimeout: TimeInterval = 4.0
+    private let preflightFastTimeout: TimeInterval = 3.5
+    private let preflightPatientTimeout: TimeInterval = 7.5
+    private let preflightConfirmTimeout: TimeInterval = 5.0
     /// How long the local SOCKS inbound gets to answer, starting small and doubling. The core
     /// usually binds within tens of milliseconds, and a flat 0.4 per attempt was most of the
     /// wait before the tunnel came up.
@@ -271,7 +271,7 @@ public final class AorusRealityManager {
     /// Enough for a loopback connect to be refused, which is the answer being looked for.
     private let localPortProbeTimeout: TimeInterval = 0.15
     private let coreStartPollInterval: TimeInterval = 0.02
-    private let restartRetryDelays: [TimeInterval] = [0.25, 0.5, 1, 2, 4, 8, 15]
+    private let restartRetryDelays: [TimeInterval] = [1, 2, 4, 8, 15, 30]
 
     private init() {
         UserDefaults(suiteName: Self.suiteName)?.removeObject(forKey: "71d447f8-9128-4d18-b63c-ec11ef43ba26")
@@ -286,12 +286,13 @@ public final class AorusRealityManager {
         queue.async { [weak self] in
             guard let self else { return }
             self.resetDiagnosticTraceOncePerProcess()
-            self.recordDiagnostic(stage: "route_decision_pending")
+            if !self.isCoreRunning() {
+                self.recordDiagnostic(stage: "route_decision_pending")
+            }
         }
-        // APP START in the hybrid design: find out whether this network needs the tunnel at
-        // all before anything is provisioned. Escalation, if it is needed, calls the
-        // provisioner from there.
-        AorusHybridRoute.shared.evaluate(reason: "app_start", force: true)
+        // Coalesced startup evaluation: redundant license/bootstrap calls will not cancel
+        // an in-flight bring-up or tear down an already healthy tunnel.
+        AorusHybridRoute.shared.evaluate(reason: "app_start", force: false)
     }
 
     /// Process-bound readiness signal used by diagnostics and release invariants.
@@ -344,6 +345,27 @@ public final class AorusRealityManager {
                     endpoint: self.activeEndpoint
                 )
             }
+            if self.mayRun {
+                self.restartLocked()
+                return
+            }
+            self.stopLocked(clearProfile: false)
+            DispatchQueue.global(qos: .utility).async {
+                AorusProxyManager.shared.refresh(force: false)
+            }
+        }
+    }
+
+    /// Forces a clean core restart when MTProto itself stalled on the only available server.
+    func rebuildRoute() {
+        if userLaneOwnsCore { return }
+        publishTunnelRequirement()
+        guard AorusHybridRoute.shared.allowsTunnelBringUp else {
+            standDownForDirectRoute()
+            return
+        }
+        queue.async { [weak self] in
+            guard let self else { return }
             if self.mayRun {
                 self.restartLocked()
                 return
@@ -1003,8 +1025,31 @@ public final class AorusRealityManager {
                                 return
                             }
                             let reply = response[response.index(after: response.startIndex)]
-                            state.finish(reply == 0x00 ? .ready : .tunnelConnectFailed(reply))
-                            connection.cancel()
+                            guard reply == 0x00 else {
+                                state.finish(.tunnelConnectFailed(reply))
+                                connection.cancel()
+                                return
+                            }
+                            let atyp = response[response.index(response.startIndex, offsetBy: 3)]
+                            // Drain the remaining SOCKS5 BND.ADDR + BND.PORT bytes, then prove
+                            // real end-to-end REALITY/VLESS connectivity to Telegram DC:443 via
+                            // an unencrypted MTProto abridged req_pq_multi -> resPQ round-trip.
+                            // Xray's SOCKS5 inbound answers `0x05 0x00` locally before VLESS
+                            // completes the remote REALITY handshake, so without this round-trip
+                            // a dead or misconfigured server would falsely pass preflight.
+                            Self.drainSocksBindAddress(connection, atyp: atyp) { drained in
+                                guard drained else {
+                                    state.finish(.tunnelConnectFailed(0xfe))
+                                    connection.cancel()
+                                    return
+                                }
+                                let probe = Self.buildMtprotoReqPQMulti()
+                                Self.socksExchange(connection, request: probe.packet, minReplyLength: 41, maxReplyLength: 256) { payload in
+                                    let valid = Self.isValidMtprotoResPQ(payload, expectedNonce: probe.nonce)
+                                    state.finish(valid ? .ready : .tunnelConnectFailed(0xfd))
+                                    connection.cancel()
+                                }
+                            }
                         }
                     }
                 }
@@ -1033,10 +1078,97 @@ public final class AorusRealityManager {
         return state.resolvedResult
     }
 
+    private static func drainSocksBindAddress(
+        _ connection: NWConnection,
+        atyp: UInt8,
+        completion: @escaping @Sendable (Bool) -> Void
+    ) {
+        switch atyp {
+        case 0x01: // IPv4 (4) + port (2)
+            receiveExact(connection, length: 6) { completion($0 != nil) }
+        case 0x04: // IPv6 (16) + port (2)
+            receiveExact(connection, length: 18) { completion($0 != nil) }
+        case 0x03: // Domain length (1) + domain (N) + port (2)
+            receiveExact(connection, length: 1) { data in
+                guard let lenByte = data?.first else {
+                    completion(false)
+                    return
+                }
+                receiveExact(connection, length: Int(lenByte) + 2) { completion($0 != nil) }
+            }
+        default:
+            completion(false)
+        }
+    }
+
+    private static func receiveExact(
+        _ connection: NWConnection,
+        length: Int,
+        completion: @escaping @Sendable (Data?) -> Void
+    ) {
+        connection.receive(minimumIncompleteLength: length, maximumLength: length) { data, _, _, error in
+            guard error == nil, let data, data.count == length else {
+                completion(nil)
+                return
+            }
+            completion(data)
+        }
+    }
+
+    private static func buildMtprotoReqPQMulti() -> (packet: Data, nonce: Data) {
+        var nonceBytes = [UInt8](repeating: 0, count: 16)
+        for index in 0 ..< nonceBytes.count {
+            nonceBytes[index] = UInt8.random(in: 0 ... 255)
+        }
+        let nonce = Data(nonceBytes)
+        let seconds = UInt64(max(1, Int64(Date().timeIntervalSince1970)))
+        var msgId = (seconds << 32).littleEndian
+        var msgLen = UInt32(20).littleEndian
+        var constructor = UInt32(0xbe7e8ef1).littleEndian
+        var packet = Data()
+        packet.reserveCapacity(42)
+        packet.append(0xef)
+        packet.append(0x0a)
+        packet.append(contentsOf: repeatElement(UInt8(0), count: 8))
+        withUnsafeBytes(of: &msgId) { packet.append(contentsOf: $0) }
+        withUnsafeBytes(of: &msgLen) { packet.append(contentsOf: $0) }
+        withUnsafeBytes(of: &constructor) { packet.append(contentsOf: $0) }
+        packet.append(nonce)
+        return (packet, nonce)
+    }
+
+    private static func isValidMtprotoResPQ(_ payload: Data?, expectedNonce: Data) -> Bool {
+        guard let payload, expectedNonce.count == 16, !payload.isEmpty else { return false }
+        let start = payload.startIndex
+        let headerOffset = payload[start] == 0x7f ? 4 : 1
+        guard payload.count >= headerOffset + 40 else { return false }
+        let authKeyStart = payload.index(start, offsetBy: headerOffset)
+        let authKeyEnd = payload.index(authKeyStart, offsetBy: 8)
+        guard payload[authKeyStart ..< authKeyEnd].allSatisfy({ $0 == 0 }) else { return false }
+        let constructorStart = payload.index(start, offsetBy: headerOffset + 20)
+        let constructorEnd = payload.index(constructorStart, offsetBy: 4)
+        guard payload[constructorStart ..< constructorEnd] == Data([0x63, 0x24, 0x16, 0x05]) else {
+            return false
+        }
+        let nonceStart = constructorEnd
+        let nonceEnd = payload.index(nonceStart, offsetBy: 16)
+        return payload[nonceStart ..< nonceEnd] == expectedNonce
+    }
+
     private static func socksExchange(
         _ connection: NWConnection,
         request: Data,
         replyLength: Int,
+        completion: @escaping @Sendable (Data?) -> Void
+    ) {
+        socksExchange(connection, request: request, minReplyLength: replyLength, maxReplyLength: replyLength, completion: completion)
+    }
+
+    private static func socksExchange(
+        _ connection: NWConnection,
+        request: Data,
+        minReplyLength: Int,
+        maxReplyLength: Int,
         completion: @escaping @Sendable (Data?) -> Void
     ) {
         connection.send(content: request, completion: .contentProcessed { error in
@@ -1044,7 +1176,7 @@ public final class AorusRealityManager {
                 completion(nil)
                 return
             }
-            connection.receive(minimumIncompleteLength: replyLength, maximumLength: replyLength) { data, _, _, error in
+            connection.receive(minimumIncompleteLength: minReplyLength, maximumLength: maxReplyLength) { data, _, _, error in
                 completion(error == nil ? data : nil)
             }
         })
@@ -1110,6 +1242,22 @@ public final class AorusRealityManager {
         endpoint: AorusRealityEndpoint,
         localPort: Int
     ) -> String? {
+        var user: [String: Any] = [
+            "id": profile.credential.uuid,
+            "encryption": "none"
+        ]
+        if !profile.credential.flow.isEmpty {
+            user["flow"] = profile.credential.flow
+        }
+        var realitySettings: [String: Any] = [
+            "fingerprint": endpoint.fingerprint,
+            "serverName": endpoint.serverName,
+            "publicKey": endpoint.publicKey,
+            "spiderX": endpoint.spiderX
+        ]
+        if !endpoint.shortId.isEmpty {
+            realitySettings["shortId"] = endpoint.shortId
+        }
         let config: [String: Any] = [
             "log": ["loglevel": "warning"],
             "inbounds": [[
@@ -1131,28 +1279,17 @@ public final class AorusRealityManager {
                     "vnext": [[
                         "address": endpoint.address,
                         "port": endpoint.port,
-                        "users": [[
-                            "id": profile.credential.uuid,
-                            "encryption": "none",
-                            "flow": profile.credential.flow
-                        ]]
+                        "users": [user]
                     ]],
                     "packetEncoding": "xudp"
                 ],
                 "streamSettings": [
-                    // "tcp", not "raw": they are the same transport on the wire, but "raw"
-                    // is the newer name and only cores from 25.1.30 accept it. A working
-                    // client against this same infrastructure sends "tcp", so this is the
-                    // name that cannot be the thing that differs.
-                    "network": "tcp",
+                    // "tcp", not "raw": they are the same transport on the wire, and "tcp"
+                    // works identically across Xray versions while supporting xhttp/grpc if
+                    // the signed endpoint explicitly requests them.
+                    "network": endpoint.effectiveNetwork,
                     "security": "reality",
-                    "realitySettings": [
-                        "fingerprint": endpoint.fingerprint,
-                        "serverName": endpoint.serverName,
-                        "publicKey": endpoint.publicKey,
-                        "shortId": endpoint.shortId,
-                        "spiderX": endpoint.spiderX
-                    ]
+                    "realitySettings": realitySettings
                 ]
             ]]
         ]

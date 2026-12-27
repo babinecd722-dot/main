@@ -497,10 +497,9 @@ def main() -> int:
                 "AorusRealityManager.shared.standDownForDirectRoute()",
                 "AorusProxyManager.shared.beginTunnelEscalation(reason: reason)",
                 "guard AorusRealityManager.shared.tunnelIsAuthorized else {",
-                "requiredDirectSuccesses = 2",
-                "directHoldInterval",
-                "directUnreliableUntil",
                 "AorusConnectionPreferences.shared.bypassEnabled",
+                "!AorusUserVPNStore.shared.isActive",
+                "AorusRealityManager.shared.isReadyForAuthorizedTraffic",
             ):
                 if marker not in hybrid_route:
                     fail(errors, f"hybrid route invariant is missing {marker}")
@@ -510,6 +509,8 @@ def main() -> int:
                 "AorusHybridRoute.shared.tunnelDidExhaustEndpoints()",
                 "AorusHybridRoute.shared.tunnelDidStandDown()",
                 "AorusConnectionPreferences.shared.bypassEnabled",
+                "drainSocksBindAddress(",
+                "isValidMtprotoResPQ(",
             ):
                 if marker not in reality_manager:
                     fail(errors, f"tunnel requirement is not route-derived: {marker}")
@@ -524,6 +525,8 @@ def main() -> int:
                 "AorusHybridRoute.shared.directRouteDidStall()",
                 "AorusHybridRoute.shared.allowsTunnelBringUp",
                 "AorusConnectionPreferences.shared.bypassEnabled",
+                "pendingCompletions",
+                "inFlightCoalesceWindow",
             ):
                 if marker not in reality_proxy:
                     fail(errors, f"route escalation invariant is missing {marker}")
@@ -541,7 +544,6 @@ def main() -> int:
                     fail(errors, f"connection preferences must not be remotely settable: {forbidden}")
             for marker in (
                 'aorusConnectionSwitchIsOff(store: store, key: "aorusgram_connection_bypass_enabled")',
-                'aorusConnectionSwitchIsOff(store: store, key: "aorusgram_connection_stable_calls_enabled")',
                 'guard store.object(forKey: key) != nil else { return false }',
             ):
                 if marker not in call_proxy:
@@ -987,9 +989,9 @@ def main() -> int:
         if marker not in user_vpn_manager:
             fail(errors, f"user VPN runtime hardening is missing {marker}")
     hybrid_route = (root / "AorusGram/Sources/Features/Network/AorusHybridRoute.swift").read_text(encoding="utf-8")
-    for marker in ("pendingForcedEvaluationReason", "bypass_disabled_during_probe"):
+    for marker in ("guard AorusConnectionPreferences.shared.bypassEnabled else", "guard !AorusUserVPNStore.shared.isActive else"):
         if marker not in hybrid_route:
-            fail(errors, f"hybrid route stale-probe protection is missing {marker}")
+            fail(errors, f"hybrid route guard invariant is missing {marker}")
     vless_parser = (root / "AorusGram/Sources/Features/Network/AorusVlessLink.swift").read_text(encoding="utf-8")
     if "maximumServersPerImport = 256" not in vless_parser:
         fail(errors, "untrusted VPN subscriptions must have a bounded server count")

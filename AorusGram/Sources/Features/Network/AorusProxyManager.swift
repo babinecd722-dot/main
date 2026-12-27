@@ -37,6 +37,10 @@ private struct ATunnelDiagData: Codable {
     let servers: [Server]
     let callTunnel: Bool
     let updatedAt: Double
+    /// True while a profile fetch or endpoint latency sweep is actively running.
+    let probing: Bool?
+    /// Current ATunnel route mode (`escalating`, `tunnel`, `unavailable`, …).
+    let routeMode: String?
 }
 
 private struct AorusEndpointProbeMetrics {
@@ -60,16 +64,24 @@ public final class AorusProxyManager {
     private var statuses: [ATunnelDiagData.Server] = []
     private var activeEndpoint: AorusRealityEndpoint?
     private var inFlight = false
+    private var inFlightStartedAt = Date.distantPast
+    private var inFlightPathSignature: String?
+    private var pendingCompletions: [(Bool) -> Void] = []
     private var generation: UInt64 = 0
     private var currentTask: URLSessionDataTask?
     private var nextRefreshAt = Date.distantPast
+    private var lastSuccessfulFetchAt = Date.distantPast
     private var refreshTimer: DispatchSourceTimer?
     private var provisioningRetryWorkItem: DispatchWorkItem?
     private var provisioningRetryGeneration: UInt64 = 0
     private var provisioningRetryAttempt = 0
     private var lastPathSignature: String?
+    private var isPathSatisfied = true
+    private var isInBackground = false
+    private var isProbing = false
     private var pathSettleWork: DispatchWorkItem?
     private var lastDiagnosticRefresh = Date.distantPast
+    private var lastManualDiagnosticRefresh = Date.distantPast
     private var probeGeneration: UInt64 = 0
     private var watchdogTimer: DispatchSourceTimer?
     private var penalizedEndpoints: [String: Date] = [:]
@@ -78,6 +90,10 @@ public final class AorusProxyManager {
     private let keyVersion = "1"
     private let pathSettleDelay: TimeInterval = 1.25
     private let diagnosticCooldown: TimeInterval = 20
+    private let manualDiagnosticCooldown: TimeInterval = 3
+    private let minForcedFetchInterval: TimeInterval = 10
+    private let inFlightCoalesceWindow: TimeInterval = 10
+    private let minRefreshFloor: TimeInterval = 30
     private let mtprotoUnhealthyKey = "aorusgram_proxy_unhealthy_since"
     private let mtprotoConnectionStateKey = "aorusgram_vless_connection_state"
     private let lastGoodEndpointKey = "aorusgram_reality_last_good_endpoint"
@@ -86,7 +102,7 @@ public final class AorusProxyManager {
     private let failoverCooldown: TimeInterval = 20
     private let endpointPenaltyDuration: TimeInterval = 300
     private let watchdogInterval: TimeInterval = 5
-    private let provisioningRetryDelays: [TimeInterval] = [1, 2, 4, 8, 15, 30]
+    private let provisioningRetryDelays: [TimeInterval] = [3, 8, 15, 30, 60, 120, 180]
     /// How long a latency reading stays meaningful. Past this the UI must say it is
     /// measuring rather than present an old number as current.
     static let latencyTTL: TimeInterval = 90
@@ -94,12 +110,9 @@ public final class AorusProxyManager {
     /// switch. One cycle is a single noisy sample of a shared radio; three in a row is a
     /// property of the path. Hard failure of the current endpoint ignores this entirely.
     private let requiredWinningCycles = 3
-    /// Endpoints probed at once. Probes *within* one endpoint must stay sequential — that
-    /// is what stopped later probes riding a path the first one warmed, which is where the
-    /// implausible readings came from. Different endpoints are different hosts and share no
-    /// such path, so running them together costs nothing in accuracy and is what keeps a
-    /// sweep to the length of its slowest endpoint rather than the sum of all of them.
-    /// One socket per endpoint is not a storm.
+    /// Endpoints probed at once. Probes *within* one endpoint stay sequential so later probes
+    /// do not ride a path the first one warmed. Different endpoints are distinct hosts and run
+    /// concurrently so a sweep takes the length of its slowest endpoint rather than their sum.
     private let maxConcurrentEndpointProbes = 4
     private var challengerStreak: [String: Int] = [:]
 
@@ -120,8 +133,20 @@ public final class AorusProxyManager {
 
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(onForceProbeRequest),
+            selector: #selector(onForceProbeRequest(_:)),
             name: NSNotification.Name("aorusgram_request_probe"),
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(onAppDidEnterBackground),
+            name: Notification.Name("UIApplicationDidEnterBackgroundNotification"),
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(onAppWillEnterForeground),
+            name: Notification.Name("UIApplicationWillEnterForegroundNotification"),
             object: nil
         )
         pathMonitor.pathUpdateHandler = { [weak self] path in self?.pathDidUpdate(path) }
@@ -152,14 +177,15 @@ public final class AorusProxyManager {
             rankedEndpoints.insert(endpoint, at: 0)
         }
         statuses = statuses.map {
-            ATunnelDiagData.Server(
+            let isSame = Self.statusMatches($0, endpoint: endpoint)
+            return ATunnelDiagData.Server(
                 region: $0.region,
                 endpointPriority: $0.endpointPriority,
-                available: $0.available,
-                active: $0.endpointPriority == endpoint.priority,
+                available: isSame ? true : $0.available,
+                active: $0.endpointPriority == endpoint.priority && isSame,
                 latencyMs: $0.latencyMs,
                 jitterMs: $0.jitterMs,
-                lossCount: $0.lossCount,
+                lossCount: isSame ? 0 : $0.lossCount,
                 id: $0.id,
                 country: $0.country,
                 routeType: $0.routeType,
@@ -189,6 +215,7 @@ public final class AorusProxyManager {
         }
         statuses = statuses.map {
             guard $0.endpointPriority == endpoint.priority else { return $0 }
+            guard Self.statusMatches($0, endpoint: endpoint) else { return $0 }
             return ATunnelDiagData.Server(
                 region: $0.region,
                 endpointPriority: $0.endpointPriority,
@@ -214,49 +241,63 @@ public final class AorusProxyManager {
             DispatchQueue.main.async { completion?(false) }
             return
         }
-        // Telegram is reaching its datacentres on its own, so there is nothing to provision.
-        // No signed profile is requested at all until the route decision says direct is
-        // blocked, which is also one fewer request from a client that has no need of one.
         guard AorusHybridRoute.shared.allowsTunnelBringUp else {
             DispatchQueue.main.async { completion?(false) }
             return
         }
 
+        let now = Date()
+        let deviceHash = DeviceFingerprint.deviceHash()
         lock.lock()
-        if !force, let profile, profile.isValid(for: DeviceFingerprint.deviceHash()), Date() < nextRefreshAt {
-            let endpoints = rankedEndpoints
-            lock.unlock()
-            AorusRealityManager.shared.profileDidVerify()
-            AorusRealityManager.shared.apply(profile: profile, rankedEndpoints: endpoints)
-            DispatchQueue.main.async { completion?(true) }
-            return
+        let validCachedProfile = profile?.isValid(for: deviceHash) == true ? profile : nil
+        if let cached = validCachedProfile {
+            let freshEnough = !force && now < nextRefreshAt
+            let withinForcedThrottle = force && now.timeIntervalSince(lastSuccessfulFetchAt) < minForcedFetchInterval
+            if freshEnough || withinForcedThrottle {
+                let endpoints = rankedEndpoints
+                lock.unlock()
+                AorusRealityManager.shared.profileDidVerify()
+                AorusRealityManager.shared.apply(profile: cached, rankedEndpoints: endpoints)
+                DispatchQueue.main.async { completion?(true) }
+                return
+            }
         }
         var supersededTask: URLSessionDataTask?
         if inFlight {
-            // A forced refresh is the recovery path — the network just came back, or the
-            // watchdog gave up on the current profile. Dropping it because an earlier request
-            // is still sitting on a socket that is not going to answer is how a cold start
-            // ended up waiting out the whole retry ladder with no route at all.
-            guard force else {
+            // Coalesce concurrent callers on the same network path instead of cancelling an
+            // already healthy in-flight request (which caused 3-5x startup fetch storms).
+            // Only supersede when the network path actually changed or the request stalled.
+            let samePath = (inFlightPathSignature == lastPathSignature)
+            let stillFresh = now.timeIntervalSince(inFlightStartedAt) < inFlightCoalesceWindow
+            if !force || (samePath && stillFresh) {
+                if let completion {
+                    pendingCompletions.append(completion)
+                }
                 lock.unlock()
-                DispatchQueue.main.async { completion?(false) }
                 return
             }
             supersededTask = currentTask
             currentTask = nil
         }
         inFlight = true
+        inFlightStartedAt = now
+        inFlightPathSignature = lastPathSignature
+        isProbing = true
+        if let completion {
+            pendingCompletions.append(completion)
+        }
         generation &+= 1
         let requestGeneration = generation
         lock.unlock()
         // Bumping the generation above already made the old response a no-op.
         supersededTask?.cancel()
+        writeDiagnostics()
 
         guard let signedRequest = buildSignedRequest() else {
             // Keychain can be briefly unavailable while the device is unlocking.
             // Keep the subscribed session fail-closed, but do not strand it until
             // the next foreground transition: retry the complete signed flow.
-            handleFetchFailure(generation: requestGeneration, completion: completion)
+            handleFetchFailure(generation: requestGeneration, retryAfter: nil, completion: nil)
             return
         }
 
@@ -268,14 +309,14 @@ public final class AorusProxyManager {
             guard current else { return }
 
             guard let http = response as? HTTPURLResponse else {
-                self.handleFetchFailure(generation: requestGeneration, completion: completion)
+                self.handleFetchFailure(generation: requestGeneration, retryAfter: nil, completion: nil)
                 return
             }
             if http.statusCode == 401 || http.statusCode == 403 {
                 // An authorization rejection invalidates the current tunnel
                 // immediately. Retry only to recover from a stale edge/cache;
                 // traffic remains fail-closed and no rejected profile is reused.
-                self.handleProvisioningRejection(generation: requestGeneration, completion: completion)
+                self.handleProvisioningRejection(generation: requestGeneration, completion: nil)
                 return
             }
 
@@ -285,11 +326,12 @@ public final class AorusProxyManager {
             )
             guard http.statusCode == 200 else {
                 if http.statusCode == 408 || http.statusCode == 429 || (500 ... 599).contains(http.statusCode) {
-                    self.handleFetchFailure(generation: requestGeneration, completion: completion)
+                    let retryAfter = Self.parseRetryAfter(http) ?? (http.statusCode == 429 ? 60 : nil)
+                    self.handleFetchFailure(generation: requestGeneration, retryAfter: retryAfter, completion: nil)
                 } else {
                     // Unknown client errors must not become a permanent closed-port
                     // state. Discard all tunnel material, then retry from scratch.
-                    self.handleProvisioningRejection(generation: requestGeneration, completion: completion)
+                    self.handleProvisioningRejection(generation: requestGeneration, completion: nil)
                 }
                 return
             }
@@ -300,23 +342,41 @@ public final class AorusProxyManager {
             guard let data, data.count <= 70_000,
                   let worker = try? JSONDecoder().decode(AorusRealityWorkerResponse.self, from: data),
                   worker.schema == 2,
-                  (1 ... 300).contains(worker.ttl) else {
-                self.handleFetchFailure(generation: requestGeneration, completion: completion)
+                  (1 ... 3600).contains(worker.ttl) else {
+                AorusRealityManager.shared.recordProxyEvent(
+                    stage: "profile_decode_failed",
+                    errorCode: "worker_response_invalid"
+                )
+                self.handleFetchFailure(generation: requestGeneration, retryAfter: nil, completion: nil)
                 return
             }
 
             let deviceHash = DeviceFingerprint.deviceHash()
-            guard let profile = AorusRealityEnvelopeVerifier.decode(
+            let decodedProfile: AorusRealityProfile?
+            switch AorusRealityEnvelopeVerifier.decodeResult(
                 worker.realityEnvelope,
                 expectedDeviceHash: deviceHash
-            ) else {
-                self.handleFetchFailure(generation: requestGeneration, completion: completion)
+            ) {
+            case let .success(verified):
+                decodedProfile = verified
+            case let .failure(reason):
+                AorusRealityManager.shared.recordProxyEvent(
+                    stage: "profile_decode_failed",
+                    errorCode: reason
+                )
+                decodedProfile = AorusRealityEnvelopeVerifier.decode(
+                    worker.realityEnvelope,
+                    expectedDeviceHash: deviceHash
+                )
+            }
+            guard let profile = decodedProfile else {
+                self.handleFetchFailure(generation: requestGeneration, retryAfter: nil, completion: nil)
                 return
             }
 
             guard self.licenseAllowsReality else {
                 self.clearProvisioning(stopTunnel: true)
-                self.finish(generation: requestGeneration, success: false, completion: completion)
+                self.finish(generation: requestGeneration, success: false, completion: nil)
                 return
             }
 
@@ -328,23 +388,33 @@ public final class AorusProxyManager {
             // Start on a provisional order and measure afterwards. Ranking is a measurement,
             // and a measurement costs time — a second on a clean network, several when one
             // bridge is quietly blocked — and for all of it Telegram has no route at all.
-            // That wait is what a cold start with no login code actually was. The order below
-            // is the one the control plane signed, with the bridge that last worked on this
-            // device in front, so the sweep becomes an improvement rather than a precondition.
+            // The order below is the one the control plane signed, with the bridge that last
+            // worked on this device in front, so the sweep becomes an improvement rather than
+            // a precondition.
             let provisional = self.provisionalOrder(profile.validEndpoints)
             let provisionalCards = self.provisionalStatuses(provisional)
             self.lock.lock()
             let stillCurrent = self.generation == requestGeneration
             if stillCurrent {
+                let completedAt = Date()
                 self.profile = profile
                 self.rankedEndpoints = provisional
                 self.statuses = provisionalCards
-                self.activeEndpoint = nil
-                let remaining = max(1, TimeInterval(profile.expiresAt) - Date().timeIntervalSince1970)
-                let delay = max(1, min(worker.ttl, remaining))
-                self.nextRefreshAt = Date().addingTimeInterval(delay)
+                if let currentActive = self.activeEndpoint, !provisional.contains(currentActive) {
+                    self.activeEndpoint = nil
+                }
+                self.lastSuccessfulFetchAt = completedAt
+                let remaining = max(1, TimeInterval(profile.expiresAt) - completedAt.timeIntervalSince1970)
+                let delay: TimeInterval
+                if remaining > 45 {
+                    delay = max(self.minRefreshFloor, min(worker.ttl, remaining - 15))
+                } else {
+                    delay = max(5, min(worker.ttl, remaining - 2))
+                }
+                self.nextRefreshAt = completedAt.addingTimeInterval(delay)
                 self.provisioningRetryGeneration &+= 1
                 self.provisioningRetryAttempt = 0
+                self.isProbing = true
             }
             let retry = stillCurrent ? self.provisioningRetryWorkItem : nil
             if stillCurrent { self.provisioningRetryWorkItem = nil }
@@ -360,14 +430,10 @@ public final class AorusProxyManager {
                 detail: "endpoints=\(provisional.count)"
             )
             AorusRealityManager.shared.apply(profile: profile, rankedEndpoints: provisional)
-            self.finish(generation: requestGeneration, success: true, completion: completion)
+            self.finish(generation: requestGeneration, success: true, completion: nil)
 
-            // Now that there is a route, find out which bridge deserved it. `defendActive` is
-            // off because the endpoint this started on was a guess, not a reading, so there is
-            // nothing yet for the hysteresis to defend. apply() still keeps a healthy running
-            // endpoint whatever the new order says, so a better order cannot cost the session
-            // that has come up in the meantime.
-            self.rankEndpoints(profile.validEndpoints, defendActive: false) { ranked, statuses in
+            // Now that there is a route, measure every endpoint and refine the order.
+            self.rankEndpoints(profile.validEndpoints, defendActive: false) { ranked, statuses, _ in
                 guard self.licenseAllowsReality else {
                     self.clearProvisioning(stopTunnel: true)
                     return
@@ -377,6 +443,7 @@ public final class AorusProxyManager {
                 if unchanged {
                     self.rankedEndpoints = ranked
                     self.statuses = statuses
+                    self.isProbing = false
                 }
                 self.lock.unlock()
                 guard unchanged else { return }
@@ -406,7 +473,11 @@ public final class AorusProxyManager {
         return generation == requestGeneration
     }
 
-    private func handleFetchFailure(generation: UInt64, completion: ((Bool) -> Void)?) {
+    private func handleFetchFailure(
+        generation: UInt64,
+        retryAfter: TimeInterval?,
+        completion: ((Bool) -> Void)?
+    ) {
         guard isCurrent(generation) else {
             finish(generation: generation, success: false, completion: completion)
             return
@@ -415,16 +486,21 @@ public final class AorusProxyManager {
         let usable = profile?.isValid(for: DeviceFingerprint.deviceHash()) == true
         let cachedProfile = profile
         let endpoints = rankedEndpoints
+        isProbing = false
         if usable, let cachedProfile {
+            let delayIndex = min(provisioningRetryAttempt, provisioningRetryDelays.count - 1)
+            let backoff = max(provisioningRetryDelays[delayIndex], retryAfter ?? 0)
+            provisioningRetryAttempt = min(provisioningRetryAttempt + 1, provisioningRetryDelays.count - 1)
             let remaining = max(1, TimeInterval(cachedProfile.expiresAt) - Date().timeIntervalSince1970)
-            nextRefreshAt = Date().addingTimeInterval(min(15, remaining))
+            nextRefreshAt = Date().addingTimeInterval(min(backoff, max(5, remaining)))
         }
         lock.unlock()
+        writeDiagnostics()
         if usable, let cachedProfile {
             AorusRealityManager.shared.apply(profile: cachedProfile, rankedEndpoints: endpoints)
             scheduleRefresh()
         } else if clearProvisioning(stopTunnel: true, cancelProvisioningRetry: false, onlyIfGeneration: generation) {
-            scheduleProvisioningRetry()
+            scheduleProvisioningRetry(minDelay: retryAfter)
         }
         finish(generation: generation, success: usable, completion: completion)
     }
@@ -444,12 +520,23 @@ public final class AorusProxyManager {
 
     private func finish(generation: UInt64, success: Bool, completion: ((Bool) -> Void)?) {
         lock.lock()
+        var callbacks: [(Bool) -> Void] = []
         if self.generation == generation {
             inFlight = false
             currentTask = nil
+            callbacks = pendingCompletions
+            pendingCompletions.removeAll(keepingCapacity: false)
         }
         lock.unlock()
-        DispatchQueue.main.async { completion?(success) }
+        if let completion {
+            callbacks.append(completion)
+        }
+        guard !callbacks.isEmpty else { return }
+        DispatchQueue.main.async {
+            for callback in callbacks {
+                callback(success)
+            }
+        }
     }
 
     /// Returns false, having done nothing, when `onlyIfGeneration` is given and is no longer
@@ -465,6 +552,9 @@ public final class AorusProxyManager {
         let task = currentTask
         currentTask = nil
         inFlight = false
+        isProbing = false
+        let droppedCompletions = pendingCompletions
+        pendingCompletions.removeAll(keepingCapacity: false)
         profile = nil
         rankedEndpoints.removeAll(keepingCapacity: false)
         statuses.removeAll(keepingCapacity: false)
@@ -487,6 +577,13 @@ public final class AorusProxyManager {
         task?.cancel()
         timer?.cancel()
         retry?.cancel()
+        if !droppedCompletions.isEmpty {
+            DispatchQueue.main.async {
+                for callback in droppedCompletions {
+                    callback(false)
+                }
+            }
+        }
         UserDefaults.standard.set(0, forKey: mtprotoUnhealthyKey)
         UserDefaults.standard.removeObject(forKey: mtprotoConnectionStateKey)
         writeDiagnostics()
@@ -499,16 +596,24 @@ public final class AorusProxyManager {
     /// fail-closed and retry with bounded backoff. Every attempt re-evaluates the
     /// verified, device-bound license snapshot; revocation/expiry cancels the loop.
     private func scheduleProvisioningRetry() {
+        scheduleProvisioningRetry(minDelay: nil)
+    }
+
+    private func scheduleProvisioningRetry(minDelay: TimeInterval?) {
         guard licenseAllowsReality else {
             clearProvisioning(stopTunnel: true)
             return
         }
 
         lock.lock()
+        guard isPathSatisfied, !isInBackground else {
+            lock.unlock()
+            return
+        }
         provisioningRetryGeneration &+= 1
         let retryGeneration = provisioningRetryGeneration
         let delayIndex = min(provisioningRetryAttempt, provisioningRetryDelays.count - 1)
-        let delay = provisioningRetryDelays[delayIndex]
+        let delay = max(provisioningRetryDelays[delayIndex], minDelay ?? 0)
         provisioningRetryAttempt = min(provisioningRetryAttempt + 1, provisioningRetryDelays.count - 1)
         let previous = provisioningRetryWorkItem
         let work = DispatchWorkItem { [weak self] in
@@ -516,8 +621,9 @@ public final class AorusProxyManager {
             self.lock.lock()
             let current = self.provisioningRetryGeneration == retryGeneration
             if current { self.provisioningRetryWorkItem = nil }
+            let canRunNow = self.isPathSatisfied && !self.isInBackground
             self.lock.unlock()
-            guard current else { return }
+            guard current, canRunNow else { return }
             guard self.licenseAllowsReality else {
                 self.clearProvisioning(stopTunnel: true)
                 return
@@ -569,7 +675,7 @@ public final class AorusProxyManager {
     private func rankEndpoints(
         _ endpoints: [AorusRealityEndpoint],
         defendActive: Bool = true,
-        completion: @escaping ([AorusRealityEndpoint], [ATunnelDiagData.Server]) -> Void
+        completion: @escaping ([AorusRealityEndpoint], [ATunnelDiagData.Server], Bool) -> Void
     ) {
         let group = DispatchGroup()
         let resultsLock = NSLock()
@@ -581,10 +687,7 @@ public final class AorusProxyManager {
         for _ in endpoints {
             group.enter()
         }
-        // rankEndpoints is called from the provisioning response handler, which runs on a
-        // URLSession delegate thread. Waiting for probe slots there would hold one of that
-        // pool's threads for the length of the whole sweep and delay unrelated requests,
-        // including the licence check, so the waiting happens on our own queue.
+        // Waiting for probe slots runs on our own queue so URLSession delegate threads stay free.
         probeQueue.async {
             for endpoint in endpoints {
                 probeSlots.wait()
@@ -603,6 +706,7 @@ public final class AorusProxyManager {
             let now = Date()
             self.penalizedEndpoints = self.penalizedEndpoints.filter { $0.value > now }
             let penalties = self.penalizedEndpoints
+            let currentActive = self.activeEndpoint
             self.lock.unlock()
             let sorted = endpoints.sorted { left, right in
                 let leftPenalized = penalties[self.endpointKey(left)] != nil
@@ -620,15 +724,12 @@ public final class AorusProxyManager {
                 case (.none, .none): return left.priority < right.priority
                 }
             }
-            // Hysteresis. A working endpoint is kept unless the challenger is clearly and
-            // not marginally faster, because every switch restarts the core and drops the
-            // live MTProto session: trading a live connection for three milliseconds on
-            // paper is a bad deal, and probe noise alone would keep making it. A current
-            // endpoint that has stopped responding is not defended — that failover is
-            // immediate.
+            // Hysteresis: keep a healthy working endpoint unless a challenger beats it
+            // decisively across consecutive cycles. Hard failures ignore hysteresis immediately.
             let ranked: [AorusRealityEndpoint]
+            var didSwitchChallenger = false
             if defendActive,
-               let current = self.activeEndpointSnapshot(),
+               let current = currentActive,
                let currentMetrics = metricsByEndpoint[self.endpointKey(current)],
                let currentLatency = currentMetrics.latency,
                penalties[self.endpointKey(current)] == nil,
@@ -638,9 +739,6 @@ public final class AorusProxyManager {
                 let relativeGain = currentLatency > 0 ? absoluteGain / currentLatency : 0
                 let gainMs = Int((absoluteGain * 1000).rounded())
                 let clearlyBetter = absoluteGain >= 0.020 || relativeGain >= 0.15
-                // A margin on one cycle is a sample of a shared radio, not a property of
-                // the path. The challenger has to hold that margin across consecutive
-                // cycles before the live session is torn down for it.
                 self.lock.lock()
                 let streak = clearlyBetter ? (self.challengerStreak[self.endpointKey(challenger)] ?? 0) + 1 : 0
                 if !clearlyBetter {
@@ -660,6 +758,7 @@ public final class AorusProxyManager {
                     self.challengerStreak.removeAll(keepingCapacity: true)
                     self.lock.unlock()
                     ranked = sorted
+                    didSwitchChallenger = true
                 } else {
                     AorusRealityManager.shared.recordProxyEvent(
                         stage: "selection_kept",
@@ -677,17 +776,21 @@ public final class AorusProxyManager {
                 self.lock.unlock()
                 ranked = sorted
             }
+            let measuredNow = Date().timeIntervalSince1970
             let statuses = endpoints.sorted(by: { $0.priority < $1.priority }).map { endpoint in
                 let metrics = metricsByEndpoint[self.endpointKey(endpoint)] ?? AorusEndpointProbeMetrics(
                     latency: nil,
                     jitter: nil,
                     lossCount: 3
                 )
+                let isPenalized = penalties[self.endpointKey(endpoint)] != nil
+                let isActive = (currentActive == endpoint) && !isPenalized
+                let reachable = (metrics.latency != nil && !isPenalized) || isActive
                 return ATunnelDiagData.Server(
                     region: self.endpointLabel(endpoint),
                     endpointPriority: endpoint.priority,
-                    available: metrics.latency != nil,
-                    active: false,
+                    available: reachable,
+                    active: isActive,
                     latencyMs: metrics.latency.map { Int(($0 * 1000).rounded()) },
                     jitterMs: metrics.jitter.map { Int(($0 * 1000).rounded()) },
                     lossCount: metrics.lossCount,
@@ -695,7 +798,7 @@ public final class AorusProxyManager {
                     country: endpoint.country,
                     routeType: endpoint.routeType,
                     via: endpoint.via,
-                    measuredAt: metrics.latency != nil ? Date().timeIntervalSince1970 : nil
+                    measuredAt: measuredNow
                 )
             }
             for endpoint in endpoints.sorted(by: { $0.priority < $1.priority }) {
@@ -705,16 +808,11 @@ public final class AorusProxyManager {
                     available: available
                 )
             }
-            completion(ranked, statuses)
+            completion(ranked, statuses, didSwitchChallenger)
         }
     }
 
     /// Fingerprint of an endpoint identity, not the identity itself.
-    ///
-    /// The bridge that worked has to survive a launch to be of any use, which means writing
-    /// something to disk. Writing the dial target would put production infrastructure into a
-    /// preferences file that ends up in device backups, for no gain: a digest still matches
-    /// against the endpoints of a freshly signed profile, and on its own it names nothing.
     private func endpointDigest(_ endpoint: AorusRealityEndpoint) -> String {
         let salted = Data("aorus-reality-endpoint-v1\n\(endpoint.stableId)".utf8)
         return SHA256.hash(data: salted).prefix(8).map { String(format: "%02x", $0) }.joined()
@@ -752,23 +850,19 @@ public final class AorusProxyManager {
     }
 
     /// Cards for an order nothing has measured yet.
-    ///
-    /// `available` with no reading is the UI's "checking" state, which is the truth here.
-    /// Reporting unavailable would draw every bridge as down for the second before the first
-    /// sweep lands, on exactly the screen a user opens when they are worried about the tunnel.
     private func provisionalStatuses(_ endpoints: [AorusRealityEndpoint]) -> [ATunnelDiagData.Server] {
         lock.lock()
         let previous = statuses
+        let currentActive = activeEndpoint
         lock.unlock()
         return endpoints.sorted(by: { $0.priority < $1.priority }).map { endpoint in
-            let known = previous.first {
-                $0.id == endpoint.id && $0.endpointPriority == endpoint.priority
-            }
+            let known = previous.first { Self.statusMatches($0, endpoint: endpoint) }
+            let isActive = currentActive == endpoint
             return ATunnelDiagData.Server(
                 region: self.endpointLabel(endpoint),
                 endpointPriority: endpoint.priority,
-                available: true,
-                active: false,
+                available: known?.available ?? true,
+                active: isActive,
                 latencyMs: known?.latencyMs,
                 jitterMs: known?.jitterMs,
                 lossCount: known?.lossCount ?? 0,
@@ -781,30 +875,18 @@ public final class AorusProxyManager {
         }
     }
 
-    /// Measures an endpoint with a warm-up probe followed by several timed ones, run one
-    /// after another.
-    ///
-    /// The previous version fired every probe at once, which is where the implausible
-    /// readings came from: the first connection pays for DNS and route setup and the rest
-    /// ride on what it warmed, so the median described a path that had already been opened
-    /// rather than the cost of opening one. Running them in sequence and discarding the
-    /// first measures the same thing every time.
-    ///
-    /// A failed probe is recorded as a loss, never as zero — counting a timeout as 0 ms is
-    /// how a dead endpoint wins a ranking.
+    /// Measures an endpoint with a warm-up probe followed by timed sequential probes.
+    /// A failed probe is recorded as a loss, never as zero.
     private func probeEndpoint(
         _ endpoint: AorusRealityEndpoint,
-        sampleCount: Int = 4,
+        sampleCount: Int = 3,
         completion: @escaping (AorusEndpointProbeMetrics) -> Void
     ) {
         var samples: [TimeInterval] = []
         var failures = 0
 
         func runProbe(_ remaining: Int, isWarmUp: Bool) {
-            // Once a majority is arithmetically out of reach the endpoint is already
-            // unhealthy, and the remaining probes can only spend their full timeout to
-            // confirm it. On a blocked network that was the difference between a sweep of
-            // seconds and one of tens of seconds before the tunnel even started.
+            // Early exit once a majority is arithmetically impossible so dead servers fail fast.
             if !isWarmUp, failures * 2 >= sampleCount {
                 self.finishProbe(samples: samples, failures: failures, sampleCount: sampleCount, completion: completion)
                 return
@@ -814,7 +896,7 @@ public final class AorusProxyManager {
                 return
             }
             let probeNumber = isWarmUp ? 0 : sampleCount - remaining + 1
-            probeLatency(endpoint: endpoint, timeout: 1.2) { latency, family, error in
+            probeLatency(endpoint: endpoint, timeout: 2.0) { latency, family, error in
                 AorusRealityManager.shared.recordProxyEvent(
                     stage: "probe",
                     errorCode: error,
@@ -839,9 +921,6 @@ public final class AorusProxyManager {
     }
 
     /// Median of the successful probes, plus how many were lost.
-    ///
-    /// An endpoint is only reported as reachable when a majority of its probes came back;
-    /// one lucky response among three timeouts describes a path nobody can use.
     private func finishProbe(
         samples: [TimeInterval],
         failures: Int,
@@ -871,11 +950,6 @@ public final class AorusProxyManager {
         ))
     }
 
-    /// Address family the connection actually used, read from the established path.
-    ///
-    /// This is the evidence for NAT64: a hostname that resolves to v6 on a v6-only carrier
-    /// proves the synthesis happened, and an IPv4 literal that never connects there proves
-    /// it could not. Neither is inferable from the profile, so it has to be observed.
     private static func addressFamily(of connection: NWConnection) -> String {
         guard case let .hostPort(host, _)? = connection.currentPath?.remoteEndpoint else {
             return "unknown"
@@ -928,22 +1002,61 @@ public final class AorusProxyManager {
     private func scheduleRefresh() {
         lock.lock()
         let previous = refreshTimer
-        let delay = max(1, nextRefreshAt.timeIntervalSinceNow)
+        guard !isInBackground, isPathSatisfied else {
+            refreshTimer = nil
+            lock.unlock()
+            previous?.cancel()
+            return
+        }
+        let delay = max(5, nextRefreshAt.timeIntervalSinceNow)
         let timer = DispatchSource.makeTimerSource(queue: stateQueue)
         refreshTimer = timer
         lock.unlock()
         previous?.cancel()
         timer.schedule(deadline: .now() + delay, leeway: .seconds(2))
         timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let canRun = !self.isInBackground && self.isPathSatisfied
+            self.lock.unlock()
+            guard canRun, self.licenseAllowsReality, AorusHybridRoute.shared.allowsTunnelBringUp else { return }
             AorusRealityManager.shared.recordProxyEvent(stage: "refresh", detail: "reason=ttl")
-            self?.refresh(force: true)
+            self.refresh(force: true)
         }
         timer.resume()
     }
 
+    @objc private func onAppDidEnterBackground() {
+        lock.lock()
+        isInBackground = true
+        let timer = refreshTimer
+        refreshTimer = nil
+        let retry = provisioningRetryWorkItem
+        provisioningRetryWorkItem = nil
+        lock.unlock()
+        timer?.cancel()
+        retry?.cancel()
+    }
+
+    @objc private func onAppWillEnterForeground() {
+        lock.lock()
+        isInBackground = false
+        let hasValidProfile = profile?.isValid(for: DeviceFingerprint.deviceHash()) == true
+        let needsRefresh = !hasValidProfile || Date() >= nextRefreshAt
+        let pathUp = isPathSatisfied
+        lock.unlock()
+        guard licenseAllowsReality, AorusHybridRoute.shared.allowsTunnelBringUp, pathUp else { return }
+        if needsRefresh {
+            refresh(force: false)
+        } else {
+            scheduleRefresh()
+        }
+    }
+
     private func pathDidUpdate(_ path: NWPath) {
+        let satisfied = path.status == .satisfied
         let signature = [
-            path.status == .satisfied ? "up" : "down",
+            satisfied ? "up" : "down",
             path.usesInterfaceType(.wifi) ? "wifi" : "-",
             path.usesInterfaceType(.cellular) ? "cell" : "-",
             path.usesInterfaceType(.other) ? "other" : "-",
@@ -953,70 +1066,72 @@ public final class AorusProxyManager {
         let isFirstSignature = lastPathSignature == nil
         let changed = lastPathSignature != nil && lastPathSignature != signature
         lastPathSignature = signature
+        isPathSatisfied = satisfied
         if changed {
             penalizedEndpoints.removeAll(keepingCapacity: false)
             lastFailoverAt = .distantPast
         }
         let hasRoute = profile?.isValid(for: DeviceFingerprint.deviceHash()) == true
-        // A network that has just arrived is a fresh chance, not a continuation of the ladder
-        // the failures before it built. Leaving the attempt counter where it stood is how a
-        // client whose connectivity turned up thirty seconds late then waited another thirty
-        // for its turn to ask again.
-        if path.status == .satisfied, !hasRoute {
+        if satisfied, !hasRoute {
             provisioningRetryAttempt = 0
         }
+        let busy = inFlight
         lock.unlock()
-        // The first signature is usually the one launch is already acting on, so it is not
-        // worth a second sweep — unless that launch has no profile to show for it, which is
-        // exactly the cold start that raced its own network coming up.
-        let needsBootstrap = path.status == .satisfied && !hasRoute
+        // Never trigger a duplicate network_changed fetch when startup already has a fetch in flight.
+        let needsBootstrap = satisfied && !hasRoute && !busy
         guard changed || (isFirstSignature && needsBootstrap) else { return }
         resetMTProtoHealthGracePeriod()
 
         pathSettleWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self, path.status == .satisfied else { return }
-            if needsBootstrap {
+            guard let self, satisfied else { return }
+            if !changed {
                 self.lock.lock()
-                let busy = self.inFlight
+                let stillBusy = self.inFlight
                 let arrived = self.profile?.isValid(for: DeviceFingerprint.deviceHash()) == true
                 self.lock.unlock()
-                // Launch still has a request out, or it landed while this was waiting. Either
-                // way there is nothing here to rescue, and asking twice for one profile is
-                // load on the control plane for nothing.
-                guard !busy, !arrived else { return }
+                guard !stillBusy, !arrived else { return }
             }
-            // NETWORK CHANGED in the hybrid design: whether this network needs the tunnel is
-            // decided from scratch, and only a network that blocks Telegram gets one. The
-            // escalation below is what used to run here unconditionally.
             AorusHybridRoute.shared.networkDidChange()
         }
         pathSettleWork = work
         pathQueue.asyncAfter(deadline: .now() + pathSettleDelay, execute: work)
     }
 
-    @objc private func onForceProbeRequest() {
+    @objc private func onForceProbeRequest(_ note: Notification) {
+        let isManual = (note.userInfo?["manual"] as? Bool) == true
+        let now = Date()
         lock.lock()
-        let allowed = Date().timeIntervalSince(lastDiagnosticRefresh) >= diagnosticCooldown
-        if allowed { lastDiagnosticRefresh = Date() }
+        let cooldown = isManual ? manualDiagnosticCooldown : diagnosticCooldown
+        let lastRun = isManual ? lastManualDiagnosticRefresh : lastDiagnosticRefresh
+        let allowed = now.timeIntervalSince(lastRun) >= cooldown
+        if allowed {
+            if isManual {
+                lastManualDiagnosticRefresh = now
+                lastDiagnosticRefresh = now
+            } else {
+                lastDiagnosticRefresh = now
+            }
+        }
+        let hasValidProfile = profile?.isValid(for: DeviceFingerprint.deviceHash()) == true
+        let hasStatuses = !statuses.isEmpty
         lock.unlock()
+        guard licenseAllowsReality, AorusHybridRoute.shared.allowsTunnelBringUp else {
+            writeDiagnostics()
+            return
+        }
         guard allowed else {
             writeDiagnostics()
             return
         }
-        // On the direct route there is no endpoint set to re-measure; what the user is asking
-        // to refresh is the verdict itself.
-        if AorusHybridRoute.shared.allowsTunnelBringUp {
-            reprobeCurrentProfile()
+        if !hasValidProfile || !hasStatuses {
+            refresh(force: isManual)
         } else {
-            writeDiagnostics()
-            AorusHybridRoute.shared.evaluate(reason: "diagnostics_refresh", force: true)
+            reprobeCurrentProfile(reselectEndpoint: false)
         }
     }
 
-    /// Called by the route decision once direct has been ruled out: get a signed profile,
-    /// measure the signed endpoints, hand the order to the core. This is the "Получаем signed
-    /// profile → authenticated route race" leg, and it only ever runs behind that verdict.
+    /// Called by the route coordinator when ATunnel is enabled or network changed.
     func beginTunnelEscalation(reason: String) {
         AorusRealityManager.shared.recordProxyEvent(
             stage: "tunnel_escalation_started",
@@ -1025,17 +1140,13 @@ public final class AorusProxyManager {
         reprobeCurrentProfile()
     }
 
-    /// "Режим без VPN" was switched off. Everything of the tunnel goes: the client is stock
+    /// "Технология ATunnel" was switched off. Everything of the tunnel goes: the client is stock
     /// Telegram, on the user's own proxy settings, until they say otherwise.
     func bypassDidTurnOff() {
         clearProvisioning(stopTunnel: true)
     }
 
     /// Re-measures the signed endpoints and hands the result back to the core.
-    ///
-    /// `reselectEndpoint` is passed through to the core as "the endpoint running now is the
-    /// problem". Without it the core defends whatever is already carrying traffic, which is
-    /// right after a path change and wrong after a watchdog failover.
     private func reprobeCurrentProfile(reselectEndpoint: Bool = false) {
         guard licenseAllowsReality else {
             clearProvisioning(stopTunnel: true)
@@ -1045,14 +1156,17 @@ public final class AorusProxyManager {
         guard let currentProfile = profile,
               currentProfile.isValid(for: DeviceFingerprint.deviceHash()) else {
             lock.unlock()
-            refresh(force: true)
+            // Coalesced fetch: never cancels an already healthy in-flight startup fetch.
+            refresh(force: false)
             return
         }
         probeGeneration &+= 1
         let currentProbeGeneration = probeGeneration
+        isProbing = true
         lock.unlock()
+        writeDiagnostics()
 
-        rankEndpoints(currentProfile.validEndpoints) { [weak self] ranked, statuses in
+        rankEndpoints(currentProfile.validEndpoints) { [weak self] ranked, statuses, didSwitchChallenger in
             guard let self else { return }
             self.lock.lock()
             let stillCurrent = self.probeGeneration == currentProbeGeneration &&
@@ -1061,7 +1175,7 @@ public final class AorusProxyManager {
             if stillCurrent {
                 self.rankedEndpoints = ranked
                 self.statuses = statuses
-                self.activeEndpoint = nil
+                self.isProbing = false
             }
             self.lock.unlock()
             guard stillCurrent else { return }
@@ -1069,7 +1183,7 @@ public final class AorusProxyManager {
             AorusRealityManager.shared.apply(
                 profile: currentProfile,
                 rankedEndpoints: ranked,
-                reselectEndpoint: reselectEndpoint
+                reselectEndpoint: reselectEndpoint || didSwitchChallenger
             )
         }
     }
@@ -1092,6 +1206,11 @@ public final class AorusProxyManager {
     /// issue and a sustained handshake stall as endpoint failures.
     private func watchdogTick() {
         guard licenseAllowsReality else { return }
+        lock.lock()
+        let paused = isInBackground || !isPathSatisfied
+        lock.unlock()
+        guard !paused else { return }
+
         let defaults = UserDefaults.standard
         let now = Date()
         let nowTimestamp = now.timeIntervalSince1970
@@ -1122,10 +1241,6 @@ public final class AorusProxyManager {
             return
         }
 
-        // The engine has the final word on the direct route. A handshake to port 443 completes
-        // on plenty of networks that then drop the session, and this is that client: direct
-        // measured fine and did not carry Telegram. Hand the network to the tunnel, and reset
-        // the grace period first so the escalation is not judged by the stall that caused it.
         if AorusHybridRoute.shared.mode == .direct {
             resetMTProtoHealthGracePeriod()
             AorusHybridRoute.shared.directRouteDidStall()
@@ -1133,20 +1248,18 @@ public final class AorusProxyManager {
         }
 
         lock.lock()
-        guard let profile,
-              profile.isValid(for: DeviceFingerprint.deviceHash()),
-              now.timeIntervalSince(lastFailoverAt) >= failoverCooldown else {
+        guard now.timeIntervalSince(lastFailoverAt) >= failoverCooldown else {
             lock.unlock()
             return
         }
-        // Failing over needs somewhere to go and something to move off, and neither is
-        // guaranteed: a profile can sign a single bridge, and a tunnel that never came up has
-        // no active endpoint at all. That second case is precisely the client sitting on "no
-        // connection" — the one this watchdog exists for — and returning here left it there.
-        // Switching servers is something the client is allowed to do rather than something
-        // it always does. With it off there is still a stall to recover from, so the route
-        // is rebuilt below on the endpoint it was given — which is the difference between
-        // staying put and giving up.
+        guard let profile,
+              profile.isValid(for: DeviceFingerprint.deviceHash()) else {
+            lastFailoverAt = now
+            lock.unlock()
+            resetMTProtoHealthGracePeriod()
+            refresh(force: false)
+            return
+        }
         let canFailover = profile.validEndpoints.count > 1
             && activeEndpoint != nil
             && AorusConnectionPreferences.shared.autoSwitchEnabled
@@ -1158,14 +1271,18 @@ public final class AorusProxyManager {
 
         resetMTProtoHealthGracePeriod()
         guard canFailover else {
-            // Nothing to switch to, so rebuild the local path instead: the core re-proves the
-            // whole route and restarts itself when it cannot.
+            // Single server or auto-switch off: rebuild the local path cleanly so a wedged
+            // session recovers instead of staying stuck.
             AorusRealityManager.shared.recordProxyEvent(
                 stage: "watchdog_rebuild",
                 errorCode: "mtproto_unhealthy",
                 detail: "reason=no_alternate"
             )
-            AorusRealityManager.shared.ensureRunning()
+            if AorusRealityManager.shared.isReadyForAuthorizedTraffic {
+                AorusRealityManager.shared.rebuildRoute()
+            } else {
+                AorusRealityManager.shared.ensureRunning()
+            }
             return
         }
         AorusRealityManager.shared.recordProxyEvent(
@@ -1176,9 +1293,6 @@ public final class AorusProxyManager {
         reprobeCurrentProfile(reselectEndpoint: true)
     }
 
-    /// A server or path transition gets a fresh handshake window. Preserve the
-    /// current state for diagnostics, but never carry an old stall timestamp to the
-    /// newly selected signed endpoint.
     private func resetMTProtoHealthGracePeriod() {
         let defaults = UserDefaults.standard
         defaults.set(0, forKey: mtprotoUnhealthyKey)
@@ -1194,19 +1308,47 @@ public final class AorusProxyManager {
     }
 
     private func writeDiagnostics() {
+        let routeMode = AorusHybridRoute.shared.mode
+        let deviceHash = DeviceFingerprint.deviceHash()
         lock.lock()
         let currentStatuses = statuses
+        let probingNow = isProbing || inFlight
         let tunnelEnabled = activeEndpoint != nil &&
-            profile?.isValid(for: DeviceFingerprint.deviceHash()) == true
+            profile?.isValid(for: deviceHash) == true &&
+            routeMode == .tunnel
         lock.unlock()
         let diagnostics = ATunnelDiagData(
             servers: currentStatuses,
             callTunnel: tunnelEnabled,
-            updatedAt: Date().timeIntervalSince1970
+            updatedAt: Date().timeIntervalSince1970,
+            probing: probingNow,
+            routeMode: routeMode.rawValue
         )
         guard let data = try? JSONEncoder().encode(diagnostics),
               let text = String(data: data, encoding: .utf8) else { return }
         UserDefaults.standard.set(text, forKey: "aorusgram_atunnel_status")
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(
+                name: Notification.Name("aorusgram_atunnel_diagnostics_updated"),
+                object: nil
+            )
+        }
+    }
+
+    private static func statusMatches(_ server: ATunnelDiagData.Server, endpoint: AorusRealityEndpoint) -> Bool {
+        if let serverId = server.id, !serverId.isEmpty,
+           let endpointId = endpoint.id, !endpointId.isEmpty {
+            return serverId == endpointId
+        }
+        return server.endpointPriority == endpoint.priority
+    }
+
+    private static func parseRetryAfter(_ response: HTTPURLResponse) -> TimeInterval? {
+        guard let raw = response.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let seconds = TimeInterval(raw), seconds > 0 else {
+            return nil
+        }
+        return min(seconds, 600)
     }
 
     private func activeEndpointSnapshot() -> AorusRealityEndpoint? {
@@ -1234,8 +1376,9 @@ public final class AorusProxyManager {
         if let region = endpoint.region?.trimmingCharacters(in: .whitespacesAndNewlines), !region.isEmpty {
             return region.uppercased()
         }
-        // Profiles issued before the signed `region` field was introduced use the
-        // stable production priority order. Keep their original ATunnel country UI.
+        if let country = endpoint.country?.trimmingCharacters(in: .whitespacesAndNewlines), !country.isEmpty {
+            return country.uppercased()
+        }
         switch endpoint.priority {
         case 1: return "DE"
         case 2: return "FI"

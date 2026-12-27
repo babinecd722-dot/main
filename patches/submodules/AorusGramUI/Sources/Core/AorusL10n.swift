@@ -458,22 +458,21 @@ public struct AorusL10n {
     // MARK: Connection settings (the AorusGram block on Telegram's Proxy screen)
     public var connectionSettings: String { t("Настройки соединения", "Connection settings") } // AORUS-CONN
     public var connectionHeader: String { t("ПРОКСИ AORUSGRAM", "AORUSGRAM PROXY") } // AORUS-CONN
-    public var connectionBypass: String { t("Режим без VPN", "No-VPN mode") } // AORUS-CONN
-    public var connectionStableCalls: String { t("Стабильные звонки", "Stable calls") } // AORUS-CONN
+    public var connectionBypass: String { t("Технология ATunnel", "ATunnel Technology") } // AORUS-CONN
     public var connectionConnecting: String { t("соединение", "connecting") } // AORUS-CONN
     public var connectionConnected: String { t("подключено", "connected") } // AORUS-CONN
     public var connectionSuspended: String { t("приостановлен", "suspended") } // AORUS-CONN
-    // Not "приостановлен": nothing stood the user's own lane down, its servers simply did not
+    // Not "приостановлен": nothing stood the lane down, its servers simply did not
     // answer. The row said "соединение" for as long as the switch was on, which after a whole
-    // subscription has failed describes nothing at all.
+    // list has failed describes nothing at all.
     public var connectionUnreachable: String { t("нет соединения", "no connection") } // AORUS-CONN
     public var connectionSupportLink: String { t("напишите в поддержку", "contact support") } // AORUS-CONN
     // One string with the link inside it, because that is how the sentence reads; the block finds
     // the link by searching for connectionSupportLink in it.
     public var connectionFooter: String {
         t(
-            "Включайте при сбоях в соединении. Если Режим без VPN завис в статусе \"Соединение\", попробуйте включить его еще раз или напишите в поддержку. Это безопасно. Архитектура и шифрование Telegram защищают ваши данные.",
-            "Turn these on if your connection fails. If No-VPN mode is stuck at \"Connecting\", try turning it on again or contact support. It is safe. Telegram's architecture and encryption protect your data."
+            "Обеспечивает стабильную работу трафика и звонков без VPN. Если Технология ATunnel зависла в статусе \"Соединение\", попробуйте включить её ещё раз или напишите в поддержку. Это безопасно. Архитектура и шифрование Telegram защищают ваши данные.",
+            "Keeps Telegram traffic and calls working reliably without a VPN. If ATunnel Technology is stuck at \"Connecting\", try turning it on again or contact support. It is safe. Telegram's architecture and encryption protect your data."
         )
     } // AORUS-CONN
 

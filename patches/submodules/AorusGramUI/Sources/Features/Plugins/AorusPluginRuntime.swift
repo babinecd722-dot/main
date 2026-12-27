@@ -1774,10 +1774,8 @@ private final class AorusPluginTelegramHost: AorusPluginHostServices {
             return
         }
         switch key {
-        case "enabled":
-            AorusConnectionPreferences.shared.setBypassEnabled(value)
-        case "stableCalls":
-            AorusConnectionPreferences.shared.setStableCallsEnabled(value)
+        case "enabled", "stableCalls":
+            aorusConnectionSetBypassEnabled(value)
         default:
             completion(.failure(AorusPluginRequestError("Unsupported proxy preference")))
             return

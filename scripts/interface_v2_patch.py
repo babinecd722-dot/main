@@ -8511,12 +8511,10 @@ _PROXY_ORDER_SWIFT = '''    /// Ordering by one number per case instead of a swi
                 return 0
             case .aorusBypass:
                 return 1
-            case .aorusStableCalls:
-                return 2
             case .aorusDiagnostics:
-                return 3
+                return 2
             case .aorusInfo:
-                return 4
+                return 3
             case let .aorusUserVPN(_, row):
                 // Every new block sorts by the row's own index, offset to sit between the saved
                 // proxies and the three rows upstream keeps at the bottom -- which is where the
@@ -8742,7 +8740,6 @@ def _patch_proxy_connection_section(tg: Path) -> None:
         "    // built without one, and the block is then left out rather than drawn half-working.\n"
         "    let aorusContext: AccountContext?\n"
         "    let aorusToggleBypass: (Bool) -> Void\n"
-        "    let aorusToggleStableCalls: (Bool) -> Void\n"
         "    let aorusOpenDiagnostics: () -> Void\n"
         "    let aorusOpenSupport: () -> Void\n"
         "    // The user's own VLESS configurations. Three closures and no more: everything that is\n"
@@ -8758,7 +8755,7 @@ def _patch_proxy_connection_section(tg: Path) -> None:
         "toggleUseForCalls: @escaping (Bool) -> Void, shareProxyList: @escaping () -> Void) {\n",
         "toggleUseForCalls: @escaping (Bool) -> Void, shareProxyList: @escaping () -> Void, "
         "aorusContext: AccountContext?, aorusToggleBypass: @escaping (Bool) -> Void, "
-        "aorusToggleStableCalls: @escaping (Bool) -> Void, aorusOpenDiagnostics: @escaping () -> Void, "
+        "aorusOpenDiagnostics: @escaping () -> Void, "
         "aorusOpenSupport: @escaping () -> Void, "
         "aorusPresent: @escaping (ViewController) -> Void, "
         "aorusOpenUserVPNConfig: @escaping (String) -> Void, "
@@ -8771,7 +8768,6 @@ def _patch_proxy_connection_section(tg: Path) -> None:
         "        self.shareProxyList = shareProxyList\n"
         "        self.aorusContext = aorusContext\n"
         "        self.aorusToggleBypass = aorusToggleBypass\n"
-        "        self.aorusToggleStableCalls = aorusToggleStableCalls\n"
         "        self.aorusOpenDiagnostics = aorusOpenDiagnostics\n"
         "        self.aorusOpenSupport = aorusOpenSupport\n"
         "        self.aorusPresent = aorusPresent\n"
@@ -8802,7 +8798,6 @@ def _patch_proxy_connection_section(tg: Path) -> None:
         "private enum ProxySettingsControllerEntry: ItemListNodeEntry {\n"
         "    case aorusHeader(PresentationTheme, String)\n"
         "    case aorusBypass(PresentationTheme, String, String?, AorusConnectionIndicator, Bool)\n"
-        "    case aorusStableCalls(PresentationTheme, String, Bool)\n"
         "    case aorusDiagnostics(PresentationTheme, String)\n"
         "    case aorusInfo(PresentationTheme, String, String)\n"
         "    // One case for both new blocks: what the rows are, in what order and what a tap does\n"
@@ -8816,7 +8811,7 @@ def _patch_proxy_connection_section(tg: Path) -> None:
         text,
         "            case .enabled:\n"
         "                return ProxySettingsControllerSection.enabled.rawValue\n",
-        "            case .aorusHeader, .aorusBypass, .aorusStableCalls, .aorusDiagnostics, .aorusInfo:\n"
+        "            case .aorusHeader, .aorusBypass, .aorusDiagnostics, .aorusInfo:\n"
         "                return ProxySettingsControllerSection.aorusConnection.rawValue\n"
         "            case let .aorusUserVPN(_, row):\n"
         "                switch row.section {\n"
@@ -8846,8 +8841,6 @@ def _patch_proxy_connection_section(tg: Path) -> None:
         "                return .index(20)\n"
         "            case .aorusBypass:\n"
         "                return .index(21)\n"
-        "            case .aorusStableCalls:\n"
-        "                return .index(22)\n"
         "            case .aorusDiagnostics:\n"
         "                return .index(24)\n"
         "            case .aorusInfo:\n"
@@ -8877,13 +8870,6 @@ def _patch_proxy_connection_section(tg: Path) -> None:
         "                if case let .aorusBypass(rhsTheme, rhsText, rhsStatus, rhsIndicator, rhsValue) = rhs, "
         "lhsTheme === rhsTheme, lhsText == rhsText, lhsStatus == rhsStatus, "
         "lhsIndicator == rhsIndicator, lhsValue == rhsValue {\n"
-        "                    return true\n"
-        "                } else {\n"
-        "                    return false\n"
-        "                }\n"
-        "            case let .aorusStableCalls(lhsTheme, lhsText, lhsValue):\n"
-        "                if case let .aorusStableCalls(rhsTheme, rhsText, rhsValue) = rhs, "
-        "lhsTheme === rhsTheme, lhsText == rhsText, lhsValue == rhsValue {\n"
         "                    return true\n"
         "                } else {\n"
         "                    return false\n"
@@ -8931,12 +8917,6 @@ def _patch_proxy_connection_section(tg: Path) -> None:
         "                return aorusConnectionSwitchItem(presentationData: presentationData, title: text, "
         "statusText: status, indicator: indicator, value: value, sectionId: self.section, updated: { value in\n"
         "                    arguments.aorusToggleBypass(value)\n"
-        "                })\n"
-        "            case let .aorusStableCalls(_, text, value):\n"
-        "                return aorusConnectionSwitchItem(presentationData: presentationData, title: text, "
-        "statusText: nil, indicator: AorusConnectionIndicator.none, value: value, sectionId: self.section, "
-        "updated: { value in\n"
-        "                    arguments.aorusToggleStableCalls(value)\n"
         "                })\n"
         "            case let .aorusDiagnostics(_, text):\n"
         "                return aorusConnectionDiagnosticsItem(presentationData: presentationData, title: text, "
@@ -8996,14 +8976,12 @@ def _patch_proxy_connection_section(tg: Path) -> None:
         "            case .connected:\n"
         "                status = l10n.connectionConnected\n"
         "            case .suspended:\n"
-        "                status = l10n.connectionSuspended\n"
+        "                status = aorusState.isUnavailable ? l10n.connectionUnreachable : l10n.connectionSuspended\n"
         "        }\n"
         "        entries.append(.aorusHeader(theme, l10n.connectionHeader))\n"
         "        entries.append(.aorusBypass(theme, l10n.connectionBypass, status, indicator, "
         "aorusState.bypassEnabled))\n"
-        "        entries.append(.aorusStableCalls(theme, l10n.connectionStableCalls, "
-        "aorusState.stableCallsEnabled))\n"
-        "        // The tunnel's diagnostics, in the same block as the two switches they explain.\n"
+        "        // The tunnel's diagnostics, right under the unified ATunnel switch.\n"
         "        entries.append(.aorusDiagnostics(theme, l10n.proxyDiagnostics))\n"
         "        entries.append(.aorusInfo(theme, l10n.connectionFooter, l10n.connectionSupportLink))\n"
         "        // The configuration blocks. They sort themselves under the saved proxies, so\n"
@@ -9037,8 +9015,6 @@ def _patch_proxy_connection_section(tg: Path) -> None:
         "       shareProxyListImpl?()\n"
         "    }, aorusContext: context, aorusToggleBypass: { value in\n"
         "        aorusConnectionSetBypassEnabled(value)\n"
-        "    }, aorusToggleStableCalls: { value in\n"
-        "        aorusConnectionSetStableCallsEnabled(value)\n"
         "    }, aorusOpenDiagnostics: {\n"
         "        aorusOpenDiagnosticsImpl?()\n"
         "    }, aorusOpenSupport: {\n"

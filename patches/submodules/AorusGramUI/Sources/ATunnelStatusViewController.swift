@@ -1,4 +1,5 @@
 import AorusFeatureAccess
+import AorusGram
 import Foundation
 import UIKit
 import TelegramPresentationData
@@ -13,7 +14,7 @@ import Display
 /// Kept in step with AorusProxyManager.latencyTTL, which stamps the readings.
 private let aorusLatencyTTL: TimeInterval = 90
 
-private struct ATunnelServerEntry: Codable {
+private struct ATunnelServerEntry: Codable, Equatable {
     let region: String
     let available: Bool
     let active: Bool
@@ -29,15 +30,47 @@ private struct ATunnelServerEntry: Codable {
     let measuredAt: Double?
 }
 
-private struct ATunnelDiag: Codable {
+private struct ATunnelDiag: Codable, Equatable {
     let servers: [ATunnelServerEntry]
     let callTunnel: Bool
     let updatedAt: Double
+    let probing: Bool?
+    let routeMode: String?
 }
 
 private struct ATunnelProcessBoundState {
     let required: Bool
     let ready: Bool
+}
+
+private func aorusLocalizedATunnelRegion(_ region: String) -> String {
+    let r = region.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if r == "de" || r.contains("germ") || r.contains("герм") || r.contains("frankfurt") || r.contains("франкф") {
+        return aorusL("Германия", "Germany")
+    }
+    if r == "fi" || r.contains("finl") || r.contains("финл") || r.contains("helsinki") || r.contains("хелс") {
+        return aorusL("Финляндия", "Finland")
+    }
+    if r == "nl" || r.contains("neth") || r.contains("нидерл") || r.contains("amsterdam") {
+        return aorusL("Нидерланды", "Netherlands")
+    }
+    if r == "us" || r.contains("usa") || r.contains("сша") {
+        return aorusL("США", "USA")
+    }
+    return region
+}
+
+private func aorusLocalizedATunnelServerName(_ server: ATunnelServerEntry) -> String {
+    let base = aorusLocalizedATunnelRegion(server.country ?? server.region)
+    let routeType = server.routeType?.lowercased()
+    guard (routeType == "bridge" || routeType == "relay"),
+          let via = server.via?.lowercased(), !via.isEmpty else {
+        return base
+    }
+    if via == "moscow" {
+        return String(format: aorusL("%@ через Москву", "%@ via Moscow"), base)
+    }
+    return base
 }
 
 // MARK: - Duck animation (TGS)
@@ -145,6 +178,9 @@ private struct ATunnelPalette {
 // MARK: - Flag view (drawn stripes, no emoji)
 
 private final class FlagView: UIView {
+    private var horizontalStripes: [UIView] = []
+    private var verticalStripes: [UIView] = []
+
     init(regionCode: String, outline: UIColor? = nil) {
         super.init(frame: .zero)
         layer.cornerRadius = 3
@@ -154,66 +190,129 @@ private final class FlagView: UIView {
             layer.borderWidth = 1.0 / UIScreen.main.scale
             layer.borderColor = outline.cgColor
         }
-        setupStripes(for: regionCode.uppercased())
+        setupStripes(for: regionCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased())
     }
     required init?(coder: NSCoder) { fatalError() }
 
     private func setupStripes(for code: String) {
-        switch code {
-        case "DE", "GERMANY", "ГЕРМАНИЯ":
-            // Black / Red / Gold horizontal
-            addStripe(UIColor(white: 0.07, alpha: 1), at: 0)
-            addStripe(UIColor(red: 0.84, green: 0.00, blue: 0.12, alpha: 1), at: 1)
-            addStripe(UIColor(red: 1.00, green: 0.80, blue: 0.00, alpha: 1), at: 2)
-        case "FI", "FINLAND", "ФИНЛЯНДИЯ":
-            // White + blue cross
-            backgroundColor = .white
-            let hBar = UIView()
-            hBar.backgroundColor = UIColor(red: 0.00, green: 0.20, blue: 0.60, alpha: 1)
-            hBar.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(hBar)
-            let vBar = UIView()
-            vBar.backgroundColor = UIColor(red: 0.00, green: 0.20, blue: 0.60, alpha: 1)
-            vBar.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(vBar)
-            NSLayoutConstraint.activate([
-                hBar.leadingAnchor.constraint(equalTo: leadingAnchor),
-                hBar.trailingAnchor.constraint(equalTo: trailingAnchor),
-                hBar.centerYAnchor.constraint(equalTo: centerYAnchor),
-                hBar.heightAnchor.constraint(equalTo: heightAnchor, multiplier: 0.33),
-                vBar.topAnchor.constraint(equalTo: topAnchor),
-                vBar.bottomAnchor.constraint(equalTo: bottomAnchor),
-                vBar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-                vBar.widthAnchor.constraint(equalTo: heightAnchor, multiplier: 0.33),
+        if code == "DE" || code.contains("GERM") || code.contains("ГЕРМ") || code.contains("FRANKF") {
+            addHorizontalStripes([
+                UIColor(white: 0.07, alpha: 1),
+                UIColor(red: 0.84, green: 0.00, blue: 0.12, alpha: 1),
+                UIColor(red: 1.00, green: 0.80, blue: 0.00, alpha: 1),
             ])
-        default:
-            backgroundColor = UIColor(white: 0.3, alpha: 1)
+        } else if code == "FI" || code.contains("FINL") || code.contains("ФИНЛ") || code.contains("HELS") {
+            addCrossFlag(background: .white, cross: UIColor(red: 0.00, green: 0.20, blue: 0.60, alpha: 1))
+        } else if code == "SE" || code.contains("SWED") || code.contains("ШВЕЦ") {
+            addCrossFlag(
+                background: UIColor(red: 0.00, green: 0.42, blue: 0.65, alpha: 1),
+                cross: UIColor(red: 0.99, green: 0.80, blue: 0.00, alpha: 1)
+            )
+        } else if code == "NL" || code.contains("NETH") || code.contains("НИДЕРЛ") || code.contains("AMSTER") {
+            addHorizontalStripes([
+                UIColor(red: 0.68, green: 0.11, blue: 0.16, alpha: 1),
+                .white,
+                UIColor(red: 0.13, green: 0.27, blue: 0.55, alpha: 1),
+            ])
+        } else if code == "FR" || code.contains("FRAN") || code.contains("ФРАНЦ") {
+            addVerticalStripes([
+                UIColor(red: 0.00, green: 0.14, blue: 0.58, alpha: 1),
+                .white,
+                UIColor(red: 0.93, green: 0.16, blue: 0.22, alpha: 1),
+            ])
+        } else if code == "RU" || code.contains("RUSS") || code.contains("РОСС") || code.contains("MOSC") {
+            addHorizontalStripes([
+                .white,
+                UIColor(red: 0.00, green: 0.22, blue: 0.65, alpha: 1),
+                UIColor(red: 0.84, green: 0.17, blue: 0.12, alpha: 1),
+            ])
+        } else if code == "AT" || code.contains("AUST") || code.contains("АВСТР") {
+            addHorizontalStripes([
+                UIColor(red: 0.93, green: 0.16, blue: 0.22, alpha: 1),
+                .white,
+                UIColor(red: 0.93, green: 0.16, blue: 0.22, alpha: 1),
+            ])
+        } else if code == "PL" || code.contains("POLA") || code.contains("ПОЛЬШ") {
+            addHorizontalStripes([
+                .white,
+                UIColor(red: 0.86, green: 0.08, blue: 0.24, alpha: 1),
+            ])
+        } else if code == "UA" || code.contains("UKRA") || code.contains("УКРА") {
+            addHorizontalStripes([
+                UIColor(red: 0.00, green: 0.34, blue: 0.72, alpha: 1),
+                UIColor(red: 1.00, green: 0.84, blue: 0.00, alpha: 1),
+            ])
+        } else {
+            backgroundColor = UIColor(white: 0.22, alpha: 1)
+            let globe = UIImageView(image: UIImage(
+                systemName: "globe.europe.africa.fill",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+            ))
+            globe.tintColor = UIColor(white: 0.85, alpha: 1)
+            globe.contentMode = .scaleAspectFit
+            globe.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(globe)
+            NSLayoutConstraint.activate([
+                globe.centerXAnchor.constraint(equalTo: centerXAnchor),
+                globe.centerYAnchor.constraint(equalTo: centerYAnchor),
+                globe.widthAnchor.constraint(equalToConstant: 16),
+                globe.heightAnchor.constraint(equalToConstant: 16),
+            ])
         }
     }
 
-    private func addStripe(_ color: UIColor, at index: Int) {
-        let stripe = UIView()
-        stripe.backgroundColor = color
-        stripe.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stripe)
+    private func addHorizontalStripes(_ colors: [UIColor]) {
+        for color in colors {
+            let stripe = UIView()
+            stripe.backgroundColor = color
+            addSubview(stripe)
+            horizontalStripes.append(stripe)
+        }
+    }
+
+    private func addVerticalStripes(_ colors: [UIColor]) {
+        for color in colors {
+            let stripe = UIView()
+            stripe.backgroundColor = color
+            addSubview(stripe)
+            verticalStripes.append(stripe)
+        }
+    }
+
+    private func addCrossFlag(background: UIColor, cross: UIColor) {
+        backgroundColor = background
+        let hBar = UIView()
+        hBar.backgroundColor = cross
+        hBar.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(hBar)
+        let vBar = UIView()
+        vBar.backgroundColor = cross
+        vBar.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(vBar)
         NSLayoutConstraint.activate([
-            stripe.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stripe.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stripe.topAnchor.constraint(equalTo: topAnchor,
-                constant: CGFloat(index) * (bounds.height > 0 ? bounds.height / 3 : 10)),
-            stripe.heightAnchor.constraint(equalTo: heightAnchor, multiplier: 1.0 / 3.0),
+            hBar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            hBar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            hBar.centerYAnchor.constraint(equalTo: centerYAnchor),
+            hBar.heightAnchor.constraint(equalTo: heightAnchor, multiplier: 0.30),
+            vBar.topAnchor.constraint(equalTo: topAnchor),
+            vBar.bottomAnchor.constraint(equalTo: bottomAnchor),
+            vBar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            vBar.widthAnchor.constraint(equalTo: heightAnchor, multiplier: 0.30),
         ])
     }
 
-    // Stripes need height at layout time — redraw after bounds are set
     override func layoutSubviews() {
         super.layoutSubviews()
-        // For DE stripes: reframe them by thirds
-        let stripes = subviews.filter { $0.backgroundColor != .white }
-        if stripes.count == 3 {
-            let h = bounds.height / 3
-            for (i, s) in stripes.enumerated() {
-                s.frame = CGRect(x: 0, y: CGFloat(i) * h, width: bounds.width, height: h)
+        if !horizontalStripes.isEmpty {
+            let h = bounds.height / CGFloat(horizontalStripes.count)
+            for (i, s) in horizontalStripes.enumerated() {
+                s.frame = CGRect(x: 0, y: CGFloat(i) * h, width: bounds.width, height: h + 0.5)
+            }
+        }
+        if !verticalStripes.isEmpty {
+            let w = bounds.width / CGFloat(verticalStripes.count)
+            for (i, s) in verticalStripes.enumerated() {
+                s.frame = CGRect(x: CGFloat(i) * w, y: 0, width: w + 0.5, height: bounds.height)
             }
         }
     }
@@ -678,7 +777,12 @@ final class ATunnelStatusViewController: UIViewController {
     private let diagButton   = UIButton(type: .system)
 
     private var diag: ATunnelDiag?
+    private var lastRenderedServers: [ATunnelServerEntry]?
+    private var lastRenderedBypassEnabled: Bool?
+    private var lastRenderedRouteMode: AorusRouteMode?
+    private var lastRenderedProbing: Bool?
     private var refreshTimer: Foundation.Timer?
+    private var observers: [NSObjectProtocol] = []
     private var serverCardViews: [UIView] = []
     private var didPlayEntrance = false
 
@@ -696,6 +800,15 @@ final class ATunnelStatusViewController: UIViewController {
                 self.applyTheme()
             }
         })
+    }
+
+    deinit {
+        stopRefreshTimer()
+        let center = NotificationCenter.default
+        for observer in observers {
+            center.removeObserver(observer)
+        }
+        observers.removeAll()
     }
 
     /// The page in another theme. The servers are drawn again from what is known about them,
@@ -716,8 +829,7 @@ final class ATunnelStatusViewController: UIViewController {
         callCard.backgroundColor = palette.card
         callTitleLabel.textColor = palette.primaryText
         updatedLabel.textColor = palette.footerText
-        buildServerCards()
-        applyData()
+        refreshUI(forceRebuild: true)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -735,13 +847,28 @@ final class ATunnelStatusViewController: UIViewController {
         setupServerSection()
         setupCallSection()
         setupFooter()
-        loadData()
-        buildServerCards()
-        applyData()
+        installObservers()
+        refreshUI(forceRebuild: true)
+    }
+
+    private func installObservers() {
+        let center = NotificationCenter.default
+        let names: [Notification.Name] = [
+            Notification.Name("aorusgram_atunnel_diagnostics_updated"),
+            Notification.Name("aorusgram_proxy_config_updated"),
+            AorusHybridRoute.didChangeNotification,
+            AorusConnectionPreferences.didChangeNotification
+        ]
+        observers = names.map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.refreshUI(forceRebuild: false)
+            }
+        }
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        refreshUI(forceRebuild: false)
         guard !didPlayEntrance else { return }
         let animatable: [UIView] = [duckView, titleLabel, subtitleLabel, serversSectionLabel,
                                     serverCardsStack, callsSectionLabel, callCard, updatedLabel]
@@ -749,7 +876,7 @@ final class ATunnelStatusViewController: UIViewController {
             $0.alpha = 0
             $0.transform = CGAffineTransform(translationX: 0, y: 20)
         }
-        // diagButton starts hidden; entrance only reveals it if it was already shown
+        // diagButton starts hidden only when ATunnel is off; entrance reveals it if shown
         if !diagButton.isHidden {
             diagButton.alpha = 0
             diagButton.transform = CGAffineTransform(translationX: 0, y: 20)
@@ -759,6 +886,7 @@ final class ATunnelStatusViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         startRefreshTimer()
+        requestProbeIfNeeded()
         guard !didPlayEntrance else { return }
         didPlayEntrance = true
 
@@ -990,15 +1118,166 @@ final class ATunnelStatusViewController: UIViewController {
         diag = try? JSONDecoder().decode(ATunnelDiag.self, from: d)
     }
 
+    private func refreshUI(forceRebuild: Bool) {
+        loadData()
+        let currentServers = diag?.servers ?? []
+        let bypassEnabled = AorusConnectionPreferences.shared.bypassEnabled
+        let routeMode = AorusHybridRoute.shared.mode
+        let probing = diag?.probing ?? false
+        let needsRebuild = forceRebuild
+            || lastRenderedServers != currentServers
+            || lastRenderedBypassEnabled != bypassEnabled
+            || lastRenderedRouteMode != routeMode
+            || lastRenderedProbing != probing
+        if needsRebuild {
+            lastRenderedServers = currentServers
+            lastRenderedBypassEnabled = bypassEnabled
+            lastRenderedRouteMode = routeMode
+            lastRenderedProbing = probing
+            buildServerCards()
+        }
+        applyData()
+    }
+
+    private func requestProbeIfNeeded() {
+        guard AorusConnectionPreferences.shared.bypassEnabled else { return }
+        let servers = diag?.servers ?? []
+        let now = Date().timeIntervalSince1970
+        let staleOrEmpty = servers.isEmpty || servers.contains { server in
+            guard let measuredAt = server.measuredAt else { return true }
+            return now - measuredAt > aorusLatencyTTL
+        }
+        guard staleOrEmpty else { return }
+        NotificationCenter.default.post(
+            name: NSNotification.Name("aorusgram_request_probe"),
+            object: nil,
+            userInfo: ["manual": false]
+        )
+    }
+
     private func buildServerCards() {
         serverCardsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         serverCardViews.removeAll()
-        guard let servers = diag?.servers else { return }
+        let bypassEnabled = AorusConnectionPreferences.shared.bypassEnabled
+        guard bypassEnabled else {
+            let card = makeStatusCard(
+                iconName: "power.circle",
+                iconColor: palette.inactive,
+                showSpinner: false,
+                title: aorusL("Технология ATunnel выключена", "ATunnel Technology is disabled"),
+                subtitle: aorusL("Включите её в настройках соединения.", "Enable it in Connection Settings.")
+            )
+            serverCardsStack.addArrangedSubview(card)
+            serverCardViews.append(card)
+            return
+        }
+        let servers = diag?.servers ?? []
+        if servers.isEmpty {
+            let routeMode = AorusHybridRoute.shared.mode
+            let isLoading = (diag?.probing == true) || routeMode == .escalating || routeMode == .unknown
+            let card: UIView
+            if isLoading {
+                card = makeStatusCard(
+                    iconName: nil,
+                    iconColor: purple,
+                    showSpinner: true,
+                    title: aorusL("Получение серверов…", "Fetching servers…"),
+                    subtitle: aorusL("Проверка и восстановление ATunnel", "Checking and restoring ATunnel")
+                )
+            } else {
+                card = makeStatusCard(
+                    iconName: "exclamationmark.triangle.fill",
+                    iconColor: .systemOrange,
+                    showSpinner: false,
+                    title: aorusL("Серверы не загружены", "Servers not loaded"),
+                    subtitle: aorusL("Проверьте интернет или запустите диагностику.", "Check your internet or run diagnostics.")
+                )
+            }
+            serverCardsStack.addArrangedSubview(card)
+            serverCardViews.append(card)
+            return
+        }
         for server in servers {
             let card = makeServerCard(for: server)
             serverCardsStack.addArrangedSubview(card)
             serverCardViews.append(card)
         }
+    }
+
+    private func makeStatusCard(
+        iconName: String?,
+        iconColor: UIColor,
+        showSpinner: Bool,
+        title: String,
+        subtitle: String
+    ) -> UIView {
+        let card = UIView()
+        card.backgroundColor = palette.card
+        card.layer.cornerRadius = 16
+        card.layer.cornerCurve = .continuous
+
+        let leadingContainer = UIView()
+        leadingContainer.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(leadingContainer)
+
+        if showSpinner {
+            let spinner = UIActivityIndicatorView(style: .medium)
+            spinner.color = iconColor
+            spinner.startAnimating()
+            spinner.translatesAutoresizingMaskIntoConstraints = false
+            leadingContainer.addSubview(spinner)
+            NSLayoutConstraint.activate([
+                spinner.centerXAnchor.constraint(equalTo: leadingContainer.centerXAnchor),
+                spinner.centerYAnchor.constraint(equalTo: leadingContainer.centerYAnchor),
+            ])
+        } else if let iconName {
+            let cfg = UIImage.SymbolConfiguration(pointSize: 22, weight: .medium)
+            let icon = UIImageView(image: UIImage(systemName: iconName, withConfiguration: cfg))
+            icon.tintColor = iconColor
+            icon.contentMode = .scaleAspectFit
+            icon.translatesAutoresizingMaskIntoConstraints = false
+            leadingContainer.addSubview(icon)
+            NSLayoutConstraint.activate([
+                icon.centerXAnchor.constraint(equalTo: leadingContainer.centerXAnchor),
+                icon.centerYAnchor.constraint(equalTo: leadingContainer.centerYAnchor),
+                icon.widthAnchor.constraint(equalToConstant: 26),
+                icon.heightAnchor.constraint(equalToConstant: 26),
+            ])
+        }
+
+        let titleLbl = UILabel()
+        titleLbl.text = title
+        titleLbl.font = Font.semibold(15.0)
+        titleLbl.textColor = palette.primaryText
+        titleLbl.numberOfLines = 2
+        titleLbl.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(titleLbl)
+
+        let subtitleLbl = UILabel()
+        subtitleLbl.text = subtitle
+        subtitleLbl.font = Font.regular(13.0)
+        subtitleLbl.textColor = palette.detailText
+        subtitleLbl.numberOfLines = 3
+        subtitleLbl.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(subtitleLbl)
+
+        NSLayoutConstraint.activate([
+            leadingContainer.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
+            leadingContainer.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+            leadingContainer.widthAnchor.constraint(equalToConstant: 28),
+            leadingContainer.heightAnchor.constraint(equalToConstant: 28),
+
+            titleLbl.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
+            titleLbl.leadingAnchor.constraint(equalTo: leadingContainer.trailingAnchor, constant: 12),
+            titleLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
+
+            subtitleLbl.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 4),
+            subtitleLbl.leadingAnchor.constraint(equalTo: titleLbl.leadingAnchor),
+            subtitleLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
+            subtitleLbl.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
+        ])
+
+        return card
     }
 
     private func applyData() {
@@ -1008,7 +1287,10 @@ final class ATunnelStatusViewController: UIViewController {
     }
 
     private func applyCallCard() {
-        let on = diag?.callTunnel ?? false
+        let on = (diag?.callTunnel == true)
+            || (AorusConnectionPreferences.shared.bypassEnabled
+                && AorusHybridRoute.shared.mode == .tunnel
+                && AorusLocalSOCKS.port != nil)
         let cfg = UIImage.SymbolConfiguration(pointSize: 22, weight: .medium)
         if on {
             callPhoneIcon.tintColor = purple
@@ -1022,8 +1304,11 @@ final class ATunnelStatusViewController: UIViewController {
     }
 
     private func applyUpdatedLabel() {
-        guard let d = diag else { updatedLabel.text = aorusL("Обновлено: —", "Updated: —"); return }
-        let e = Date().timeIntervalSince1970 - d.updatedAt
+        guard let d = diag, d.updatedAt > 0 else {
+            updatedLabel.text = aorusL("Обновлено: —", "Updated: —")
+            return
+        }
+        let e = max(0, Date().timeIntervalSince1970 - d.updatedAt)
         let t: String
         if e < 10       { t = aorusL("только что", "just now") }
         else if e < 60  { t = aorusL("%@с назад", "%@s ago").replacingOccurrences(of: "%@", with: "\(Int(e))") }
@@ -1032,10 +1317,10 @@ final class ATunnelStatusViewController: UIViewController {
     }
 
     private func applyDiagButton() {
-        let anyDown = diag?.servers.contains(where: { !$0.available }) ?? false
+        let showButton = AorusConnectionPreferences.shared.bypassEnabled
         let wasHidden = diagButton.isHidden
-        diagButton.isHidden = !anyDown
-        if wasHidden && anyDown {
+        diagButton.isHidden = !showButton
+        if wasHidden && showButton {
             diagButton.alpha = 0
             UIView.animate(withDuration: 0.35) { self.diagButton.alpha = 1 }
         }
@@ -1055,7 +1340,7 @@ final class ATunnelStatusViewController: UIViewController {
 
         // Region full name
         let regionLabel = UILabel()
-        regionLabel.text = localizedServerName(server)
+        regionLabel.text = aorusLocalizedATunnelServerName(server)
         regionLabel.font = Font.semibold(16.0)
         regionLabel.textColor = palette.primaryText
         regionLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -1080,11 +1365,12 @@ final class ATunnelStatusViewController: UIViewController {
             guard let measuredAt = server.measuredAt else { return server.latencyMs != nil }
             return Date().timeIntervalSince1970 - measuredAt <= aorusLatencyTTL
         }()
-        if server.available, let lat = server.latencyMs, let jit = server.jitterMs, latencyIsFresh {
+        if server.available, let lat = server.latencyMs, latencyIsFresh {
             detail.textColor = palette.detailText
             let ms  = aorusL("мс", "ms")
             let jw  = aorusL("джиттер", "jitter")
-            detail.text = "⚡ \(Int(lat)) \(ms) · \(jw) \(Int(jit)) \(ms)"
+            let jit = Int(server.jitterMs ?? 0)
+            detail.text = "⚡ \(Int(lat)) \(ms) · \(jw) \(jit) \(ms)"
         } else if server.available {
             detail.textColor = palette.detailText
             detail.text = aorusL("Проверка…", "Checking…")
@@ -1141,8 +1427,9 @@ final class ATunnelStatusViewController: UIViewController {
             label.text = aorusL("НЕДОСТУПЕН", "DOWN")
             label.textColor = .systemRed
         } else {
-            // available but not primary — no badge
-            return UIView()
+            dot.backgroundColor = purple
+            label.text = aorusL("ДОСТУПЕН", "READY")
+            label.textColor = purple
         }
 
         let container = UIView()
@@ -1160,47 +1447,12 @@ final class ATunnelStatusViewController: UIViewController {
         return container
     }
 
-    // Map server region code → localized display name
-    /// Card title built from the control plane's own identity.
-    ///
-    /// The country supplies the name and the flag, the route supplies the suffix, so a
-    /// bridged route reads as the same country reached a different way and keeps that
-    /// country's flag. Naming from priority or address would re-label the cards the moment
-    /// routes are re-provisioned.
-    private func localizedServerName(_ server: ATunnelServerEntry) -> String {
-        let base = localizedRegion(server.country ?? server.region)
-        guard server.routeType?.lowercased() == "bridge",
-              let via = server.via?.lowercased(), !via.isEmpty else {
-            return base
-        }
-        if via == "moscow" {
-            return String(format: aorusL("%@ через Москву", "%@ via Moscow"), base)
-        }
-        return base
-    }
-
-    private func localizedRegion(_ region: String) -> String {
-        let r = region.lowercased()
-        if r == "de" || r.contains("germ") || r.contains("герм") || r.contains("frankfurt") || r.contains("франкф") {
-            return aorusL("Германия", "Germany")
-        }
-        if r == "fi" || r.contains("finl") || r.contains("финл") || r.contains("helsinki") || r.contains("хелс") {
-            return aorusL("Финляндия", "Finland")
-        }
-        if r == "nl" || r.contains("neth") || r.contains("нидерл") { return aorusL("Нидерланды", "Netherlands") }
-        if r == "us" || r.contains("usa")  || r.contains("сша")    { return aorusL("США", "USA") }
-        // Capitalise unknown codes as-is
-        return region
-    }
-
     // MARK: - Timer
 
     private func startRefreshTimer() {
         stopRefreshTimer()
         refreshTimer = Foundation.Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
-            self?.loadData()
-            self?.applyUpdatedLabel()
-            self?.applyDiagButton()
+            self?.refreshUI(forceRebuild: false)
         }
     }
 
@@ -1212,9 +1464,7 @@ final class ATunnelStatusViewController: UIViewController {
         diagButton.isEnabled = false
         let vc = ATunnelDiagnosticsViewController(theme: theme, isRu: isRu)
         vc.onDismiss = { [weak self] in
-            self?.loadData()
-            self?.buildServerCards()
-            self?.applyData()
+            self?.refreshUI(forceRebuild: true)
             self?.diagButton.isEnabled = true
         }
         if let sheet = vc.sheetPresentationController {
@@ -1398,17 +1648,23 @@ private final class ATunnelDiagnosticsViewController: UIViewController {
         snapshotActiveRegion = currentActiveRegion()
         snapshotUpdatedAt    = currentUpdatedAt()
         stepRows[kStepAnalyze].setState(.running)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             guard let self = self else { return }
-            self.stepRows[self.kStepAnalyze].setState(self.snapshotUpdatedAt > 0 ? .ok : .warn)
+            let hasInitialServers = !(self.parsedDiag()?.servers.isEmpty ?? true)
+            self.stepRows[self.kStepAnalyze].setState(hasInitialServers ? .ok : .warn)
             self.stepRows[self.kStepScan].setState(.running)
-            NotificationCenter.default.post(name: NSNotification.Name("aorusgram_request_probe"), object: nil)
+            NotificationCenter.default.post(
+                name: NSNotification.Name("aorusgram_request_probe"),
+                object: nil,
+                userInfo: ["manual": true]
+            )
             self.startPolling()
         }
     }
 
     private func startPolling() {
         pollElapsed = 0
+        pollTimer?.invalidate()
         pollTimer = Foundation.Timer.scheduledTimer(withTimeInterval: pollInterval, repeats: true) { [weak self] _ in
             self?.pollTick()
         }
@@ -1416,25 +1672,40 @@ private final class ATunnelDiagnosticsViewController: UIViewController {
 
     private func pollTick() {
         pollElapsed += pollInterval
-        let newAt = currentUpdatedAt()
-        if newAt > snapshotUpdatedAt + 0.5 { pollTimer?.invalidate(); onProbeFinished(); return }
-        if pollElapsed >= pollTimeout       { pollTimer?.invalidate(); onProbeFinished() }
+        let current = parsedDiag()
+        let isStillProbing = current?.probing == true
+        let newAt = current?.updatedAt ?? 0
+        // Wait for the probe to actually finish rather than exiting on an intermediate
+        // provisional write while probing is still in flight.
+        if !isStillProbing && newAt > snapshotUpdatedAt + 0.1 && pollElapsed >= 0.8 {
+            pollTimer?.invalidate()
+            pollTimer = nil
+            onProbeFinished()
+            return
+        }
+        if pollElapsed >= max(pollTimeout, 15.0) {
+            pollTimer?.invalidate()
+            pollTimer = nil
+            onProbeFinished()
+        }
     }
 
     private func onProbeFinished() {
-        stepRows[kStepScan].setState(.ok)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+        let diagNow = parsedDiag()
+        let hasServers = !(diagNow?.servers.isEmpty ?? true)
+        stepRows[kStepScan].setState(hasServers ? .ok : .fail)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
             guard let self = self else { return }
             self.stepRows[self.kStepSelect].setState(.running)
             let newActive = self.currentActiveRegion()
             let serversDown = self.currentServersDown()
             let tunnelBlocked = self.currentTunnelBlocked()
             let connectionFailed = serversDown || tunnelBlocked
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
                 guard let self = self else { return }
                 self.stepRows[self.kStepSelect].setState(serversDown ? .fail : .ok)
                 self.stepRows[self.kStepApply].setState(.running)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                     guard let self = self else { return }
                     self.stepRows[self.kStepApply].setState(connectionFailed ? .fail : .ok)
                     self.showResult(
@@ -1488,12 +1759,36 @@ private final class ATunnelDiagnosticsViewController: UIViewController {
               let d = s.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(ATunnelDiag.self, from: d)
     }
-    private func currentActiveRegion() -> String? { parsedDiag()?.servers.first(where: { $0.active })?.region }
-    private func currentUpdatedAt() -> Double      { parsedDiag()?.updatedAt ?? 0 }
-    private func currentServersDown() -> Bool      { parsedDiag()?.servers.allSatisfy { !$0.available } ?? true }
+
+    private func currentActiveRegion() -> String? {
+        guard let servers = parsedDiag()?.servers else { return nil }
+        if let active = servers.first(where: { $0.active }) {
+            return aorusLocalizedATunnelServerName(active)
+        }
+        if AorusLocalSOCKS.port != nil, let available = servers.first(where: { $0.available }) {
+            return aorusLocalizedATunnelServerName(available)
+        }
+        return nil
+    }
+
+    private func currentUpdatedAt() -> Double { parsedDiag()?.updatedAt ?? 0 }
+
+    private func currentServersDown() -> Bool {
+        guard let servers = parsedDiag()?.servers, !servers.isEmpty else {
+            return true
+        }
+        return !servers.contains(where: { $0.available })
+    }
+
     private func currentTunnelBlocked() -> Bool {
         let state = processBoundTunnelState()
-        return state.required && !state.ready
+        if state.required && !state.ready {
+            return true
+        }
+        // If servers responded to TCP probes but no local SOCKS inbound is serving yet,
+        // the protected REALITY route is not established.
+        let hasAvailable = parsedDiag()?.servers.contains(where: { $0.available }) ?? false
+        return hasAvailable && !state.ready
     }
 
     private func processBoundTunnelState() -> ATunnelProcessBoundState {

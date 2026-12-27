@@ -6,15 +6,28 @@ struct AorusRealityCredential: Decodable, Equatable {
     let uuid: String
     let flow: String
 
+    enum CodingKeys: String, CodingKey {
+        case uuid, flow
+    }
+
+    init(uuid: String, flow: String) {
+        self.uuid = uuid.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.flow = flow.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let rawUUID = try container.decode(String.self, forKey: .uuid)
+        let rawFlow = try container.decodeIfPresent(String.self, forKey: .flow) ?? ""
+        self.init(uuid: rawUUID, flow: rawFlow)
+    }
+
     var isValid: Bool {
         guard let value = UUID(uuidString: uuid),
-              value.uuidString.lowercased() == uuid.lowercased(),
-              flow == "xtls-rprx-vision" else {
+              value.uuidString.lowercased() == uuid else {
             return false
         }
-        let canonical = value.uuidString.lowercased()
-        let versionIndex = canonical.index(canonical.startIndex, offsetBy: 14)
-        return canonical[versionIndex] == "4"
+        return flow.isEmpty || flow == "xtls-rprx-vision" || flow == "xtls-rprx-vision-udp443"
     }
 }
 
@@ -23,6 +36,10 @@ struct AorusRealityCredential: Decodable, Equatable {
 /// recognising one of them — the alternative is shipping a new build for every such move.
 private let aorusAllowedFingerprints: Set<String> = [
     "chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random", "randomized"
+]
+
+private let aorusAllowedRealityNetworks: Set<String> = [
+    "tcp", "raw", "xhttp", "grpc"
 ]
 
 struct AorusRealityEndpoint: Decodable, Equatable {
@@ -41,14 +58,92 @@ struct AorusRealityEndpoint: Decodable, Equatable {
     let country: String?
     let routeType: String?
     let via: String?
+    /// Optional transport network (`tcp`, `raw`, `xhttp`, `grpc`). Defaults to `tcp`.
+    let network: String?
 
     enum CodingKeys: String, CodingKey {
-        case address, port, region, priority, fingerprint, id, country, via
+        case address, port, region, priority, fingerprint, id, country, via, network
         case serverName = "server_name"
         case publicKey = "public_key"
         case shortId = "short_id"
         case spiderX = "spider_x"
         case routeType = "route_type"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let rawAddress = try container.decode(String.self, forKey: .address)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // Strip optional IPv6 brackets `[::1]` so Xray and NWEndpoint receive a bare host.
+        if rawAddress.hasPrefix("["), rawAddress.hasSuffix("]"), rawAddress.count > 2 {
+            self.address = String(rawAddress.dropFirst().dropLast())
+        } else {
+            self.address = rawAddress
+        }
+        if let intPort = try? container.decode(Int.self, forKey: .port) {
+            self.port = intPort
+        } else if let stringPort = try? container.decode(String.self, forKey: .port),
+                  let parsed = Int(stringPort.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            self.port = parsed
+        } else {
+            self.port = 0
+        }
+        let rawRegion = try container.decodeIfPresent(String.self, forKey: .region)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.region = (rawRegion?.isEmpty == false) ? rawRegion : nil
+
+        self.serverName = try container.decode(String.self, forKey: .serverName)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+
+        // Repair standard base64 (+, /, =) into Xray's unpadded base64url form.
+        let rawKey = try container.decode(String.self, forKey: .publicKey)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        self.publicKey = rawKey
+
+        let rawShortId = try container.decodeIfPresent(String.self, forKey: .shortId) ?? ""
+        self.shortId = rawShortId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        let rawSpiderX = (try container.decodeIfPresent(String.self, forKey: .spiderX) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.spiderX = rawSpiderX.isEmpty ? "/" : rawSpiderX
+
+        let rawFingerprint = (try container.decodeIfPresent(String.self, forKey: .fingerprint) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        self.fingerprint = rawFingerprint.isEmpty ? "chrome" : rawFingerprint
+
+        self.priority = try container.decodeIfPresent(Int.self, forKey: .priority) ?? 1
+
+        let rawId = try container.decodeIfPresent(String.self, forKey: .id)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.id = (rawId?.isEmpty == false) ? rawId : nil
+
+        let rawCountry = try container.decodeIfPresent(String.self, forKey: .country)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.country = (rawCountry?.isEmpty == false) ? rawCountry : nil
+
+        let rawRouteType = try container.decodeIfPresent(String.self, forKey: .routeType)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.routeType = (rawRouteType?.isEmpty == false) ? rawRouteType : nil
+
+        let rawVia = try container.decodeIfPresent(String.self, forKey: .via)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.via = (rawVia?.isEmpty == false) ? rawVia : nil
+
+        let rawNetwork = try container.decodeIfPresent(String.self, forKey: .network)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        self.network = (rawNetwork?.isEmpty == false) ? rawNetwork : nil
+    }
+
+    /// Transport network passed to Xray (`raw` is mapped to `tcp` for maximum core compatibility).
+    var effectiveNetwork: String {
+        guard let network else { return "tcp" }
+        return network == "raw" ? "tcp" : network
     }
 
     /// Human-readable reason this endpoint was dropped, or nil when it is usable.
@@ -59,21 +154,30 @@ struct AorusRealityEndpoint: Decodable, Equatable {
     var invalidReason: String? {
         let normalizedAddress = address.lowercased()
         if address.isEmpty || address.count > 255 { return "address_length" }
-        if normalizedAddress == "0.0.0.0" || normalizedAddress == "::" || normalizedAddress == "::0" { return "address_unspecified" }
+        guard normalizedAddress != "0.0.0.0",
+              normalizedAddress != "::",
+              normalizedAddress != "::0" else {
+            return "address_unspecified"
+        }
         if aorusIsLoopbackProxyHost(normalizedAddress) { return "address_loopback" }
         if !(1 ... 65_535).contains(port) { return "port_range" }
-        if !(1 ... 100).contains(priority) { return "priority_range" }
-        if !(40 ... 64).contains(publicKey.count) || !publicKey.utf8.allSatisfy(Self.isBase64URLByte) { return "public_key" }
+        if !(0 ... 1000).contains(priority) { return "priority_range" }
+        // X25519 public key is 32 bytes = 43 characters of unpadded base64url.
+        if publicKey.count != 43 || !publicKey.utf8.allSatisfy(Self.isBase64URLByte) { return "public_key" }
         if shortId.count > 16 || !shortId.count.isMultiple(of: 2) { return "short_id_length" }
-        if shortId != shortId.lowercased() || !shortId.allSatisfy({ $0.isHexDigit }) { return "short_id_charset" }
+        if !shortId.allSatisfy({ $0.isASCII && $0.isHexDigit }) { return "short_id_charset" }
         if !Self.isValidHostname(serverName) { return "server_name" }
-        if !spiderX.hasPrefix("/") || spiderX.count > 128 { return "spider_x" }
+        if !spiderX.hasPrefix("/") || spiderX.count > 128 || spiderX.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) {
+            return "spider_x"
+        }
         if !aorusAllowedFingerprints.contains(fingerprint) { return "fingerprint" }
-        if let region, region.isEmpty || region.count > 32 || !region.utf8.allSatisfy({ byte in
-            (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x5a) ||
-            (byte >= 0x61 && byte <= 0x7a) || byte == 0x20 || byte == 0x2d
-        }) { return "region_charset" }
-        // Accepts both an IPv4 literal and a DNS hostname: the control plane now issues
+        if let network, !aorusAllowedRealityNetworks.contains(network) { return "network" }
+        // `region` is a display label only and never enters Xray config; allow localized names
+        // (such as "Германия") while blocking control characters and unbounded strings.
+        if let region, region.count > 64 || region.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) {
+            return "region_charset"
+        }
+        // Accepts both an IPv4/IPv6 literal and a DNS hostname: the control plane issues
         // hostnames so the dial target can move without a client release, and NAT64 networks
         // need a name to synthesise from.
         if !address.utf8.allSatisfy({ byte in
@@ -92,42 +196,10 @@ struct AorusRealityEndpoint: Decodable, Equatable {
         return "\(address):\(port)"
     }
 
-    private var legacyIsValid: Bool {
-        let normalizedAddress = address.lowercased()
-        guard !address.isEmpty, address.count <= 255,
-              normalizedAddress != "0.0.0.0",
-              normalizedAddress != "::",
-              normalizedAddress != "::0",
-              !aorusIsLoopbackProxyHost(normalizedAddress),
-              (1 ... 65_535).contains(port),
-              (1 ... 100).contains(priority),
-              (40 ... 64).contains(publicKey.count),
-              publicKey.utf8.allSatisfy(Self.isBase64URLByte),
-              shortId.count <= 16, shortId.count.isMultiple(of: 2),
-              shortId == shortId.lowercased(),
-              shortId.allSatisfy({ $0.isHexDigit }),
-              Self.isValidHostname(serverName),
-              spiderX.hasPrefix("/"), spiderX.count <= 128,
-              fingerprint == "chrome" else {
-            return false
-        }
-        if let region {
-            guard !region.isEmpty, region.count <= 32,
-                  region.utf8.allSatisfy({ byte in
-                      (byte >= 0x30 && byte <= 0x39) ||
-                      (byte >= 0x41 && byte <= 0x5a) ||
-                      (byte >= 0x61 && byte <= 0x7a) ||
-                      byte == 0x20 || byte == 0x2d
-                  }) else {
-                return false
-            }
-        }
-        return address.utf8.allSatisfy { byte in
-            (byte >= 0x30 && byte <= 0x39) ||
-            (byte >= 0x41 && byte <= 0x5a) ||
-            (byte >= 0x61 && byte <= 0x7a) ||
-            byte == 0x2d || byte == 0x2e || byte == 0x3a
-        }
+    /// Deduplication key covering every wire-level parameter so two distinct routes on the same
+    /// host:port (e.g. different SNI or fingerprint) can coexist while exact duplicates collapse.
+    var wireKey: String {
+        return "\(address.lowercased()):\(port)|\(serverName)|\(publicKey)|\(shortId)|\(fingerprint)|\(effectiveNetwork)"
     }
 
     private static func isBase64URLByte(_ byte: UInt8) -> Bool {
@@ -164,9 +236,16 @@ struct AorusRealityProfile: Decodable, Equatable {
     let credential: AorusRealityCredential
     let endpoints: [AorusRealityEndpoint]
 
-    /// The endpoints that survived validation, in the order the control plane sent them.
+    /// The endpoints that survived validation, deduplicated by wire configuration in control-plane order.
     var validEndpoints: [AorusRealityEndpoint] {
-        return endpoints.filter { $0.isValid }
+        var seen = Set<String>()
+        var result: [AorusRealityEndpoint] = []
+        for endpoint in endpoints where endpoint.isValid {
+            if seen.insert(endpoint.wireKey).inserted {
+                result.append(endpoint)
+            }
+        }
+        return result
     }
 
     /// Why each rejected endpoint was rejected, for the diagnostic log.
@@ -185,26 +264,32 @@ struct AorusRealityProfile: Decodable, Equatable {
         case activeUntil = "active_until"
     }
 
-    func isValid(for expectedDeviceHash: String, now: Int64 = Int64(Date().timeIntervalSince1970)) -> Bool {
-        guard schema == 1,
-              deviceHash == expectedDeviceHash,
-              deviceHash.count == 64,
-              deviceHash == deviceHash.lowercased(),
-              deviceHash.allSatisfy({ $0.isHexDigit }),
-              issuedAt <= now + 300,
-              expiresAt > now,
-              activeUntil >= expiresAt,
-              credential.isValid,
-              (1 ... 8).contains(endpoints.count),
-              // One malformed endpoint used to reject the whole profile, which turned a
-              // single server-side typo into a client with no servers at all. Now the bad
-              // ones are dropped and the rest still connect.
-              !validEndpoints.isEmpty else {
-            return false
+    func validationFailureReason(
+        for expectedDeviceHash: String,
+        now: Int64 = Int64(Date().timeIntervalSince1970)
+    ) -> String? {
+        if schema != 1 { return "profile_schema_\(schema)" }
+        let normalizedExpected = expectedDeviceHash.lowercased()
+        let normalizedDevice = deviceHash.lowercased()
+        if normalizedDevice != normalizedExpected || normalizedDevice.count != 64 || !normalizedDevice.allSatisfy({ $0.isASCII && $0.isHexDigit }) {
+            return "device_hash_mismatch"
         }
-        let dialTargets = validEndpoints.map { "\($0.address):\($0.port)" }
-        return Set(dialTargets).count == validEndpoints.count &&
-            Set(validEndpoints.map(\.priority)).count == validEndpoints.count
+        if issuedAt > now + 300 { return "issued_in_future" }
+        if expiresAt <= now { return "profile_expired" }
+        if activeUntil < expiresAt { return "active_until_before_expiry" }
+        if !credential.isValid { return "credential_invalid" }
+        if !(1 ... 32).contains(endpoints.count) { return "endpoints_count_\(endpoints.count)" }
+        if validEndpoints.isEmpty {
+            if let firstRejected = rejectedEndpoints.first {
+                return "endpoint_\(firstRejected.reason)"
+            }
+            return "no_valid_endpoints"
+        }
+        return nil
+    }
+
+    func isValid(for expectedDeviceHash: String, now: Int64 = Int64(Date().timeIntervalSince1970)) -> Bool {
+        return validationFailureReason(for: expectedDeviceHash, now: now) == nil
     }
 }
 
@@ -216,6 +301,11 @@ struct AorusRealityEnvelope: Decodable {
 }
 
 enum AorusRealityEnvelopeVerifier {
+    enum DecodeResult {
+        case success(AorusRealityProfile)
+        case failure(String)
+    }
+
     // requestNonce is the Worker's nonce for its signed request to License API.
     // The client request nonce is independently verified inside the P-256 device
     // proof before License API issues this device-bound payload.
@@ -223,30 +313,56 @@ enum AorusRealityEnvelopeVerifier {
         _ envelope: AorusRealityEnvelope,
         expectedDeviceHash: String
     ) -> AorusRealityProfile? {
-        guard envelope.timestamp.utf8.count <= 16,
-              let timestamp = Int64(envelope.timestamp), timestamp > 0,
-              abs(Date().timeIntervalSince1970 - Double(timestamp)) <= 300,
-              envelope.requestNonce.count == 32,
-              envelope.requestNonce == envelope.requestNonce.lowercased(),
-              envelope.requestNonce.allSatisfy({ $0.isHexDigit }),
-              envelope.payload.utf8.count <= 87_384,
-              let payload = Data(aorusBase64URL: envelope.payload),
-              payload.count <= 65_536,
-              envelope.signature.utf8.count == 128,
-              let signature = Data(aorusHex: envelope.signature), signature.count == 64,
-              let keyData = Data(aorusHex: SubscriptionConfig.responseSigningPublicKeyHex), keyData.count == 32,
-              let key = try? Curve25519.Signing.PublicKey(rawRepresentation: keyData) else {
+        switch decodeResult(envelope, expectedDeviceHash: expectedDeviceHash) {
+        case let .success(profile):
+            return profile
+        case .failure:
             return nil
+        }
+    }
+
+    static func decodeResult(
+        _ envelope: AorusRealityEnvelope,
+        expectedDeviceHash: String
+    ) -> DecodeResult {
+        guard envelope.timestamp.utf8.count <= 16,
+              let timestamp = Int64(envelope.timestamp), timestamp > 0 else {
+            return .failure("envelope_timestamp_invalid")
+        }
+        guard abs(Date().timeIntervalSince1970 - Double(timestamp)) <= 300 else {
+            return .failure("envelope_timestamp_skew")
+        }
+        guard envelope.requestNonce.count == 32,
+              envelope.requestNonce == envelope.requestNonce.lowercased(),
+              envelope.requestNonce.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
+            return .failure("envelope_nonce_invalid")
+        }
+        guard envelope.payload.utf8.count <= 87_384,
+              let payload = Data(aorusBase64URL: envelope.payload),
+              payload.count <= 65_536 else {
+            return .failure("envelope_payload_invalid")
+        }
+        guard envelope.signature.utf8.count == 128,
+              let signature = Data(aorusHex: envelope.signature), signature.count == 64 else {
+            return .failure("envelope_signature_format")
+        }
+        guard let keyData = Data(aorusHex: SubscriptionConfig.responseSigningPublicKeyHex), keyData.count == 32,
+              let key = try? Curve25519.Signing.PublicKey(rawRepresentation: keyData) else {
+            return .failure("envelope_key_invalid")
         }
 
         let digest = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
         let message = Data("\(envelope.timestamp)\n\(envelope.requestNonce)\n\(digest)".utf8)
-        guard key.isValidSignature(signature, for: message),
-              let profile = try? JSONDecoder().decode(AorusRealityProfile.self, from: payload),
-              profile.isValid(for: expectedDeviceHash) else {
-            return nil
+        guard key.isValidSignature(signature, for: message) else {
+            return .failure("envelope_signature_invalid")
         }
-        return profile
+        guard let profile = try? JSONDecoder().decode(AorusRealityProfile.self, from: payload) else {
+            return .failure("profile_json_decode_failed")
+        }
+        if let reason = profile.validationFailureReason(for: expectedDeviceHash) {
+            return .failure(reason)
+        }
+        return .success(profile)
     }
 }
 

@@ -43,10 +43,15 @@ public final class AorusConnectionPreferences {
     private static let defaults = Stored(bypass: true, stableCalls: true, autoSwitch: true)
 
     private init() {
-        // Both default to on: that is the behaviour every existing install already has, and a
-        // fresh install has nothing to migrate.
+        // Технология ATunnel defaults to on: both Telegram traffic and calls are carried over
+        // ATunnel when enabled. Existing Keychain records that previously had `stableCalls` turned
+        // off separately are normalized to match `bypass` so no user is stranded with calls off.
         switch Self.readKeychain() {
-        case let .found(loaded):
+        case var .found(loaded):
+            if loaded.stableCalls != loaded.bypass {
+                loaded.stableCalls = loaded.bypass
+                Self.writeKeychain(loaded)
+            }
             self.cached = loaded
             Self.writeMirror(loaded)
         case .missing:
@@ -66,19 +71,19 @@ public final class AorusConnectionPreferences {
         }
     }
 
-    /// "Режим без VPN": the master switch for the built-in bypass. Off means the client never
-    /// starts its own tunnel and behaves exactly like stock Telegram.
+    /// "Технология ATunnel": the single master switch for ATunnel traffic and call routing.
+    /// Off means the client never starts its own tunnel and behaves like stock Telegram.
     public var bypassEnabled: Bool {
         self.lock.lock()
         defer { self.lock.unlock() }
         return self.cached.bypass
     }
 
-    /// "Стабильные звонки": carry call media over the tunnel. Off means calls connect natively.
+    /// Unified with "Технология ATunnel": call media follows the master ATunnel switch.
     public var stableCallsEnabled: Bool {
         self.lock.lock()
         defer { self.lock.unlock() }
-        return self.cached.stableCalls
+        return self.cached.bypass
     }
 
     /// Whether the client may move itself onto a different server when the one it is on
@@ -90,11 +95,14 @@ public final class AorusConnectionPreferences {
     }
 
     public func setBypassEnabled(_ value: Bool) {
-        self.update { stored in stored.bypass = value }
+        self.update { stored in
+            stored.bypass = value
+            stored.stableCalls = value
+        }
     }
 
     public func setStableCallsEnabled(_ value: Bool) {
-        self.update { stored in stored.stableCalls = value }
+        self.setBypassEnabled(value)
     }
 
     public func setAutoSwitchEnabled(_ value: Bool) {
@@ -104,7 +112,7 @@ public final class AorusConnectionPreferences {
     /// Reads the switches again from the keychain, which a settings load has just replaced, and
     /// puts them in force: the mirror is rewritten and the change announced as any other.
     func reloadFromStorage() {
-        let loaded: Stored
+        var loaded: Stored
         switch Self.readKeychain() {
         case let .found(value):
             loaded = value
@@ -114,6 +122,7 @@ public final class AorusConnectionPreferences {
             // Still locked: what is in force stays.
             return
         }
+        loaded.stableCalls = loaded.bypass
         self.lock.lock()
         let changed = loaded != self.cached
         self.cached = loaded
@@ -129,6 +138,7 @@ public final class AorusConnectionPreferences {
         self.lock.lock()
         var updated = self.cached
         transform(&updated)
+        updated.stableCalls = updated.bypass
         let changed = updated != self.cached
         if changed {
             self.cached = updated
@@ -175,9 +185,8 @@ public final class AorusConnectionPreferences {
     /// The switches as the mirror last recorded them, when it has.
     private static func mirrorState() -> Stored? {
         guard let store = UserDefaults(suiteName: suiteName),
-              let bypass = store.object(forKey: bypassMirrorKey) as? Bool,
-              let stableCalls = store.object(forKey: stableCallsMirrorKey) as? Bool else { return nil }
-        return Stored(bypass: bypass, stableCalls: stableCalls, autoSwitch: nil)
+              let bypass = store.object(forKey: bypassMirrorKey) as? Bool else { return nil }
+        return Stored(bypass: bypass, stableCalls: bypass, autoSwitch: nil)
     }
 
     private static func writeKeychain(_ value: Stored) {
@@ -197,6 +206,6 @@ public final class AorusConnectionPreferences {
     private static func writeMirror(_ value: Stored) {
         guard let store = UserDefaults(suiteName: suiteName) else { return }
         store.set(value.bypass, forKey: bypassMirrorKey)
-        store.set(value.stableCalls, forKey: stableCallsMirrorKey)
+        store.set(value.bypass, forKey: stableCallsMirrorKey)
     }
 }

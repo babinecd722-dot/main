@@ -47,7 +47,8 @@ public struct AorusConnectionSectionState: Equatable {
     }
 
     /// A switch that is off has no status at all: there is nothing being connected. On, the row
-    /// reports which of the three things the hybrid layer settled on.
+    /// reports the live ATunnel state: connected once a server is proven, connecting while bringing
+    /// up, or suspended/cross when no server is reachable.
     public var bypassIndicator: AorusConnectionIndicator {
         guard self.bypassEnabled else {
             return .none
@@ -55,21 +56,21 @@ public struct AorusConnectionSectionState: Equatable {
         switch self.routeMode {
         case .tunnel:
             return .connected
-        case .direct:
-            // Telegram reaches its datacentres unaided. Carrying it through the tunnel anyway
-            // would be a second one, so the layer stood the tunnel down on purpose.
+        case .direct, .unavailable:
             return .suspended
-        case .unknown, .escalating, .unavailable:
-            // The direct probe, the endpoint race and a ladder that ran out are one wait from the
-            // row's point of view, and it ends when traffic has a route.
+        case .unknown, .escalating:
             return .connecting
         }
     }
+
+    public var isUnavailable: Bool {
+        return self.routeMode == .unavailable
+    }
 }
 
-/// The block's state, re-emitted whenever a switch or the route changes.
+/// The block's state, re-emitted whenever the switch or the route changes.
 ///
-/// Three sources: the switches themselves, the route decision, and the endpoint publication that
+/// Three sources: the switch itself, the route decision, and the endpoint publication that
 /// the diagnostics screen already listens for. The last one is not strictly needed — the route
 /// posts its own change — but an endpoint arriving is the moment the wait ends, and reading the
 /// route again there costs nothing and closes any gap between the two notifications.
@@ -104,7 +105,7 @@ public func aorusConnectionSectionState() -> Signal<AorusConnectionSectionState,
     |> distinctUntilChanged
 }
 
-/// "Режим без VPN" was moved. The preference is the durable part; the forced re-evaluation is
+/// "Технология ATunnel" was moved. The preference is the durable part; the forced re-evaluation is
 /// what makes the row answer immediately instead of at the next network change.
 ///
 /// The preference change alone would reach the route through its own observer, but that observer
@@ -114,7 +115,7 @@ public func aorusConnectionSectionState() -> Signal<AorusConnectionSectionState,
 /// evaluation does is stand the tunnel down.
 public func aorusConnectionSetBypassEnabled(_ value: Bool) {
     // The other half of the exclusion, before the switch itself moves: two tunnels for one client
-    // is one too many, and the user's own VPN is the one that yields to the hybrid layer because
+    // is one too many, and the user's own VPN is the one that yields to ATunnel because
     // this switch is what they just touched. Turning the user's lane off first means the two are
     // never both live, not even for the length of a notification hop.
     if value {
@@ -124,10 +125,9 @@ public func aorusConnectionSetBypassEnabled(_ value: Bool) {
     AorusHybridRoute.shared.evaluate(reason: "user_bypass_toggle", force: true)
 }
 
-/// "Стабильные звонки" was moved. Read at the start of every call by the call-proxy resolver, so
-/// there is nothing to restart: the next call takes the new answer.
+/// Kept for source compatibility; calls are now unified under "Технология ATunnel".
 public func aorusConnectionSetStableCallsEnabled(_ value: Bool) {
-    AorusConnectionPreferences.shared.setStableCallsEnabled(value)
+    aorusConnectionSetBypassEnabled(value)
 }
 
 /// One of the two switches, with the status glyph in the leading gutter and the status word under

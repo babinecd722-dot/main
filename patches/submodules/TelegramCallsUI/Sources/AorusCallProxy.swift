@@ -58,16 +58,9 @@ public func aorusCallProxyServerSettings() -> ProxyServerSettings? {
             return nil
         }
     } else {
-        // "Режим без VPN" off: nothing of this client's transport is used at all.
+        // "Технология ATunnel" off: neither MTProto nor calls use ATunnel.
         if aorusConnectionSwitchIsOff(store: store, key: "aorusgram_connection_bypass_enabled") {
             aorusRecordCallProxyDiagnostic(store: store, status: "native_bypass_disabled")
-            return nil
-        }
-        // "Стабильные звонки" off: call media goes natively even while MTProto is being carried
-        // over the tunnel. The two are separate on purpose — UDP over the tunnel is what makes a
-        // call survive a filtered network, and also the part a user is most likely to want off.
-        if aorusConnectionSwitchIsOff(store: store, key: "aorusgram_connection_stable_calls_enabled") {
-            aorusRecordCallProxyDiagnostic(store: store, status: "native_stable_calls_disabled")
             return nil
         }
     }

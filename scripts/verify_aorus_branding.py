@@ -1455,7 +1455,7 @@ def main() -> None:
             "AorusRealityDeviceIdentity.proof",
             "AorusRealityEnvelopeVerifier.decode",
             "worker.schema == 2",
-            "(1 ... 300).contains(worker.ttl)",
+            "(1 ... 3600).contains(worker.ttl)",
             'mtprotoUnhealthyKey = "aorusgram_proxy_unhealthy_since"',
             'mtprotoConnectionStateKey = "aorusgram_vless_connection_state"',
             "mtprotoStallThreshold",
@@ -3954,7 +3954,6 @@ def main() -> None:
                 "aorusState: AorusConnectionSectionState",
                 "aorusConnectionSectionState()",
                 "aorusConnectionSetBypassEnabled(value)",
-                "aorusConnectionSetStableCallsEnabled(value)",
                 # The support chat opens on the main stack. This screen is a modal container and
                 # anything pushed after it joins that container, so the screen leaves the stack
                 # first or the chat opens inside the sheet.
