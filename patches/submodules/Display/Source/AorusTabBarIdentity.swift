@@ -72,9 +72,9 @@ public enum AorusTabBarFeedback {
         return generator
     }()
 
-    public static func selection() {
+    public static func selection(v2DefaultSoft: Bool = false) {
         let choice = AorusTabBarSettings.current.haptic
-        if choice == .off, AorusInterfaceV2Run.isEnabled, !AorusOldInterface.isEnabled, !AorusMaxInterface.isEnabled {
+        if choice == .off && v2DefaultSoft {
             self.v2Generator.impactOccurred(intensity: 0.52)
             self.v2Generator.prepare()
             return

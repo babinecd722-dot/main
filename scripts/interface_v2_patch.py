@@ -10321,6 +10321,12 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "                }\n",
                 "TabBarController V2 smooth incoming tab animation",
             )
+            text = _replace_once(
+                text,
+                "                if strongSelf.selectedIndex != index { AorusTabBarFeedback.selection() }\n",
+                f"                if strongSelf.selectedIndex != index {{ AorusTabBarFeedback.selection(v2DefaultSoft: {v2_cond}) }}\n",
+                "TabBarController V2 soft haptic feedback",
+            )
             controller_path.write_text(text, encoding="utf-8")
             print("InterfaceV2: upgraded tab switch animations")
 
