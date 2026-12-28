@@ -10087,7 +10087,7 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
             text = _replace_once(
                 text,
                 "            let search = component.axis == .horizontal ? component.search : nil\n",
-                f"            let aorusV2FlatBlur = {v2_cond} && component.axis == .horizontal\n"
+                f"            let aorusV2FlatBlur = {v2_cond} && component.axis == .horizontal && !component.aorusUsesNativeAppearance && component.aorusHeaderFont == nil\n"
                 "            let search = (component.axis == .horizontal && !aorusV2FlatBlur) ? component.search : nil\n"
                 "            self.liquidLensView.setAorusChromeHidden(aorusV2FlatBlur)\n",
                 "TabBarComponent V2 flat blur flag",
@@ -10125,7 +10125,9 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "                        isSelected: false,\n"
                 "                        tintSelectedItem: component.tintSelectedItem,\n"
                 "                        isSystemLayout: isSystemLayout,\n"
-                "                        isUnconstrained: false\n"
+                "                        isUnconstrained: false,\n"
+                "                        aorusUsesNativeAppearance: component.aorusUsesNativeAppearance,\n"
+                "                        aorusHeaderFont: component.aorusHeaderFont\n"
                 "                    )),\n",
                 "                let _ = itemView.update(\n"
                 "                    transition: self.aorusIsPreview ? .immediate : itemTransition,\n"
@@ -10138,6 +10140,8 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "                        tintSelectedItem: component.tintSelectedItem,\n"
                 "                        isSystemLayout: isSystemLayout,\n"
                 "                        isUnconstrained: false,\n"
+                "                        aorusUsesNativeAppearance: component.aorusUsesNativeAppearance,\n"
+                "                        aorusHeaderFont: component.aorusHeaderFont,\n"
                 "                        isV2FlatBlur: aorusV2FlatBlur\n"
                 "                    )),\n",
                 "TabBarComponent V2 direct selected tint in contentView",
@@ -10156,10 +10160,10 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
             )
             text = _replace_once(
                 text,
-                "    /// Measures the title alone: its width at the unselected font is the item's size.\n"
-                "    let isUnconstrained: Bool\n"
+                "    let aorusUsesNativeAppearance: Bool\n"
+                "    let aorusHeaderFont: UIFont?\n"
                 "    \n"
-                "    init(item: TabBarComponent.Item, theme: PresentationTheme, isSearchActive: Bool, showsTitle: Bool, isSelected: Bool, tintSelectedItem: Bool, isSystemLayout: Bool, isUnconstrained: Bool) {\n"
+                "    init(item: TabBarComponent.Item, theme: PresentationTheme, isSearchActive: Bool, showsTitle: Bool, isSelected: Bool, tintSelectedItem: Bool, isSystemLayout: Bool, isUnconstrained: Bool, aorusUsesNativeAppearance: Bool, aorusHeaderFont: UIFont?) {\n"
                 "        self.item = item\n"
                 "        self.theme = theme\n"
                 "        self.isSearchActive = isSearchActive\n"
@@ -10168,12 +10172,14 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "        self.tintSelectedItem = tintSelectedItem\n"
                 "        self.isSystemLayout = isSystemLayout\n"
                 "        self.isUnconstrained = isUnconstrained\n"
+                "        self.aorusUsesNativeAppearance = aorusUsesNativeAppearance\n"
+                "        self.aorusHeaderFont = aorusHeaderFont\n"
                 "    }\n",
-                "    /// Measures the title alone: its width at the unselected font is the item's size.\n"
-                "    let isUnconstrained: Bool\n"
+                "    let aorusUsesNativeAppearance: Bool\n"
+                "    let aorusHeaderFont: UIFont?\n"
                 "    let isV2FlatBlur: Bool\n"
                 "    \n"
-                "    init(item: TabBarComponent.Item, theme: PresentationTheme, isSearchActive: Bool, showsTitle: Bool, isSelected: Bool, tintSelectedItem: Bool, isSystemLayout: Bool, isUnconstrained: Bool, isV2FlatBlur: Bool = false) {\n"
+                "    init(item: TabBarComponent.Item, theme: PresentationTheme, isSearchActive: Bool, showsTitle: Bool, isSelected: Bool, tintSelectedItem: Bool, isSystemLayout: Bool, isUnconstrained: Bool, aorusUsesNativeAppearance: Bool, aorusHeaderFont: UIFont?, isV2FlatBlur: Bool = false) {\n"
                 "        self.item = item\n"
                 "        self.theme = theme\n"
                 "        self.isSearchActive = isSearchActive\n"
@@ -10182,20 +10188,19 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "        self.tintSelectedItem = tintSelectedItem\n"
                 "        self.isSystemLayout = isSystemLayout\n"
                 "        self.isUnconstrained = isUnconstrained\n"
+                "        self.aorusUsesNativeAppearance = aorusUsesNativeAppearance\n"
+                "        self.aorusHeaderFont = aorusHeaderFont\n"
                 "        self.isV2FlatBlur = isV2FlatBlur\n"
                 "    }\n",
                 "ItemComponent isV2FlatBlur property",
             )
             text = _replace_once(
                 text,
-                "        if lhs.isUnconstrained != rhs.isUnconstrained {\n"
+                "        if lhs.isUnconstrained != rhs.isUnconstrained || lhs.aorusUsesNativeAppearance != rhs.aorusUsesNativeAppearance || lhs.aorusHeaderFont != rhs.aorusHeaderFont {\n"
                 "            return false\n"
                 "        }\n"
                 "        return true\n",
-                "        if lhs.isUnconstrained != rhs.isUnconstrained {\n"
-                "            return false\n"
-                "        }\n"
-                "        if lhs.isV2FlatBlur != rhs.isV2FlatBlur {\n"
+                "        if lhs.isUnconstrained != rhs.isUnconstrained || lhs.aorusUsesNativeAppearance != rhs.aorusUsesNativeAppearance || lhs.aorusHeaderFont != rhs.aorusHeaderFont || lhs.isV2FlatBlur != rhs.isV2FlatBlur {\n"
                 "            return false\n"
                 "        }\n"
                 "        return true\n",
