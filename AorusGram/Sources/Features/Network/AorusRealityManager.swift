@@ -178,6 +178,7 @@ public final class AorusRealityManager {
     private var rankedEndpoints: [AorusRealityEndpoint] = []
     private var activeEndpoint: AorusRealityEndpoint?
     private var activePort: Int?
+    private var lastPreflightFailureCode: String?
     private var transitionInProgress = false
     private var restartRetryWorkItem: DispatchWorkItem?
     private var restartRetryGeneration: UInt64 = 0

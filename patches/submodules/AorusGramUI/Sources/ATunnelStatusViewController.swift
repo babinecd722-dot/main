@@ -1873,7 +1873,12 @@ private final class ATunnelDiagnosticsViewController: UIViewController {
     private func showResult(prev: String?, new: String?, serversDown: Bool, tunnelBlocked: Bool) {
         diagnosticsBanner.setCompleted(!serversDown && !tunnelBlocked && new != nil)
         let cfg = UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)
-        let errorSuffix = parsedDiag()?.lastError.flatMap { $0.isEmpty ? nil : " (\($0))" } ?? ""
+        let errorSuffix: String
+        if let code = parsedDiag()?.lastError, !code.isEmpty {
+            errorSuffix = " (\(code))"
+        } else {
+            errorSuffix = ""
+        }
         if tunnelBlocked {
             resultIcon.image = UIImage(systemName: "lock.slash.fill", withConfiguration: cfg)
             resultIcon.tintColor = .systemRed
