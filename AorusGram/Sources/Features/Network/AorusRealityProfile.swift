@@ -39,7 +39,7 @@ private let aorusAllowedFingerprints: Set<String> = [
 ]
 
 private let aorusAllowedRealityNetworks: Set<String> = [
-    "tcp", "raw", "xhttp", "grpc", "ws", "h2", "httpupgrade"
+    "tcp", "raw", "xhttp", "grpc"
 ]
 
 private struct AorusLossyRealityEndpoint: Decodable {

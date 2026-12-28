@@ -849,6 +849,8 @@ final class ATunnelStatusViewController: UIViewController {
     private var lastRenderedError: String?
     private var diagCooldownUntil: TimeInterval = 0
     private var diagCooldownTimer: Foundation.Timer?
+    private var diagButtonTopConstraint: NSLayoutConstraint?
+    private var diagButtonHeightConstraint: NSLayoutConstraint?
     private var refreshTimer: Foundation.Timer?
     private var observers: [NSObjectProtocol] = []
     private var serverCardViews: [UIView] = []
@@ -1166,15 +1168,20 @@ final class ATunnelStatusViewController: UIViewController {
         diagButton.addTarget(self, action: #selector(diagButtonTapped), for: .touchUpInside)
         contentView.addSubview(diagButton)
 
+        let topConstraint = diagButton.topAnchor.constraint(equalTo: updatedLabel.bottomAnchor, constant: 12)
+        let heightConstraint = diagButton.heightAnchor.constraint(equalToConstant: 50)
+        diagButtonTopConstraint = topConstraint
+        diagButtonHeightConstraint = heightConstraint
+
         NSLayoutConstraint.activate([
             updatedLabel.topAnchor.constraint(equalTo: callCard.bottomAnchor, constant: 20),
             updatedLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 24),
             updatedLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -24),
 
-            diagButton.topAnchor.constraint(equalTo: updatedLabel.bottomAnchor, constant: 12),
+            topConstraint,
             diagButton.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
             diagButton.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-            diagButton.heightAnchor.constraint(equalToConstant: 50),
+            heightConstraint,
             diagButton.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -40),
         ])
     }
@@ -1234,7 +1241,7 @@ final class ATunnelStatusViewController: UIViewController {
         let bypassEnabled = AorusConnectionPreferences.shared.bypassEnabled
         guard bypassEnabled else {
             let card = makeStatusCard(
-                iconName: "power.circle",
+                iconName: "shield.slash.fill",
                 iconColor: palette.inactive,
                 showSpinner: false,
                 title: aorusL("Технология ATunnel выключена", "ATunnel Technology is disabled"),
@@ -1294,6 +1301,9 @@ final class ATunnelStatusViewController: UIViewController {
         card.layer.cornerCurve = .continuous
 
         let leadingContainer = UIView()
+        leadingContainer.backgroundColor = iconColor.withAlphaComponent(0.14)
+        leadingContainer.layer.cornerRadius = 11
+        leadingContainer.layer.cornerCurve = .continuous
         leadingContainer.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(leadingContainer)
 
@@ -1308,7 +1318,7 @@ final class ATunnelStatusViewController: UIViewController {
                 spinner.centerYAnchor.constraint(equalTo: leadingContainer.centerYAnchor),
             ])
         } else if let iconName {
-            let cfg = UIImage.SymbolConfiguration(pointSize: 22, weight: .medium)
+            let cfg = UIImage.SymbolConfiguration(pointSize: 19, weight: .semibold)
             let icon = UIImageView(image: UIImage(systemName: iconName, withConfiguration: cfg))
             icon.tintColor = iconColor
             icon.contentMode = .scaleAspectFit
@@ -1317,8 +1327,8 @@ final class ATunnelStatusViewController: UIViewController {
             NSLayoutConstraint.activate([
                 icon.centerXAnchor.constraint(equalTo: leadingContainer.centerXAnchor),
                 icon.centerYAnchor.constraint(equalTo: leadingContainer.centerYAnchor),
-                icon.widthAnchor.constraint(equalToConstant: 26),
-                icon.heightAnchor.constraint(equalToConstant: 26),
+                icon.widthAnchor.constraint(equalToConstant: 22),
+                icon.heightAnchor.constraint(equalToConstant: 22),
             ])
         }
 
@@ -1341,8 +1351,8 @@ final class ATunnelStatusViewController: UIViewController {
         NSLayoutConstraint.activate([
             leadingContainer.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
             leadingContainer.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-            leadingContainer.widthAnchor.constraint(equalToConstant: 28),
-            leadingContainer.heightAnchor.constraint(equalToConstant: 28),
+            leadingContainer.widthAnchor.constraint(equalToConstant: 36),
+            leadingContainer.heightAnchor.constraint(equalToConstant: 36),
 
             titleLbl.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
             titleLbl.leadingAnchor.constraint(equalTo: leadingContainer.trailingAnchor, constant: 12),
@@ -1394,20 +1404,26 @@ final class ATunnelStatusViewController: UIViewController {
     }
 
     private func applyDiagButton() {
-        let showButton = AorusConnectionPreferences.shared.bypassEnabled
+        let bypassEnabled = AorusConnectionPreferences.shared.bypassEnabled
+        let routeMode = AorusHybridRoute.shared.mode
+        let probing = (diag?.probing == true) || routeMode == .escalating || routeMode == .unknown
+        let isConnected = routeMode == .tunnel && AorusLocalSOCKS.port != nil
+        let showButton = bypassEnabled && !probing && !isConnected
         let wasHidden = diagButton.isHidden
         diagButton.isHidden = !showButton
-        guard showButton else { return }
-        let probing = (diag?.probing == true) || AorusHybridRoute.shared.mode == .escalating
-        let coolingDown = Date().timeIntervalSince1970 < diagCooldownUntil
-        let busy = probing || coolingDown || presentedViewController != nil
-        diagButton.isEnabled = !busy
-        let title = probing
-            ? aorusL("Проверка…", "Checking…")
-            : aorusL("Запустить диагностику", "Run diagnostics")
+        diagButtonTopConstraint?.constant = showButton ? 12 : 0
+        diagButtonHeightConstraint?.constant = showButton ? 50 : 0
+        guard showButton else {
+            diagButton.isEnabled = false
+            return
+        }
+        let title = aorusL("Запустить диагностику", "Run diagnostics")
         if diagButton.title(for: .normal) != title {
             diagButton.setTitle(title, for: .normal)
         }
+        let coolingDown = Date().timeIntervalSince1970 < diagCooldownUntil
+        let busy = coolingDown || presentedViewController != nil
+        diagButton.isEnabled = !busy
         let targetAlpha: CGFloat = busy ? 0.52 : 1.0
         if wasHidden {
             diagButton.alpha = 0

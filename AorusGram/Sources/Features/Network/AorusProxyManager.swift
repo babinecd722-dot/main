@@ -336,7 +336,7 @@ public final class AorusProxyManager {
                 return
             }
             if http.statusCode == 401 || http.statusCode == 403 {
-                let code = "http_\(http.statusCode)"
+                let code = Self.httpErrorCode(statusCode: http.statusCode, data: data)
                 AorusRealityManager.shared.recordProxyEvent(
                     stage: "profile_http",
                     errorCode: code,
@@ -354,7 +354,7 @@ public final class AorusProxyManager {
                 detail: "status=\(http.statusCode)"
             )
             guard http.statusCode == 200 else {
-                let code = "http_\(http.statusCode)"
+                let code = Self.httpErrorCode(statusCode: http.statusCode, data: data)
                 if http.statusCode == 408 || http.statusCode == 429 || (500 ... 599).contains(http.statusCode) {
                     let retryAfter = Self.parseRetryAfter(http) ?? (http.statusCode == 429 ? 60 : nil)
                     self.handleFetchFailure(generation: requestGeneration, retryAfter: retryAfter, errorCode: code, transient: true, completion: nil)
@@ -532,8 +532,8 @@ public final class AorusProxyManager {
             nextRefreshAt = Date().addingTimeInterval(min(backoff, max(5, remaining)))
         }
         lock.unlock()
-        writeDiagnostics()
         if usable, let cachedProfile {
+            writeDiagnostics()
             AorusRealityManager.shared.apply(profile: cachedProfile, rankedEndpoints: endpoints)
             scheduleRefresh()
         } else if clearProvisioning(
@@ -701,7 +701,11 @@ public final class AorusProxyManager {
             return setSignFailure("sign_integrity_blocked")
         }
         guard let url = URL(string: Obf.reveal(Obf.url)) else { return setSignFailure("sign_url_invalid") }
-        let timestamp = String(Int(Date().timeIntervalSince1970))
+        let clockNow = LicenseClock.now()
+        let effectiveNow = (clockNow.isFinite && clockNow > 0 && clockNow < 32_503_680_000)
+            ? clockNow
+            : Date().timeIntervalSince1970
+        let timestamp = String(Int64(effectiveNow))
         let nonce = Self.randomHex(16)
         let device = DeviceFingerprint.deviceHash()
         guard let proof = AorusRealityDeviceIdentity.proof(
@@ -713,7 +717,7 @@ public final class AorusProxyManager {
         let message = "\(timestamp)\n\(nonce)\n\(device)\n\(keyVersion)"
         guard let signature = Obf.withRevealedBytes(Obf.k, { keyBytes in
             hmacHex(message: message, keyHexBytes: keyBytes)
-        }) else { return setSignFailure("sign_hmac_failed") }
+        }).flatMap({ $0 }) else { return setSignFailure("sign_hmac_failed") }
 
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.httpMethod = "GET"
@@ -1402,6 +1406,27 @@ public final class AorusProxyManager {
             return serverId == endpointId
         }
         return server.endpointPriority == endpoint.priority
+    }
+
+    private static func httpErrorCode(statusCode: Int, data: Data?) -> String {
+        let base = "http_\(statusCode)"
+        guard let data, !data.isEmpty, data.count <= 8_192,
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return base
+        }
+        for key in ["code", "error", "detail", "reason"] {
+            guard let raw = json[key] as? String else { continue }
+            let slug = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard (2 ... 40).contains(slug.count),
+                  slug.utf8.allSatisfy({
+                    ($0 >= 0x61 && $0 <= 0x7a) || ($0 >= 0x30 && $0 <= 0x39) || $0 == 0x5f || $0 == 0x2d
+                  }),
+                  slug.utf8.contains(where: { $0 >= 0x61 && $0 <= 0x7a }) else {
+                continue
+            }
+            return "\(base)_\(slug)"
+        }
+        return base
     }
 
     private static func parseRetryAfter(_ response: HTTPURLResponse) -> TimeInterval? {

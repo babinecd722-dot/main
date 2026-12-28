@@ -8596,39 +8596,87 @@ def _patch_switch_item_leading_icon(tg: Path) -> None:
         "        self.title = title\n",
         "switch item icon alignment assignment",
     )
+    text = _replace_once(
+        text,
+        "    private let iconNode: ASImageNode\n",
+        "    private let iconNode: ASImageNode\n"
+        "    // AorusGram: dedicated layer for the connecting spinner so `iconNode` (cross/check)\n"
+        "    // never carries a rotation animation or non-identity transform under any lifecycle race.\n"
+        "    private var aorusSpinnerNode: ASImageNode?\n",
+        "switch item dedicated spinner node property",
+    )
     # The title sits at `topInset + 1.0` and is `titleLayout.size.height` tall, so this is its
     # centre less half the glyph -- clamped, because a glyph taller than the title would otherwise
     # be asked to start above the row.
     text = _replace_once(
         text,
+        "                    if let icon = item.icon {\n"
+        "                        var iconTransition = transition\n"
+        "                        if strongSelf.iconNode.supernode == nil {\n"
+        "                            iconTransition = .immediate\n"
+        "                            strongSelf.addSubnode(strongSelf.iconNode)\n"
+        "                        }\n"
+        "                        if updateIcon {\n"
+        "                            strongSelf.iconNode.image = icon\n"
+        "                        }\n"
         "                        let iconY: CGFloat\n"
         "                        if item.text == nil {\n"
         "                            iconY = floor((layout.contentSize.height - icon.size.height) / 2.0)\n"
-        "                        } else {\n",
+        "                        } else {\n"
+        "                            iconY = max(0.0, floor(topInset + titleLayout.size.height + 1.0 - icon.size.height * 0.5))\n"
+        "                        }\n"
+        "                        iconTransition.updateFrame(node: strongSelf.iconNode, frame: CGRect(origin: CGPoint(x: params.leftInset + floor((leftInset - params.leftInset - icon.size.width) / 2.0), y: iconY), size: icon.size))\n"
+        "                    } else if strongSelf.iconNode.supernode != nil {\n"
+        "                        strongSelf.iconNode.image = nil\n"
+        "                        strongSelf.iconNode.removeFromSupernode()\n"
+        "                    }\n",
+        "                    if let icon = item.icon {\n"
         "                        let iconY: CGFloat\n"
         "                        if item.text == nil {\n"
         "                            iconY = floor((layout.contentSize.height - icon.size.height) / 2.0)\n"
         "                        } else if item.aorusIconAlignsWithTitle {\n"
         "                            iconY = max(0.0, floor(topInset + 1.0 + (titleLayout.size.height - icon.size.height) / 2.0))\n"
-        "                        } else {\n",
-        "switch item icon alignment layout",
-    )
-    # The glyph and the rotation are set together, by one method, from the item the node holds --
-    # see the comment on it. Upstream's `updateIcon` diff is left in place: it still decides whether
-    # the *image assignment* happens on this pass, and the reconcile below corrects it either way.
-    text = _replace_once(
-        text,
-        "                        iconTransition.updateFrame(node: strongSelf.iconNode, frame: CGRect(origin: CGPoint(x: params.leftInset + floor((leftInset - params.leftInset - icon.size.width) / 2.0), y: iconY), size: icon.size))\n"
-        "                    } else if strongSelf.iconNode.supernode != nil {\n"
-        "                        strongSelf.iconNode.image = nil\n"
-        "                        strongSelf.iconNode.removeFromSupernode()\n",
-        "                        iconTransition.updateFrame(node: strongSelf.iconNode, frame: CGRect(origin: CGPoint(x: params.leftInset + floor((leftInset - params.leftInset - icon.size.width) / 2.0), y: iconY), size: icon.size))\n"
-        "                        strongSelf.aorusReconcileIcon()\n"
-        "                    } else if strongSelf.iconNode.supernode != nil {\n"
-        "                        strongSelf.iconNode.image = nil\n"
-        "                        strongSelf.iconNode.removeFromSupernode()\n"
-        "                        strongSelf.aorusReconcileIcon()\n",
-        "switch item icon rotation",
+        "                        } else {\n"
+        "                            iconY = max(0.0, floor(topInset + titleLayout.size.height + 1.0 - icon.size.height * 0.5))\n"
+        "                        }\n"
+        "                        let iconFrame = CGRect(origin: CGPoint(x: params.leftInset + floor((leftInset - params.leftInset - icon.size.width) / 2.0), y: iconY), size: icon.size)\n"
+        "                        if item.aorusIconSpins {\n"
+        "                            if strongSelf.iconNode.supernode != nil {\n"
+        "                                strongSelf.iconNode.layer.removeAnimation(forKey: \"aorusIconRotation\")\n"
+        "                                strongSelf.iconNode.layer.transform = CATransform3DIdentity\n"
+        "                                strongSelf.iconNode.isHidden = true\n"
+        "                                strongSelf.iconNode.image = nil\n"
+        "                            }\n"
+        "                            strongSelf.aorusUpdateSpinner(image: icon, frame: iconFrame)\n"
+        "                        } else {\n"
+        "                            strongSelf.aorusStopSpinner()\n"
+        "                            var iconTransition = transition\n"
+        "                            if strongSelf.iconNode.supernode == nil {\n"
+        "                                iconTransition = .immediate\n"
+        "                                strongSelf.addSubnode(strongSelf.iconNode)\n"
+        "                            }\n"
+        "                            if strongSelf.iconNode.isHidden {\n"
+        "                                iconTransition = .immediate\n"
+        "                                strongSelf.iconNode.isHidden = false\n"
+        "                            }\n"
+        "                            strongSelf.iconNode.layer.removeAnimation(forKey: \"aorusIconRotation\")\n"
+        "                            strongSelf.iconNode.layer.transform = CATransform3DIdentity\n"
+        "                            if updateIcon || strongSelf.iconNode.image !== icon {\n"
+        "                                strongSelf.iconNode.image = icon\n"
+        "                            }\n"
+        "                            iconTransition.updateFrame(node: strongSelf.iconNode, frame: iconFrame)\n"
+        "                        }\n"
+        "                    } else {\n"
+        "                        strongSelf.aorusStopSpinner()\n"
+        "                        if strongSelf.iconNode.supernode != nil {\n"
+        "                            strongSelf.iconNode.layer.removeAnimation(forKey: \"aorusIconRotation\")\n"
+        "                            strongSelf.iconNode.layer.transform = CATransform3DIdentity\n"
+        "                            strongSelf.iconNode.isHidden = false\n"
+        "                            strongSelf.iconNode.image = nil\n"
+        "                            strongSelf.iconNode.removeFromSupernode()\n"
+        "                        }\n"
+        "                    }\n",
+        "switch item icon layout and isolated spinner",
     )
     # After didLoad, on the gesture's line and the end of the method: 13.2 hides the switch from
     # VoiceOver between the two lines this used to span.
@@ -8646,48 +8694,81 @@ def _patch_switch_item_leading_icon(tg: Path) -> None:
 
 
 _SWITCH_ITEM_ICON_SWIFT = '''
-    /// The leading glyph and its rotation, decided together from the item this node is holding.
-    ///
-    /// They used to be decided apart, and that is how a *checkmark* came to spin. Upstream assigns
-    /// the image only when it differs from the previous item's (`updateIcon`), while the rotation was
-    /// added from the item of the pass that was running -- two different comparisons for one glyph.
-    /// A pass that skipped the assignment but added the animation left the rotation turning whatever
-    /// image happened to be on the node, and a row that is reloaded on every state signal gets a
-    /// great many passes. Reading both from `self.item`, and the image from the node itself, means
-    /// they cannot disagree: the animation runs only while the glyph under it is the spinner.
-    ///
-    /// It also runs when the node re-enters the hierarchy, because Core Animation drops a layer's
-    /// animations while it is out of one -- a spinner that was turning when the user opened a
-    /// configuration came back from it standing still. Telegram's own ActivityIndicator restarts
-    /// itself on the same hook, for the same reason.
-    ///
-    /// The transform is reset on the way out because a layer keeps whatever an interrupted rotation
-    /// left it at: without this, a glyph that stopped at 200 degrees stays crooked for as long as
-    /// the node lives.
-    private func aorusReconcileIcon() {
-        var spins = false
-        if let item = self.item, let icon = item.icon {
-            if self.iconNode.image !== icon {
-                self.iconNode.image = icon
-            }
-            spins = item.aorusIconSpins
+    /// Isolated spinning indicator layer. Because `iconNode` itself is never rotated, a static
+    /// glyph (cross or checkmark) can never inherit a leftover rotation animation or crooked
+    /// transform across navigation, hierarchy re-entry, or list node updates.
+    private func aorusUpdateSpinner(image: UIImage, frame: CGRect) {
+        let spinner: ASImageNode
+        if let existing = self.aorusSpinnerNode {
+            spinner = existing
+        } else {
+            let node = ASImageNode()
+            node.isLayerBacked = true
+            node.displaysAsynchronously = false
+            self.addSubnode(node)
+            self.aorusSpinnerNode = node
+            spinner = node
         }
-        if spins {
-            // Re-adding an identical animation would restart it from zero on every layout pass,
-            // which on a row that reloads this often is a visible stutter.
-            if self.iconNode.layer.animation(forKey: "aorusIconRotation") == nil {
-                self.iconNode.layer.transform = CATransform3DIdentity
-                let rotation = CABasicAnimation(keyPath: "transform.rotation.z")
-                rotation.fromValue = NSNumber(value: Float(0.0))
-                rotation.toValue = NSNumber(value: Float.pi * 2.0)
-                rotation.duration = 0.5
-                rotation.timingFunction = CAMediaTimingFunction(name: CAMediaTimingFunctionName.linear)
-                rotation.repeatCount = Float.infinity
-                self.iconNode.layer.add(rotation, forKey: "aorusIconRotation")
+        if spinner.supernode == nil {
+            self.addSubnode(spinner)
+        }
+        if spinner.image !== image {
+            spinner.image = image
+        }
+        // Position via bounds + position rather than `frame`, which is undefined while rotated.
+        spinner.bounds = CGRect(origin: CGPoint(), size: frame.size)
+        spinner.position = CGPoint(x: frame.midX, y: frame.midY)
+        self.aorusEnsureSpinnerRotation(on: spinner)
+    }
+
+    private func aorusEnsureSpinnerRotation(on spinner: ASImageNode) {
+        guard spinner.layer.animation(forKey: "aorusIconRotation") == nil else {
+            return
+        }
+        spinner.layer.transform = CATransform3DIdentity
+        let rotation = CABasicAnimation(keyPath: "transform.rotation.z")
+        rotation.fromValue = NSNumber(value: Float(0.0))
+        rotation.toValue = NSNumber(value: Float.pi * 2.0)
+        rotation.duration = 0.5
+        rotation.timingFunction = CAMediaTimingFunction(name: CAMediaTimingFunctionName.linear)
+        rotation.repeatCount = Float.infinity
+        spinner.layer.add(rotation, forKey: "aorusIconRotation")
+    }
+
+    private func aorusStopSpinner() {
+        guard let spinner = self.aorusSpinnerNode else {
+            return
+        }
+        spinner.layer.removeAnimation(forKey: "aorusIconRotation")
+        spinner.layer.transform = CATransform3DIdentity
+        spinner.image = nil
+        spinner.removeFromSupernode()
+        self.aorusSpinnerNode = nil
+    }
+
+    private func aorusReconcileIcon() {
+        self.iconNode.layer.removeAnimation(forKey: "aorusIconRotation")
+        self.iconNode.layer.transform = CATransform3DIdentity
+        if let item = self.item, item.aorusIconSpins, let icon = item.icon {
+            self.iconNode.isHidden = true
+            self.iconNode.image = nil
+            if let spinner = self.aorusSpinnerNode {
+                if spinner.image !== icon {
+                    spinner.image = icon
+                }
+                self.aorusEnsureSpinnerRotation(on: spinner)
             }
         } else {
-            self.iconNode.layer.removeAnimation(forKey: "aorusIconRotation")
-            self.iconNode.layer.transform = CATransform3DIdentity
+            self.aorusStopSpinner()
+            if let item = self.item, let icon = item.icon {
+                if self.iconNode.supernode == nil {
+                    self.addSubnode(self.iconNode)
+                }
+                self.iconNode.isHidden = false
+                if self.iconNode.image !== icon {
+                    self.iconNode.image = icon
+                }
+            }
         }
     }
 
@@ -8695,6 +8776,12 @@ _SWITCH_ITEM_ICON_SWIFT = '''
         super.willEnterHierarchy()
 
         self.aorusReconcileIcon()
+    }
+
+    override public func didExitHierarchy() {
+        super.didExitHierarchy()
+
+        self.aorusSpinnerNode?.layer.removeAnimation(forKey: "aorusIconRotation")
     }
 '''
 
