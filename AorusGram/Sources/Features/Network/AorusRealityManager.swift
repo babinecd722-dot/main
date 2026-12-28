@@ -1365,10 +1365,12 @@ public final class AorusRealityManager {
             return
         }
         AorusLocalSOCKS.publish(port: port)
-        postProxyUpdate()
         // Strictly after the live port has been published. This is what takes the requirement, and an
         // observer woken by it has to be able to find the inbound it is being pointed at.
         AorusHybridRoute.shared.tunnelDidActivate()
+        // Always re-publish the route-derived requirement even when `mode` was already `.tunnel`
+        // (making `tunnelDidActivate` a no-op), so TelegramCore immediately re-reads the live port.
+        publishTunnelRequirement()
     }
 
     /// The one place that tells Telegram whether it must use our inbound, and it asks the

@@ -9973,6 +9973,10 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
 
     # 2. LiquidLensView: allow hiding all glass capsule & selection bubble chrome while keeping
     #    unmasked `contentView` visible for Interface 2.0's clean icon-only blur tab bar.
+    #    IMPORTANT: `self.containerView` is normally a subview of `self.backgroundView.contentView`,
+    #    so hiding `backgroundView` without reparenting `containerView` directly onto `self` would
+    #    hide every tab icon! Reparent `containerView` first, hide all glass/lens layers, and skip
+    #    lens/glass updates while chrome is hidden so no old glass bar can ever show through.
     lens_path = tg / "submodules/TelegramUI/Components/LiquidLens/Sources/LiquidLensView.swift"
     if lens_path.is_file():
         text = lens_path.read_text(encoding="utf-8")
@@ -9981,26 +9985,79 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 text,
                 "    public func setLiftedContainer(view: UIView) {\n",
                 "    private var aorusChromeHidden = false\n\n"
-                "    /// Interface 2.0: hide glass capsule, selection lens, and punchout masks so tab icons\n"
-                "    /// render directly in `contentView` over the full-width blurred tab bar backdrop.\n"
+                "    /// Interface 2.0: hide glass capsule, selection lens, and punchout masks while\n"
+                "    /// reparenting `containerView` onto `self` so tab icons render cleanly over\n"
+                "    /// the full-width progressive blur backdrop with zero glass chrome behind them.\n"
                 "    public func setAorusChromeHidden(_ hidden: Bool) {\n"
                 "        guard self.aorusChromeHidden != hidden else {\n"
                 "            return\n"
                 "        }\n"
                 "        self.aorusChromeHidden = hidden\n"
-                "        self.backgroundView?.isHidden = hidden\n"
-                "        self.restingBackgroundView.isHidden = hidden\n"
-                "        self.lensView?.isHidden = hidden\n"
-                "        self.legacySelectionView?.isHidden = hidden\n"
-                "        self.punchoutView.isHidden = hidden\n"
-                "        self.liftedContainerView.isHidden = hidden\n"
-                "        self.contentView.mask = hidden ? nil : self.legacyContentMaskView\n"
                 "        if hidden {\n"
+                "            self.cancelPendingUnlift()\n"
+                "            if self.containerView.superview !== self {\n"
+                "                self.addSubview(self.containerView)\n"
+                "            }\n"
+                "            self.backgroundView?.isHidden = true\n"
+                "            self.backgroundContainer?.isHidden = true\n"
+                "            self.genericBackgroundContainer?.isHidden = true\n"
+                "            self.restingBackgroundView.isHidden = true\n"
                 "            self.restingBackgroundView.alpha = 0.0\n"
+                "            self.lensView?.isHidden = true\n"
+                "            self.legacySelectionView?.isHidden = true\n"
+                "            self.punchoutView.isHidden = true\n"
+                "            self.liftedContainerView.isHidden = true\n"
+                "            self.contentView.mask = nil\n"
+                "            self.contentView.clipsToBounds = false\n"
+                "            self.contentView.layer.cornerRadius = 0.0\n"
+                "            if let params = self.params {\n"
+                "                let bounds = CGRect(origin: CGPoint(), size: params.size)\n"
+                "                self.containerView.frame = bounds\n"
+                "                self.contentView.frame = bounds\n"
+                "            }\n"
+                "        } else {\n"
+                "            if let backgroundView = self.backgroundView {\n"
+                "                if self.containerView.superview !== backgroundView.contentView {\n"
+                "                    backgroundView.contentView.addSubview(self.containerView)\n"
+                "                }\n"
+                "            } else if let genericBackgroundContainer = self.genericBackgroundContainer {\n"
+                "                if self.containerView.superview !== genericBackgroundContainer {\n"
+                "                    genericBackgroundContainer.addSubview(self.containerView)\n"
+                "                }\n"
+                "            }\n"
+                "            self.backgroundView?.isHidden = false\n"
+                "            self.backgroundContainer?.isHidden = false\n"
+                "            self.genericBackgroundContainer?.isHidden = false\n"
+                "            self.restingBackgroundView.isHidden = false\n"
+                "            self.lensView?.isHidden = false\n"
+                "            self.legacySelectionView?.isHidden = false\n"
+                "            self.punchoutView.isHidden = false\n"
+                "            self.liftedContainerView.isHidden = false\n"
+                "            self.contentView.mask = self.legacyContentMaskView\n"
+                "            if let params = self.params {\n"
+                "                self.update(params: params, transition: .immediate)\n"
+                "            }\n"
                 "        }\n"
                 "    }\n\n"
                 "    public func setLiftedContainer(view: UIView) {\n",
                 "LiquidLensView chrome toggle",
+            )
+            text = _replace_once(
+                text,
+                "        self.params = params\n\n"
+                "        transition.setFrame(view: self.containerView, frame: CGRect(origin: CGPoint(), size: params.size))\n",
+                "        self.params = params\n\n"
+                "        transition.setFrame(view: self.containerView, frame: CGRect(origin: CGPoint(), size: params.size))\n"
+                "        if self.aorusChromeHidden {\n"
+                "            if self.containerView.superview !== self {\n"
+                "                self.addSubview(self.containerView)\n"
+                "            }\n"
+                "            self.contentView.clipsToBounds = false\n"
+                "            self.contentView.layer.cornerRadius = 0.0\n"
+                "            transition.setFrame(view: self.contentView, frame: CGRect(origin: CGPoint(), size: params.size))\n"
+                "            return\n"
+                "        }\n",
+                "LiquidLensView skip glass update when chrome hidden",
             )
             text = _replace_once(
                 text,
@@ -10019,10 +10076,10 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "LiquidLensView resting alpha guard",
             )
             lens_path.write_text(text, encoding="utf-8")
-            print("InterfaceV2: added glass-chrome hide hook to LiquidLensView")
+            print("InterfaceV2: added glass-chrome hide hook with containerView reparenting to LiquidLensView")
 
-    # 3. TabBarComponent: hide glass chrome, render active/inactive state directly in contentView,
-    #    crisp gray inactive / pure white active icons, zero tap bounce / Lottie selection animations.
+    # 3. TabBarComponent: hide glass chrome, render taller bar with larger-than-native icon-only
+    #    glyphs (crisp muted gray inactive / pure white active), zero tap bounce / Lottie animations.
     tab_component_path = tg / "submodules/TelegramUI/Components/TabBarComponent/Sources/TabBarComponent.swift"
     if tab_component_path.is_file():
         text = tab_component_path.read_text(encoding="utf-8")
@@ -10034,6 +10091,27 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 f"            let aorusV2FlatBlur = {v2_cond} && component.axis == .horizontal\n"
                 "            self.liquidLensView.setAorusChromeHidden(aorusV2FlatBlur)\n",
                 "TabBarComponent V2 flat blur flag",
+            )
+            text = _replace_once(
+                text,
+                "                barHeight = (component.hideTitles && component.axis == .horizontal ? tabBarCompactItemThickness : 56.0) + innerInset * 2.0\n",
+                "                barHeight = aorusV2FlatBlur ? 60.0 : ((component.hideTitles && component.axis == .horizontal ? tabBarCompactItemThickness : 56.0) + innerInset * 2.0)\n",
+                "TabBarComponent V2 taller bar height",
+            )
+            text = _replace_once(
+                text,
+                "            let tabsSize = itemsLayout.size\n",
+                "            let tabsSize = aorusV2FlatBlur ? CGSize(width: itemsLayout.size.width, height: barHeight) : itemsLayout.size\n",
+                "TabBarComponent V2 tabsSize height",
+            )
+            text = _replace_once(
+                text,
+                "                var itemFrame = itemsLayout.itemFrames[index]\n",
+                "                var itemFrame = itemsLayout.itemFrames[index]\n"
+                "                if aorusV2FlatBlur {\n"
+                "                    itemFrame = CGRect(x: itemFrame.minX, y: floor((barHeight - 56.0) * 0.5), width: itemFrame.width, height: 56.0)\n"
+                "                }\n",
+                "TabBarComponent V2 larger item frame height",
             )
             text = _replace_once(
                 text,
@@ -10077,36 +10155,105 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "            // AorusGram: the theme's colour for a tab not chosen (aorus_tab_settings.patch_theme_tab_colours).\n"
                 "            let unselectedColor = component.aorusUsesNativeAppearance ? tabBarUnselectedItemColor(theme: component.theme) : component.theme.rootController.tabBar.textColor\n"
                 f"            let aorusV2BlurBar = {v2_cond}\n"
+                "            let aorusV2IconScale: CGFloat = aorusV2BlurBar ? 1.28 : 1.0\n"
                 "            let aorusAppearance = AorusTabBarSettings.current.appearance(dark: component.theme.overallDarkAppearance)\n"
                 "            let aorusHasCustomInk = !component.aorusUsesNativeAppearance && (component.isSelected ? aorusAppearance.active : aorusAppearance.inactive) != nil\n"
-                "            let aorusUnselectedColor: UIColor = (aorusV2BlurBar && !aorusHasCustomInk) ? (component.theme.overallDarkAppearance ? UIColor(white: 1.0, alpha: 0.48) : UIColor(white: 0.0, alpha: 0.42)) : unselectedColor\n"
+                "            let aorusUnselectedColor: UIColor = (aorusV2BlurBar && !aorusHasCustomInk) ? (component.theme.overallDarkAppearance ? UIColor(white: 1.0, alpha: 0.56) : UIColor(white: 0.0, alpha: 0.44)) : unselectedColor\n"
                 "            let aorusSelectedColor: UIColor = (aorusV2BlurBar && !aorusHasCustomInk) ? (component.theme.overallDarkAppearance ? UIColor.white : UIColor.black) : component.theme.rootController.tabBar.selectedTextColor\n"
                 "            let iconTintColor = (component.isSelected && component.tintSelectedItem && !component.isSearchActive) ? aorusSelectedColor : aorusUnselectedColor\n",
-                "TabBarComponent V2 gray inactive / white active colors",
+                "TabBarComponent V2 gray inactive / white active colors and icon scale",
             )
             text = _replace_once(
                 text,
-                "let iconImage = aorusTabBarImage(aorusStillImage ?? (component.isSelected ? tabBarItem.selectedImage : tabBarItem.image), customInk: aorusHasCustomInk)\n",
-                "let iconImage = aorusTabBarImage(aorusStillImage ?? (component.isSelected ? tabBarItem.selectedImage : tabBarItem.image), customInk: aorusHasCustomInk || aorusV2BlurBar)\n",
-                "TabBarComponent V2 template static icons",
+                "            let animationIconHalfWidth: CGFloat = 27.0 * 0.5 + 3.0\n",
+                "            let animationIconHalfWidth: CGFloat = (27.0 * 0.5 + 3.0) * aorusV2IconScale\n",
+                "TabBarComponent V2 badge anchor width",
+            )
+            text = _replace_once(
+                text,
+                "                            size: CGSize(width: floor(48.0 * animationScale), height: floor(48.0 * animationScale)),\n"
+                "                            loop: false\n"
+                "                        )),\n"
+                "                        environment: {},\n"
+                "                        containerSize: CGSize(width: floor(48.0 * animationScale), height: floor(48.0 * animationScale))\n",
+                "                            size: CGSize(width: floor(48.0 * animationScale * aorusV2IconScale), height: floor(48.0 * animationScale * aorusV2IconScale)),\n"
+                "                            loop: false\n"
+                "                        )),\n"
+                "                        environment: {},\n"
+                "                        containerSize: CGSize(width: floor(48.0 * animationScale * aorusV2IconScale), height: floor(48.0 * animationScale * aorusV2IconScale))\n",
+                "TabBarComponent V2 larger animated tab icons",
+            )
+            text = _replace_once(
+                text,
+                "let iconImage = aorusTabBarImage(aorusStillImage ?? (component.isSelected ? tabBarItem.selectedImage : tabBarItem.image), customInk: aorusHasCustomInk)\n"
+                "                    let iconSize = imageIcon.update(\n"
+                "                        transition: iconTransition,\n"
+                "                        component: AnyComponent(Image(\n"
+                "                            image: iconImage,\n"
+                "                            tintColor: iconImage?.renderingMode == .alwaysTemplate ? iconTintColor : nil,\n"
+                "                            contentMode: .center\n"
+                "                        )),\n",
+                "let iconImage = aorusTabBarImage(aorusStillImage ?? (component.isSelected ? tabBarItem.selectedImage : tabBarItem.image), customInk: aorusHasCustomInk || aorusV2BlurBar)\n"
+                "                    let aorusScaledImageSize: CGSize? = aorusV2BlurBar ? iconImage.map { CGSize(width: round($0.size.width * aorusV2IconScale), height: round($0.size.height * aorusV2IconScale)) } : nil\n"
+                "                    let iconSize = imageIcon.update(\n"
+                "                        transition: iconTransition,\n"
+                "                        component: AnyComponent(Image(\n"
+                "                            image: iconImage,\n"
+                "                            tintColor: iconImage?.renderingMode == .alwaysTemplate ? iconTintColor : nil,\n"
+                "                            size: aorusScaledImageSize,\n"
+                "                            contentMode: aorusV2BlurBar ? .scaleAspectFit : .center\n"
+                "                        )),\n",
+                "TabBarComponent V2 larger static template icons",
+            )
+            text = _replace_once(
+                text,
+                "                            size: CGSize(width: 48.0, height: 48.0),\n"
+                "                            loop: false\n"
+                "                        )),\n"
+                "                        environment: {},\n"
+                "                        containerSize: CGSize(width: 48.0, height: 48.0)\n",
+                "                            size: CGSize(width: floor(48.0 * aorusV2IconScale), height: floor(48.0 * aorusV2IconScale)),\n"
+                "                            loop: false\n"
+                "                        )),\n"
+                "                        environment: {},\n"
+                "                        containerSize: CGSize(width: floor(48.0 * aorusV2IconScale), height: floor(48.0 * aorusV2IconScale))\n",
+                "TabBarComponent V2 larger custom animated icons",
             )
             tab_component_path.write_text(text, encoding="utf-8")
-            print("InterfaceV2: configured flat blur icon-only TabBarComponent without tap animations")
+            print("InterfaceV2: configured taller flat-blur TabBarComponent with larger icons and no tap animations")
 
-    # 4. TabBarContollerNode: full-width frosted blur zone with soft top edge feathering behind icons.
+    # 4. TabBarUI/BUILD + TabBarContollerNode: full-width native EdgeEffectView (VariableBlurView)
+    #    progressive blur zone behind icons — never masks UIVisualEffectView (which renders black on iOS).
+    tab_ui_build = tg / "submodules/TabBarUI/BUILD"
+    if tab_ui_build.is_file():
+        btext = tab_ui_build.read_text(encoding="utf-8")
+        edge_dep = '        "//submodules/TelegramUI/Components/EdgeEffect",\n'
+        if edge_dep not in btext:
+            btext = _replace_once(
+                btext,
+                '        "//submodules/TelegramUI/Components/GlassControls",\n',
+                '        "//submodules/TelegramUI/Components/GlassControls",\n' + edge_dep,
+                "TabBarUI BUILD EdgeEffect dep",
+            )
+            tab_ui_build.write_text(btext, encoding="utf-8")
+
     node_path = tg / "submodules/TabBarUI/Sources/TabBarContollerNode.swift"
     if node_path.is_file():
         text = node_path.read_text(encoding="utf-8")
         if "aorusV2BlurBackdropView" not in text:
+            if "import EdgeEffect\n" not in text:
+                text = _replace_once(
+                    text,
+                    "import GlassControls\n",
+                    "import GlassControls\nimport EdgeEffect\n",
+                    "TabBarContollerNode import EdgeEffect",
+                )
             text = _replace_once(
                 text,
                 "    private var aorusPreviewDragCenter: CGPoint?\n",
                 "    private var aorusPreviewDragCenter: CGPoint?\n"
-                "    private var aorusV2BlurBackdropView: UIVisualEffectView?\n"
-                "    private var aorusV2BlurScrimLayer: CAGradientLayer?\n"
-                "    private var aorusV2BlurMaskLayer: CAGradientLayer?\n"
-                "    private var aorusV2BlurIsDark: Bool?\n",
-                "TabBarContollerNode V2 blur backdrop properties",
+                "    private var aorusV2BlurBackdropView: EdgeEffectView?\n",
+                "TabBarContollerNode V2 blur backdrop property",
             )
             text = _replace_once(
                 text,
@@ -10128,8 +10275,8 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "        }\n",
                 f"        let aorusV2FlatBlur = {v2_cond} && sidePlacement == nil\n"
                 "        if aorusV2FlatBlur {\n"
-                "            tabBarBottomInset = max(max(12.0, params.layout.insets(options: []).bottom - 18.0), keyboardBottomInset)\n"
-                "            tabBarSideInset = 18.0\n"
+                "            tabBarBottomInset = max(max(12.0, params.layout.insets(options: []).bottom - 14.0), keyboardBottomInset)\n"
+                "            tabBarSideInset = 14.0\n"
                 "        } else if isSystemLayout {\n"
                 "            // iOS 27 floats the bar at least 21pt above the bottom edge and from the sides (`minimumPlatterInsets`),\n"
                 "            // and higher by as much as the safe area reaches past the home affordance's 21pt allowance in a 34pt\n"
@@ -10151,9 +10298,6 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "            } else if let backdrop = self.aorusV2BlurBackdropView {\n"
                 "                backdrop.removeFromSuperview()\n"
                 "                self.aorusV2BlurBackdropView = nil\n"
-                "                self.aorusV2BlurScrimLayer = nil\n"
-                "                self.aorusV2BlurMaskLayer = nil\n"
-                "                self.aorusV2BlurIsDark = nil\n"
                 "            }\n"
                 "            tabBarFrameTransition.updateFrame(view: tabBarComponentView, frame: tabBarFrame)\n"
                 "            transition.updateAlpha(layer: tabBarComponentView.layer, alpha: tabBarAlpha)\n",
@@ -10162,49 +10306,18 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
             backdrop_helper = (
                 "    private func aorusUpdateV2BlurBackdrop(containerSize: CGSize, tabBarFrame: CGRect, tabBarComponentView: UIView, alpha: CGFloat, frameTransition: ContainedViewLayoutTransition, alphaTransition: ContainedViewLayoutTransition) {\n"
                 "        let isDark = self.theme.overallDarkAppearance\n"
-                "        let backdrop: UIVisualEffectView\n"
-                "        let scrim: CAGradientLayer\n"
-                "        let maskLayer: CAGradientLayer\n"
-                "        if let existing = self.aorusV2BlurBackdropView, let existingScrim = self.aorusV2BlurScrimLayer, let existingMask = self.aorusV2BlurMaskLayer {\n"
+                "        let backdrop: EdgeEffectView\n"
+                "        if let existing = self.aorusV2BlurBackdropView {\n"
                 "            backdrop = existing\n"
-                "            scrim = existingScrim\n"
-                "            maskLayer = existingMask\n"
-                "            if self.aorusV2BlurIsDark != isDark {\n"
-                "                self.aorusV2BlurIsDark = isDark\n"
-                "                backdrop.effect = UIBlurEffect(style: isDark ? .systemChromeMaterialDark : .systemChromeMaterialLight)\n"
-                "                scrim.colors = isDark\n"
-                "                    ? [UIColor(white: 0.0, alpha: 0.0).cgColor, UIColor(white: 0.03, alpha: 0.34).cgColor, UIColor(white: 0.02, alpha: 0.56).cgColor]\n"
-                "                    : [UIColor(white: 1.0, alpha: 0.0).cgColor, UIColor(white: 1.0, alpha: 0.28).cgColor, UIColor(white: 1.0, alpha: 0.46).cgColor]\n"
-                "            }\n"
                 "        } else {\n"
-                "            let effectView = UIVisualEffectView(effect: UIBlurEffect(style: isDark ? .systemChromeMaterialDark : .systemChromeMaterialLight))\n"
-                "            effectView.isUserInteractionEnabled = false\n"
-                "            let gradient = CAGradientLayer()\n"
-                "            gradient.startPoint = CGPoint(x: 0.5, y: 0.0)\n"
-                "            gradient.endPoint = CGPoint(x: 0.5, y: 1.0)\n"
-                "            gradient.locations = [0.0, 0.32, 1.0]\n"
-                "            gradient.colors = isDark\n"
-                "                ? [UIColor(white: 0.0, alpha: 0.0).cgColor, UIColor(white: 0.03, alpha: 0.34).cgColor, UIColor(white: 0.02, alpha: 0.56).cgColor]\n"
-                "                : [UIColor(white: 1.0, alpha: 0.0).cgColor, UIColor(white: 1.0, alpha: 0.28).cgColor, UIColor(white: 1.0, alpha: 0.46).cgColor]\n"
-                "            effectView.contentView.layer.addSublayer(gradient)\n"
-                "            let mask = CAGradientLayer()\n"
-                "            mask.startPoint = CGPoint(x: 0.5, y: 0.0)\n"
-                "            mask.endPoint = CGPoint(x: 0.5, y: 1.0)\n"
-                "            mask.locations = [0.0, 0.26, 1.0]\n"
-                "            mask.colors = [UIColor.clear.cgColor, UIColor.black.cgColor, UIColor.black.cgColor]\n"
-                "            if !self.aorusIsPreview {\n"
-                "                effectView.layer.mask = mask\n"
-                "            } else {\n"
-                "                effectView.layer.cornerRadius = 22.0\n"
-                "                effectView.clipsToBounds = true\n"
+                "            let edgeView = EdgeEffectView()\n"
+                "            edgeView.isUserInteractionEnabled = false\n"
+                "            if self.aorusIsPreview {\n"
+                "                edgeView.layer.cornerRadius = 22.0\n"
+                "                edgeView.clipsToBounds = true\n"
                 "            }\n"
-                "            self.aorusV2BlurBackdropView = effectView\n"
-                "            self.aorusV2BlurScrimLayer = gradient\n"
-                "            self.aorusV2BlurMaskLayer = mask\n"
-                "            self.aorusV2BlurIsDark = isDark\n"
-                "            backdrop = effectView\n"
-                "            scrim = gradient\n"
-                "            maskLayer = mask\n"
+                "            self.aorusV2BlurBackdropView = edgeView\n"
+                "            backdrop = edgeView\n"
                 "        }\n"
                 "        if tabBarComponentView.superview === self.view {\n"
                 "            if backdrop.superview !== self.view || (self.view.subviews.firstIndex(of: backdrop) ?? 0) > (self.view.subviews.firstIndex(of: tabBarComponentView) ?? 0) {\n"
@@ -10217,15 +10330,25 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "        if self.aorusIsPreview {\n"
                 "            backdropFrame = CGRect(origin: CGPoint(), size: containerSize)\n"
                 "        } else {\n"
-                "            let topY = max(0.0, tabBarFrame.minY - 14.0)\n"
+                "            let topY = max(0.0, tabBarFrame.minY - 26.0)\n"
                 "            backdropFrame = CGRect(x: 0.0, y: topY, width: containerSize.width, height: max(0.0, containerSize.height - topY))\n"
                 "        }\n"
-                "        frameTransition.updateFrame(view: backdrop, frame: backdropFrame)\n"
-                "        CATransaction.begin()\n"
-                "        CATransaction.setDisableActions(true)\n"
-                "        scrim.frame = CGRect(origin: CGPoint(), size: backdropFrame.size)\n"
-                "        maskLayer.frame = CGRect(origin: CGPoint(), size: backdropFrame.size)\n"
-                "        CATransaction.commit()\n"
+                "        let contentColor = isDark\n"
+                "            ? UIColor(red: 0.03, green: 0.03, blue: 0.04, alpha: 1.0)\n"
+                "            : UIColor(white: 0.98, alpha: 1.0)\n"
+                "        let edgeSize = min(backdropFrame.height, max(54.0, backdropFrame.height * 0.68))\n"
+                "        let effectTransition = ComponentTransition(frameTransition)\n"
+                "        effectTransition.setFrame(view: backdrop, frame: backdropFrame)\n"
+                "        backdrop.update(\n"
+                "            content: contentColor,\n"
+                "            blur: true,\n"
+                "            blurRadius: 16.0,\n"
+                "            alpha: isDark ? 0.56 : 0.70,\n"
+                "            rect: backdropFrame,\n"
+                "            edge: .bottom,\n"
+                "            edgeSize: edgeSize,\n"
+                "            transition: effectTransition\n"
+                "        )\n"
                 "        alphaTransition.updateAlpha(layer: backdrop.layer, alpha: alpha)\n"
                 "    }\n\n"
             )
@@ -10236,20 +10359,13 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "TabBarContollerNode V2 blur backdrop helper",
             )
             node_path.write_text(text, encoding="utf-8")
-            print("InterfaceV2: added full-width feathered blur tab bar backdrop")
+            print("InterfaceV2: added native EdgeEffectView progressive blur tab bar backdrop")
 
-    # 5. TabBarController: align compact tab inset + silky crossfade/depth tab switching in Interface 2.0.
+    # 5. TabBarController: silky crossfade/depth tab switching in Interface 2.0 (keep full bar height clearance).
     controller_path = tg / "submodules/TabBarUI/Sources/TabBarController.swift"
     if controller_path.is_file():
         text = controller_path.read_text(encoding="utf-8")
         if "aorusV2SmoothTabs" not in text:
-            old_adj = "!AorusOldInterface.isEnabled && UserDefaults.standard.bool(forKey: \"aorusgram_hide_tab_titles\") ? 16.0 : 0.0 // AorusGram: compact tab titles\n"
-            new_adj = f"(!AorusOldInterface.isEnabled && (UserDefaults.standard.bool(forKey: \"aorusgram_hide_tab_titles\") || ({v2_cond}))) ? 16.0 : 0.0 // AorusGram: compact tab titles\n"
-            if text.count(old_adj) == 2:
-                text = text.replace(old_adj, new_adj)
-            else:
-                raise RuntimeError("InterfaceV2: TabBarController compact tab titles anchor missing")
-
             text = _replace_once(
                 text,
                 "        var transitionScale: CGFloat = 0.998\n"
