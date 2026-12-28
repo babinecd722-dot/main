@@ -1154,6 +1154,12 @@ public final class AorusGlassSurface: NSObject {
         super.init()
     }
 
+    deinit {
+        if self.observes {
+            NotificationCenter.default.removeObserver(self)
+        }
+    }
+
     /// Draws in `host`: the plate, outline and highlight just above `backdrop`, or at the back
     /// when there is none; the shadow and glow in `haloHost`, or in `host`, just under
     /// `haloBelow`, or at the back.
@@ -1314,7 +1320,7 @@ public final class AorusGlassSurface: NSObject {
             if style.replacesGlass && self.drawnPlainly {
                 shown = true
             } else {
-                shown = (UserDefaults.standard.object(forKey: "aorusgram_feature_glass_ui") as? Bool) ?? true
+                shown = self.appliedGlassEnabled
             }
         } else {
             shown = false
@@ -1323,6 +1329,9 @@ public final class AorusGlassSurface: NSObject {
         let decorated = shown && (!fill.isEmpty || tint != nil || style.shine > 0.0 || (edged && !self.edgesOnTop))
         let overlaid = edged && self.edgesOnTop
         let haloed = shown && (style.shadow > 0.0 || style.glow != nil)
+        if !decorated && !overlaid && !haloed && self.decoration == nil && self.overlay == nil && self.halo == nil && self.morphPlate == nil {
+            return
+        }
         let outlines: AorusGlassOutlines? = decorated || overlaid || haloed ? AorusGlassOutlines(size: size, corners: AorusGlassCorners(radius: self.cornerRadius), style: style, arrow: self.arrow) : nil
 
         if decorated, let outlines {

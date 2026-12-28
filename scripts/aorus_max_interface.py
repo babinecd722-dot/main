@@ -1218,6 +1218,12 @@ def patch_profile(tg: Path) -> None:
     )
     text = _edit(
         text,
+        'items[.aorusGram]!.append(PeerInfoScreenDisclosureItem(id: 0, text: "AorusGram", icon: aorusRowIcon,',
+        'items[.aorusGram]!.append(PeerInfoScreenDisclosureItem(id: 0, text: "AorusGram", icon: AorusMaxInterface.isEnabled ? (AorusMaxInterface.aorusSettingsRowIcon(dark: presentationData.theme.overallDarkAppearance) ?? aorusRowIcon) : aorusRowIcon,',
+        "MAX transparent AorusGram settings icon",
+    )
+    text = _edit(
+        text,
         "    var result: [(AnyHashable, [PeerInfoScreenItem])] = []\n    for section in SettingsSection.allCases {\n        if let sectionItems = items[section], !sectionItems.isEmpty {\n            result.append((section, sectionItems))\n        }\n    }\n    return result\n}\n\nfunc settingsEditingItems(",
         "    if AorusMaxInterface.isEnabled {\n"
         "        let aorusMaxDigitalIdTitle = AorusMaxInterface.localizedString(\"TAB_DigitalID\", languageCode: presentationData.strings.baseLanguageCode) ?? \"Цифровой ID\"\n"

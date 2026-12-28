@@ -956,7 +956,7 @@ public final class AorusProxyManager {
                 return
             }
             let probeNumber = isWarmUp ? 0 : sampleCount - remaining + 1
-            probeLatency(endpoint: endpoint, timeout: 2.0) { latency, family, error in
+            probeLatency(endpoint: endpoint, timeout: 1.5) { latency, family, error in
                 AorusRealityManager.shared.recordProxyEvent(
                     stage: "probe",
                     errorCode: error,
@@ -1108,6 +1108,9 @@ public final class AorusProxyManager {
         guard licenseAllowsReality, AorusHybridRoute.shared.allowsTunnelBringUp, pathUp else { return }
         if needsRefresh {
             refresh(force: false)
+        } else if !AorusRealityManager.shared.isReadyForAuthorizedTraffic {
+            AorusHybridRoute.shared.evaluate(reason: "foreground_recovery", force: true)
+            scheduleRefresh()
         } else {
             scheduleRefresh()
         }

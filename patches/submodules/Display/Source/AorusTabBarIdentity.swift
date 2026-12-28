@@ -66,8 +66,20 @@ public enum AorusTabBarCatalogue {
 }
 
 public enum AorusTabBarFeedback {
+    private static let v2Generator: UIImpactFeedbackGenerator = {
+        let generator = UIImpactFeedbackGenerator(style: .soft)
+        generator.prepare()
+        return generator
+    }()
+
     public static func selection() {
-        switch AorusTabBarSettings.current.haptic {
+        let choice = AorusTabBarSettings.current.haptic
+        if choice == .off, AorusInterfaceV2Run.isEnabled, !AorusOldInterface.isEnabled, !AorusMaxInterface.isEnabled {
+            self.v2Generator.impactOccurred(intensity: 0.52)
+            self.v2Generator.prepare()
+            return
+        }
+        switch choice {
         case .off: return
         case .light: UIImpactFeedbackGenerator(style: .light).impactOccurred()
         case .soft: UIImpactFeedbackGenerator(style: .soft).impactOccurred()

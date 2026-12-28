@@ -182,7 +182,8 @@ public final class AorusHybridRoute {
 
     private func setMode(_ next: AorusRouteMode, reason: String) {
         self.lock.lock()
-        guard self.currentMode != next else {
+        let previous = self.currentMode
+        guard previous != next else {
             self.lock.unlock()
             return
         }
@@ -194,7 +195,12 @@ public final class AorusHybridRoute {
         )
         // Order matters at activation: `publishEndpoint` writes the live port before calling
         // `tunnelDidActivate()`, so an observer woken here always finds a live inbound.
-        AorusRealityManager.shared.routeModeDidChange()
+        // During initial cold-start escalation (`.unknown` -> `.escalating`), do not overwrite the
+        // process-bound requirement to `false` before the first bring-up resolves — otherwise
+        // Telegram opens a direct MTProto session on the user's real IP before ATunnel connects.
+        if !(previous == .unknown && next == .escalating) {
+            AorusRealityManager.shared.routeModeDidChange()
+        }
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
         }

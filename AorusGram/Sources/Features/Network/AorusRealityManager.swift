@@ -178,6 +178,7 @@ public final class AorusRealityManager {
     private var rankedEndpoints: [AorusRealityEndpoint] = []
     private var activeEndpoint: AorusRealityEndpoint?
     private var activePort: Int?
+    private var lastPreflightVerifiedAt: TimeInterval = 0
     private var lastPreflightFailureCode: String?
     private var transitionInProgress = false
     private var restartRetryWorkItem: DispatchWorkItem?
@@ -267,11 +268,11 @@ public final class AorusRealityManager {
     /// How long the local SOCKS inbound gets to answer, starting small and doubling. The core
     /// usually binds within tens of milliseconds, and a flat 0.4 per attempt was most of the
     /// wait before the tunnel came up.
-    private let localSocksFirstProbeTimeout: TimeInterval = 0.15
-    private let localSocksMaxProbeTimeout: TimeInterval = 0.4
+    private let localSocksFirstProbeTimeout: TimeInterval = 0.06
+    private let localSocksMaxProbeTimeout: TimeInterval = 0.25
     /// Enough for a loopback connect to be refused, which is the answer being looked for.
-    private let localPortProbeTimeout: TimeInterval = 0.15
-    private let coreStartPollInterval: TimeInterval = 0.02
+    private let localPortProbeTimeout: TimeInterval = 0.06
+    private let coreStartPollInterval: TimeInterval = 0.01
     private let restartRetryDelays: [TimeInterval] = [1, 2, 4, 8, 15, 30]
 
     private init() {
@@ -283,7 +284,10 @@ public final class AorusRealityManager {
             licenseDidLock()
             return
         }
-        publishTunnelRequirement()
+        let currentMode = AorusHybridRoute.shared.mode
+        if currentMode == .tunnel || currentMode == .unavailable {
+            publishTunnelRequirement()
+        }
         queue.async { [weak self] in
             guard let self else { return }
             self.resetDiagnosticTraceOncePerProcess()
@@ -391,7 +395,10 @@ public final class AorusRealityManager {
         rankedEndpoints: [AorusRealityEndpoint],
         reselectEndpoint: Bool = false
     ) {
-        publishTunnelRequirement()
+        let routeMode = AorusHybridRoute.shared.mode
+        if routeMode == .tunnel || routeMode == .unavailable {
+            publishTunnelRequirement()
+        }
         queue.async { [weak self] in
             guard let self else { return }
             // The user's own configuration is on the core. Bank the signed profile so switching
@@ -455,17 +462,24 @@ public final class AorusRealityManager {
                let activePort = self.activePort,
                let activeEndpoint = self.activeEndpoint,
                nextRanked.contains(activeEndpoint) {
-                let preflight = self.realityPreflight(
-                    port: activePort,
-                    endpointPriority: activeEndpoint.priority,
-                    timeout: self.preflightConfirmTimeout
-                )
-                canKeepRunning = preflight == .ready
-                if !canKeepRunning {
-                    self.recordPreflightFailure(
-                        preflight,
-                        endpoint: self.activeEndpoint
+                let now = Date().timeIntervalSince1970
+                if now - self.lastPreflightVerifiedAt < 25.0 {
+                    canKeepRunning = true
+                } else {
+                    let preflight = self.realityPreflight(
+                        port: activePort,
+                        endpointPriority: activeEndpoint.priority,
+                        timeout: self.preflightConfirmTimeout
                     )
+                    canKeepRunning = preflight == .ready
+                    if canKeepRunning {
+                        self.lastPreflightVerifiedAt = Date().timeIntervalSince1970
+                    } else {
+                        self.recordPreflightFailure(
+                            preflight,
+                            endpoint: self.activeEndpoint
+                        )
+                    }
                 }
             }
             self.recordDiagnostic(stage: "profile_applied")
@@ -630,10 +644,13 @@ public final class AorusRealityManager {
         transitionInProgress = true
         defer { transitionInProgress = false }
         recordDiagnostic(stage: "starting_core")
-        _ = invoke(method: "stopXray")
-        waitForCoreStop()
+        if isCoreRunning() {
+            _ = invoke(method: "stopXray")
+            waitForCoreStop()
+        }
         activePort = nil
         activeEndpoint = nil
+        lastPreflightVerifiedAt = 0
         lastPreflightFailureCode = nil
         clearEndpoint(postUpdate: false)
 
@@ -774,6 +791,7 @@ public final class AorusRealityManager {
             }
             activePort = localPort
             activeEndpoint = endpoint
+            lastPreflightVerifiedAt = Date().timeIntervalSince1970
             rankedEndpoints = [endpoint] + rankedEndpoints.filter { $0 != endpoint }
             cancelRestartRetryLocked(resetAttempt: true)
             recordDiagnostic(
@@ -834,6 +852,7 @@ public final class AorusRealityManager {
         waitForCoreStop()
         activePort = nil
         activeEndpoint = nil
+        lastPreflightVerifiedAt = 0
         if clearProfile {
             profile = nil
             rankedEndpoints.removeAll(keepingCapacity: false)
@@ -1067,10 +1086,14 @@ public final class AorusRealityManager {
             case .failed:
                 state.finish(.localConnectFailed)
                 connection.cancel()
-            case .waiting:
-                // The localhost route can briefly wait while Xray finishes
-                // binding. The probe timeout remains the failure boundary.
-                break
+            case let .waiting(error):
+                // On iOS, connecting to an unbound loopback port enters `.waiting(ECONNREFUSED)`
+                // rather than `.failed`. Return immediately for local port/readiness probes so
+                // startup does not stall for the entire probe timeout on every check.
+                if !requireTunnelConnect, case .posix(.ECONNREFUSED) = error {
+                    state.finish(.localConnectFailed)
+                    connection.cancel()
+                }
             case .cancelled:
                 state.finish(.localConnectFailed)
             default:

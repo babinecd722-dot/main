@@ -88,6 +88,38 @@ def patch_native_proxy_updates(tg: Path, proxy_expression: str) -> None:
         "    func refreshAorusProxySettings() {\n",
         "native proxy seed",
     )
+    anchor = "    private let webProxyCarrierDemandDisposable = MetaDisposable()\n"
+    text = replace(
+        text,
+        anchor,
+        anchor + "    private var aorusProxyObserver: NSObjectProtocol?\n",
+        "network proxy observer property",
+    )
+    anchor = (
+        "        self.webProxyCarrierDemandDisposable.set(webProxyCarrierDemand.start(next: { wanted in\n"
+        "            WebProxyTransport.shared.setCarrierDemand(leaseToken, wanted: wanted && !leaseIsAppExtension)\n"
+        "        }))\n"
+    )
+    text = replace(
+        text,
+        anchor,
+        anchor
+        + "        // AorusGram: every Network instance (main, unauthorized, supplementary/media) observes\n"
+        + "        // ATunnel endpoint updates directly and reconciles immediately so no cold-start race\n"
+        + "        // can leave any MTProto session on a direct IP.\n"
+        + "        self.aorusProxyObserver = NotificationCenter.default.addObserver(forName: NSNotification.Name(\"aorusgram_proxy_config_updated\"), object: nil, queue: nil) { [weak self] _ in\n"
+        + "            self?.refreshAorusProxySettings()\n"
+        + "        }\n"
+        + "        self.refreshAorusProxySettings()\n",
+        "network proxy observer registration",
+    )
+    anchor = "        self.webProxyCarrierDemandDisposable.dispose()\n"
+    text = replace(
+        text,
+        anchor,
+        anchor + "        if let aorusProxyObserver = self.aorusProxyObserver {\n            NotificationCenter.default.removeObserver(aorusProxyObserver)\n        }\n",
+        "network proxy observer cleanup",
+    )
     network.write_text(text)
 
     account = tg / "submodules/TelegramCore/Sources/Account/Account.swift"
@@ -97,6 +129,7 @@ def patch_native_proxy_updates(tg: Path, proxy_expression: str) -> None:
         let aorusProxyObserver = NotificationCenter.default.addObserver(forName: NSNotification.Name("aorusgram_proxy_config_updated"), object: nil, queue: nil) { [weak network] _ in
             network?.refreshAorusProxySettings()
         }
+        network.refreshAorusProxySettings()
         self.managedOperationsDisposable.add(ActionDisposable {
             NotificationCenter.default.removeObserver(aorusProxyObserver)
         })

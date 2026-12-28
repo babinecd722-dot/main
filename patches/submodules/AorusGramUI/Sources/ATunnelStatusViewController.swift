@@ -1265,16 +1265,12 @@ final class ATunnelStatusViewController: UIViewController {
                     subtitle: aorusL("Данные ещё не получены. Подождите немного.", "Data not yet available. Wait a moment.")
                 )
             } else {
-                var subtitleText = aorusL("Проверьте интернет или запустите диагностику.", "Check your internet or run diagnostics.")
-                if let code = diag?.lastError, !code.isEmpty {
-                    subtitleText += "\n(\(code))"
-                }
                 card = makeStatusCard(
                     iconName: "exclamationmark.triangle.fill",
                     iconColor: .systemOrange,
                     showSpinner: false,
                     title: aorusL("Серверы не загружены", "Servers not loaded"),
-                    subtitle: subtitleText
+                    subtitle: aorusL("Проверьте интернет или запустите диагностику.", "Check your internet or run diagnostics.")
                 )
             }
             serverCardsStack.addArrangedSubview(card)
@@ -1301,24 +1297,22 @@ final class ATunnelStatusViewController: UIViewController {
         card.layer.cornerCurve = .continuous
 
         let leadingContainer = UIView()
-        leadingContainer.backgroundColor = iconColor.withAlphaComponent(0.14)
-        leadingContainer.layer.cornerRadius = 11
-        leadingContainer.layer.cornerCurve = .continuous
+        leadingContainer.backgroundColor = .clear
         leadingContainer.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(leadingContainer)
 
         if showSpinner {
-            let spinner = UIActivityIndicatorView(style: .medium)
-            spinner.color = iconColor
-            spinner.startAnimating()
+            let spinner = ATunnelOrbitSpinnerView(accentColor: iconColor)
             spinner.translatesAutoresizingMaskIntoConstraints = false
             leadingContainer.addSubview(spinner)
             NSLayoutConstraint.activate([
                 spinner.centerXAnchor.constraint(equalTo: leadingContainer.centerXAnchor),
                 spinner.centerYAnchor.constraint(equalTo: leadingContainer.centerYAnchor),
+                spinner.widthAnchor.constraint(equalToConstant: 30),
+                spinner.heightAnchor.constraint(equalToConstant: 30),
             ])
         } else if let iconName {
-            let cfg = UIImage.SymbolConfiguration(pointSize: 19, weight: .semibold)
+            let cfg = UIImage.SymbolConfiguration(pointSize: 22, weight: .semibold)
             let icon = UIImageView(image: UIImage(systemName: iconName, withConfiguration: cfg))
             icon.tintColor = iconColor
             icon.contentMode = .scaleAspectFit
@@ -1327,8 +1321,8 @@ final class ATunnelStatusViewController: UIViewController {
             NSLayoutConstraint.activate([
                 icon.centerXAnchor.constraint(equalTo: leadingContainer.centerXAnchor),
                 icon.centerYAnchor.constraint(equalTo: leadingContainer.centerYAnchor),
-                icon.widthAnchor.constraint(equalToConstant: 22),
-                icon.heightAnchor.constraint(equalToConstant: 22),
+                icon.widthAnchor.constraint(equalToConstant: 26),
+                icon.heightAnchor.constraint(equalToConstant: 26),
             ])
         }
 
@@ -1351,8 +1345,8 @@ final class ATunnelStatusViewController: UIViewController {
         NSLayoutConstraint.activate([
             leadingContainer.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
             leadingContainer.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-            leadingContainer.widthAnchor.constraint(equalToConstant: 36),
-            leadingContainer.heightAnchor.constraint(equalToConstant: 36),
+            leadingContainer.widthAnchor.constraint(equalToConstant: 32),
+            leadingContainer.heightAnchor.constraint(equalToConstant: 32),
 
             titleLbl.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
             titleLbl.leadingAnchor.constraint(equalTo: leadingContainer.trailingAnchor, constant: 12),
@@ -1889,12 +1883,6 @@ private final class ATunnelDiagnosticsViewController: UIViewController {
     private func showResult(prev: String?, new: String?, serversDown: Bool, tunnelBlocked: Bool) {
         diagnosticsBanner.setCompleted(!serversDown && !tunnelBlocked && new != nil)
         let cfg = UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)
-        let errorSuffix: String
-        if let code = parsedDiag()?.lastError, !code.isEmpty {
-            errorSuffix = " (\(code))"
-        } else {
-            errorSuffix = ""
-        }
         if tunnelBlocked {
             resultIcon.image = UIImage(systemName: "lock.slash.fill", withConfiguration: cfg)
             resultIcon.tintColor = .systemRed
@@ -1902,12 +1890,12 @@ private final class ATunnelDiagnosticsViewController: UIViewController {
             resultBody.text = aorusL(
                 "Сервер отвечает, но защищённый маршрут не установлен.",
                 "The server responds, but the protected route is not established."
-            ) + errorSuffix
+            )
         } else if serversDown {
             resultIcon.image = UIImage(systemName: "wifi.slash", withConfiguration: cfg)
             resultIcon.tintColor = .systemRed
             resultTitle.text = aorusL("Серверы недоступны", "Servers unreachable")
-            resultBody.text  = aorusL("Нет ответа ни от одного сервера. Проверьте интернет.", "No server responded. Check your internet.") + errorSuffix
+            resultBody.text  = aorusL("Нет ответа ни от одного сервера. Проверьте интернет.", "No server responded. Check your internet.")
         } else if let n = new, n != prev, let p = prev {
             resultIcon.image = UIImage(systemName: "arrow.triangle.2.circlepath", withConfiguration: cfg)
             resultIcon.tintColor = UIColor(red: 0.20, green: 0.78, blue: 0.35, alpha: 1)
@@ -2098,6 +2086,153 @@ private final class DiagStepRow: UIView {
             stateIcon.image = UIImage(systemName: "xmark.circle.fill", withConfiguration: cfg)
             stateIcon.tintColor = .systemRed
             UIView.animate(withDuration: 0.25) { self.stateIcon.alpha = 1 }
+        }
+    }
+}
+
+// MARK: - ATunnelOrbitSpinnerView
+
+/// Sleek dual-orbit loading icon for server provisioning with zero background fill.
+/// Uses pure CoreAnimation (no DisplayLink) and restarts cleanly across window/app lifecycle transitions.
+private final class ATunnelOrbitSpinnerView: UIView {
+    private let trackLayer = CAShapeLayer()
+    private let outerArcLayer = CAShapeLayer()
+    private let innerArcLayer = CAShapeLayer()
+    private let coreDotLayer = CAShapeLayer()
+    private var foregroundObserver: NSObjectProtocol?
+
+    init(accentColor: UIColor) {
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+
+        trackLayer.fillColor = UIColor.clear.cgColor
+        trackLayer.strokeColor = accentColor.withAlphaComponent(0.18).cgColor
+        trackLayer.lineWidth = 1.75
+        layer.addSublayer(trackLayer)
+
+        outerArcLayer.fillColor = UIColor.clear.cgColor
+        outerArcLayer.strokeColor = accentColor.cgColor
+        outerArcLayer.lineWidth = 2.6
+        outerArcLayer.lineCap = .round
+        layer.addSublayer(outerArcLayer)
+
+        innerArcLayer.fillColor = UIColor.clear.cgColor
+        innerArcLayer.strokeColor = accentColor.withAlphaComponent(0.62).cgColor
+        innerArcLayer.lineWidth = 2.0
+        innerArcLayer.lineCap = .round
+        layer.addSublayer(innerArcLayer)
+
+        coreDotLayer.fillColor = accentColor.cgColor
+        layer.addSublayer(coreDotLayer)
+
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.syncAnimations()
+        }
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        if let foregroundObserver {
+            NotificationCenter.default.removeObserver(foregroundObserver)
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let outerRadius = min(bounds.width, bounds.height) * 0.5 - 2.0
+        let innerRadius = max(3.0, outerRadius - 5.2)
+        let dotRadius: CGFloat = 2.6
+
+        trackLayer.frame = bounds
+        trackLayer.path = UIBezierPath(
+            arcCenter: center,
+            radius: outerRadius,
+            startAngle: 0,
+            endAngle: CGFloat.pi * 2.0,
+            clockwise: true
+        ).cgPath
+
+        outerArcLayer.frame = bounds
+        outerArcLayer.path = UIBezierPath(
+            arcCenter: center,
+            radius: outerRadius,
+            startAngle: -CGFloat.pi * 0.5,
+            endAngle: CGFloat.pi * 0.78,
+            clockwise: true
+        ).cgPath
+
+        innerArcLayer.frame = bounds
+        innerArcLayer.path = UIBezierPath(
+            arcCenter: center,
+            radius: innerRadius,
+            startAngle: CGFloat.pi * 0.2,
+            endAngle: CGFloat.pi * 0.95,
+            clockwise: true
+        ).cgPath
+
+        coreDotLayer.frame = bounds
+        coreDotLayer.path = UIBezierPath(
+            ovalIn: CGRect(
+                x: center.x - dotRadius,
+                y: center.y - dotRadius,
+                width: dotRadius * 2.0,
+                height: dotRadius * 2.0
+            )
+        ).cgPath
+
+        syncAnimations()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        syncAnimations()
+    }
+
+    private func syncAnimations() {
+        guard window != nil, !UIAccessibility.isReduceMotionEnabled else {
+            outerArcLayer.removeAnimation(forKey: "aorusOrbitOuter")
+            innerArcLayer.removeAnimation(forKey: "aorusOrbitInner")
+            coreDotLayer.removeAnimation(forKey: "aorusOrbitPulse")
+            return
+        }
+        if outerArcLayer.animation(forKey: "aorusOrbitOuter") == nil {
+            let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+            spin.fromValue = 0.0
+            spin.toValue = Double.pi * 2.0
+            spin.duration = 0.95
+            spin.repeatCount = .infinity
+            spin.isRemovedOnCompletion = false
+            outerArcLayer.add(spin, forKey: "aorusOrbitOuter")
+        }
+        if innerArcLayer.animation(forKey: "aorusOrbitInner") == nil {
+            let reverseSpin = CABasicAnimation(keyPath: "transform.rotation.z")
+            reverseSpin.fromValue = 0.0
+            reverseSpin.toValue = -Double.pi * 2.0
+            reverseSpin.duration = 1.45
+            reverseSpin.repeatCount = .infinity
+            reverseSpin.isRemovedOnCompletion = false
+            innerArcLayer.add(reverseSpin, forKey: "aorusOrbitInner")
+        }
+        if coreDotLayer.animation(forKey: "aorusOrbitPulse") == nil {
+            let pulse = CABasicAnimation(keyPath: "opacity")
+            pulse.fromValue = 0.45
+            pulse.toValue = 1.0
+            pulse.duration = 0.75
+            pulse.autoreverses = true
+            pulse.repeatCount = .infinity
+            pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            pulse.isRemovedOnCompletion = false
+            coreDotLayer.add(pulse, forKey: "aorusOrbitPulse")
         }
     }
 }
