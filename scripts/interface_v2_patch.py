@@ -10075,17 +10075,13 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "            let aorusHasCustomInk = !component.aorusUsesNativeAppearance && (component.isSelected ? aorusAppearance.active : aorusAppearance.inactive) != nil\n"
                 "            let iconTintColor = (component.isSelected && component.tintSelectedItem && !component.isSearchActive) ? component.theme.rootController.tabBar.selectedTextColor : unselectedColor\n",
                 "            // AorusGram: the theme's colour for a tab not chosen (aorus_tab_settings.patch_theme_tab_colours).\n"
+                "            let unselectedColor = component.aorusUsesNativeAppearance ? tabBarUnselectedItemColor(theme: component.theme) : component.theme.rootController.tabBar.textColor\n"
                 f"            let aorusV2BlurBar = {v2_cond}\n"
                 "            let aorusAppearance = AorusTabBarSettings.current.appearance(dark: component.theme.overallDarkAppearance)\n"
                 "            let aorusHasCustomInk = !component.aorusUsesNativeAppearance && (component.isSelected ? aorusAppearance.active : aorusAppearance.inactive) != nil\n"
-                "            let unselectedColor: UIColor\n"
-                "            if aorusV2BlurBar && !aorusHasCustomInk {\n"
-                "                unselectedColor = component.theme.overallDarkAppearance ? UIColor(white: 1.0, alpha: 0.48) : UIColor(white: 0.0, alpha: 0.42)\n"
-                "            } else {\n"
-                "                unselectedColor = component.aorusUsesNativeAppearance ? tabBarUnselectedItemColor(theme: component.theme) : component.theme.rootController.tabBar.textColor\n"
-                "            }\n"
+                "            let aorusUnselectedColor: UIColor = (aorusV2BlurBar && !aorusHasCustomInk) ? (component.theme.overallDarkAppearance ? UIColor(white: 1.0, alpha: 0.48) : UIColor(white: 0.0, alpha: 0.42)) : unselectedColor\n"
                 "            let aorusSelectedColor: UIColor = (aorusV2BlurBar && !aorusHasCustomInk) ? (component.theme.overallDarkAppearance ? UIColor.white : UIColor.black) : component.theme.rootController.tabBar.selectedTextColor\n"
-                "            let iconTintColor = (component.isSelected && component.tintSelectedItem && !component.isSearchActive) ? aorusSelectedColor : unselectedColor\n",
+                "            let iconTintColor = (component.isSelected && component.tintSelectedItem && !component.isSearchActive) ? aorusSelectedColor : aorusUnselectedColor\n",
                 "TabBarComponent V2 gray inactive / white active colors",
             )
             text = _replace_once(
@@ -10210,12 +10206,12 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "            scrim = gradient\n"
                 "            maskLayer = mask\n"
                 "        }\n"
-                "        if backdrop.superview !== self.view {\n"
-                "            if tabBarComponentView.superview === self.view {\n"
+                "        if tabBarComponentView.superview === self.view {\n"
+                "            if backdrop.superview !== self.view || (self.view.subviews.firstIndex(of: backdrop) ?? 0) > (self.view.subviews.firstIndex(of: tabBarComponentView) ?? 0) {\n"
                 "                self.view.insertSubview(backdrop, belowSubview: tabBarComponentView)\n"
-                "            } else {\n"
-                "                self.view.addSubview(backdrop)\n"
                 "            }\n"
+                "        } else if backdrop.superview !== self.view {\n"
+                "            self.view.addSubview(backdrop)\n"
                 "        }\n"
                 "        let backdropFrame: CGRect\n"
                 "        if self.aorusIsPreview {\n"
