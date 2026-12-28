@@ -10087,8 +10087,8 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
             text = _replace_once(
                 text,
                 "            let search = component.axis == .horizontal ? component.search : nil\n",
-                "            let search = component.axis == .horizontal ? component.search : nil\n"
                 f"            let aorusV2FlatBlur = {v2_cond} && component.axis == .horizontal\n"
+                "            let search = (component.axis == .horizontal && !aorusV2FlatBlur) ? component.search : nil\n"
                 "            self.liquidLensView.setAorusChromeHidden(aorusV2FlatBlur)\n",
                 "TabBarComponent V2 flat blur flag",
             )
@@ -10339,16 +10339,10 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
             )
             text = _replace_once(
                 text,
-                "                search: sidePlacement != nil || UserDefaults.standard.bool(forKey: \"aorusgram_hide_search_button\") ? nil : self.currentController?.tabBarSearchState.flatMap { tabBarSearchState in // AorusGram: hide search button\n",
-                "                search: sidePlacement != nil || aorusV2FlatBlur || UserDefaults.standard.bool(forKey: \"aorusgram_hide_search_button\") ? nil : self.currentController?.tabBarSearchState.flatMap { tabBarSearchState in // AorusGram: hide search button\n",
-                "TabBarContollerNode V2 hide floating glass search pill",
-            )
-            text = _replace_once(
-                text,
                 "                hideTitles: UserDefaults.standard.bool(forKey: \"aorusgram_hide_tab_titles\"),\n"
                 "                compactPanel: UserDefaults.standard.bool(forKey: \"aorusgram_compact_tab_bar\")\n",
                 f"                hideTitles: UserDefaults.standard.bool(forKey: \"aorusgram_hide_tab_titles\") || ({v2_cond}),\n"
-                "                compactPanel: aorusV2FlatBlur ? false : UserDefaults.standard.bool(forKey: \"aorusgram_compact_tab_bar\")\n",
+                "                compactPanel: UserDefaults.standard.bool(forKey: \"aorusgram_compact_tab_bar\") && !aorusV2FlatBlur\n",
                 "TabBarContollerNode V2 hideTitles and full-width spacing",
             )
             text = _replace_once(
