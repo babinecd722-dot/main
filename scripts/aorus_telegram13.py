@@ -217,6 +217,7 @@ def patch_native_proxy_updates(tg: Path, proxy_expression: str) -> None:
             "            if !unsupported {\n"
             "                self.holdForUnsupportedProxy = false\n"
             "                self.applyPaused()\n"
+            "                self.invalidateInitialization()\n"
             "            }\n"
             "        }\n"
             "\n"

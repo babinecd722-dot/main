@@ -10095,7 +10095,7 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
             text = _replace_once(
                 text,
                 "                barHeight = (component.hideTitles && component.axis == .horizontal ? tabBarCompactItemThickness : 56.0) + innerInset * 2.0\n",
-                "                barHeight = aorusV2FlatBlur ? 60.0 : ((component.hideTitles && component.axis == .horizontal ? tabBarCompactItemThickness : 56.0) + innerInset * 2.0)\n",
+                "                barHeight = aorusV2FlatBlur ? 64.0 : ((component.hideTitles && component.axis == .horizontal ? tabBarCompactItemThickness : 56.0) + innerInset * 2.0)\n",
                 "TabBarComponent V2 taller bar height",
             )
             text = _replace_once(
@@ -10109,7 +10109,7 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "                var itemFrame = itemsLayout.itemFrames[index]\n",
                 "                var itemFrame = itemsLayout.itemFrames[index]\n"
                 "                if aorusV2FlatBlur {\n"
-                "                    itemFrame = CGRect(x: itemFrame.minX, y: floor((barHeight - 56.0) * 0.5), width: itemFrame.width, height: 56.0)\n"
+                "                    itemFrame = CGRect(x: itemFrame.minX, y: floor((barHeight - 60.0) * 0.5), width: itemFrame.width, height: 60.0)\n"
                 "                }\n",
                 "TabBarComponent V2 larger item frame height",
             )
@@ -10122,7 +10122,11 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "                        theme: component.theme,\n"
                 "                        isSearchActive: search?.isActive == true,\n"
                 "                        showsTitle: aorusShowsTitles && (component.aorusUsesNativeAppearance || !(AorusTabBarSettings.current.selectedTitleOnly && item.id != component.selectedId)),\n"
-                "                        isSelected: false,\n",
+                "                        isSelected: false,\n"
+                "                        tintSelectedItem: component.tintSelectedItem,\n"
+                "                        isSystemLayout: isSystemLayout,\n"
+                "                        isUnconstrained: false\n"
+                "                    )),\n",
                 "                let _ = itemView.update(\n"
                 "                    transition: self.aorusIsPreview ? .immediate : itemTransition,\n"
                 "                    component: AnyComponent(ItemComponent(\n"
@@ -10130,7 +10134,12 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "                        theme: component.theme,\n"
                 "                        isSearchActive: search?.isActive == true,\n"
                 "                        showsTitle: aorusShowsTitles && (component.aorusUsesNativeAppearance || !(AorusTabBarSettings.current.selectedTitleOnly && item.id != component.selectedId)),\n"
-                "                        isSelected: aorusV2FlatBlur ? isItemSelected : false,\n",
+                "                        isSelected: aorusV2FlatBlur ? isItemSelected : false,\n"
+                "                        tintSelectedItem: component.tintSelectedItem,\n"
+                "                        isSystemLayout: isSystemLayout,\n"
+                "                        isUnconstrained: false,\n"
+                "                        isV2FlatBlur: aorusV2FlatBlur\n"
+                "                    )),\n",
                 "TabBarComponent V2 direct selected tint in contentView",
             )
             text = _replace_once(
@@ -10147,6 +10156,53 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
             )
             text = _replace_once(
                 text,
+                "    /// Measures the title alone: its width at the unselected font is the item's size.\n"
+                "    let isUnconstrained: Bool\n"
+                "    \n"
+                "    init(item: TabBarComponent.Item, theme: PresentationTheme, isSearchActive: Bool, showsTitle: Bool, isSelected: Bool, tintSelectedItem: Bool, isSystemLayout: Bool, isUnconstrained: Bool) {\n"
+                "        self.item = item\n"
+                "        self.theme = theme\n"
+                "        self.isSearchActive = isSearchActive\n"
+                "        self.showsTitle = showsTitle\n"
+                "        self.isSelected = isSelected\n"
+                "        self.tintSelectedItem = tintSelectedItem\n"
+                "        self.isSystemLayout = isSystemLayout\n"
+                "        self.isUnconstrained = isUnconstrained\n"
+                "    }\n",
+                "    /// Measures the title alone: its width at the unselected font is the item's size.\n"
+                "    let isUnconstrained: Bool\n"
+                "    let isV2FlatBlur: Bool\n"
+                "    \n"
+                "    init(item: TabBarComponent.Item, theme: PresentationTheme, isSearchActive: Bool, showsTitle: Bool, isSelected: Bool, tintSelectedItem: Bool, isSystemLayout: Bool, isUnconstrained: Bool, isV2FlatBlur: Bool = false) {\n"
+                "        self.item = item\n"
+                "        self.theme = theme\n"
+                "        self.isSearchActive = isSearchActive\n"
+                "        self.showsTitle = showsTitle\n"
+                "        self.isSelected = isSelected\n"
+                "        self.tintSelectedItem = tintSelectedItem\n"
+                "        self.isSystemLayout = isSystemLayout\n"
+                "        self.isUnconstrained = isUnconstrained\n"
+                "        self.isV2FlatBlur = isV2FlatBlur\n"
+                "    }\n",
+                "ItemComponent isV2FlatBlur property",
+            )
+            text = _replace_once(
+                text,
+                "        if lhs.isUnconstrained != rhs.isUnconstrained {\n"
+                "            return false\n"
+                "        }\n"
+                "        return true\n",
+                "        if lhs.isUnconstrained != rhs.isUnconstrained {\n"
+                "            return false\n"
+                "        }\n"
+                "        if lhs.isV2FlatBlur != rhs.isV2FlatBlur {\n"
+                "            return false\n"
+                "        }\n"
+                "        return true\n",
+                "ItemComponent isV2FlatBlur equality",
+            )
+            text = _replace_once(
+                text,
                 "            // AorusGram: the theme's colour for a tab not chosen (aorus_tab_settings.patch_theme_tab_colours).\n"
                 "            let unselectedColor = component.aorusUsesNativeAppearance ? tabBarUnselectedItemColor(theme: component.theme) : component.theme.rootController.tabBar.textColor\n"
                 "            let aorusAppearance = AorusTabBarSettings.current.appearance(dark: component.theme.overallDarkAppearance)\n"
@@ -10154,8 +10210,8 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "            let iconTintColor = (component.isSelected && component.tintSelectedItem && !component.isSearchActive) ? component.theme.rootController.tabBar.selectedTextColor : unselectedColor\n",
                 "            // AorusGram: the theme's colour for a tab not chosen (aorus_tab_settings.patch_theme_tab_colours).\n"
                 "            let unselectedColor = component.aorusUsesNativeAppearance ? tabBarUnselectedItemColor(theme: component.theme) : component.theme.rootController.tabBar.textColor\n"
-                f"            let aorusV2BlurBar = {v2_cond}\n"
-                "            let aorusV2IconScale: CGFloat = aorusV2BlurBar ? 1.28 : 1.0\n"
+                "            let aorusV2BlurBar = component.isV2FlatBlur\n"
+                "            let aorusV2IconScale: CGFloat = aorusV2BlurBar ? 1.22 : 1.0\n"
                 "            let aorusAppearance = AorusTabBarSettings.current.appearance(dark: component.theme.overallDarkAppearance)\n"
                 "            let aorusHasCustomInk = !component.aorusUsesNativeAppearance && (component.isSelected ? aorusAppearance.active : aorusAppearance.inactive) != nil\n"
                 "            let aorusUnselectedColor: UIColor = (aorusV2BlurBar && !aorusHasCustomInk) ? (component.theme.overallDarkAppearance ? UIColor(white: 1.0, alpha: 0.56) : UIColor(white: 0.0, alpha: 0.44)) : unselectedColor\n"
@@ -10220,7 +10276,7 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "TabBarComponent V2 larger custom animated icons",
             )
             tab_component_path.write_text(text, encoding="utf-8")
-            print("InterfaceV2: configured taller flat-blur TabBarComponent with larger icons and no tap animations")
+            print("InterfaceV2: configured taller flat-blur TabBarComponent with larger horizontal icons and no tap animations")
 
     # 4. TabBarUI/BUILD + TabBarContollerNode: full-width native EdgeEffectView (VariableBlurView)
     #    progressive blur zone behind icons — never masks UIVisualEffectView (which renders black on iOS).
@@ -10257,9 +10313,43 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
             )
             text = _replace_once(
                 text,
-                "                hideTitles: UserDefaults.standard.bool(forKey: \"aorusgram_hide_tab_titles\"),\n",
-                f"                hideTitles: UserDefaults.standard.bool(forKey: \"aorusgram_hide_tab_titles\") || ({v2_cond}),\n",
-                "TabBarContollerNode V2 hideTitles",
+                "            if let tabBarView = self.tabBarView.view {\n"
+                "                self.view.bringSubviewToFront(tabBarView)\n"
+                "            }\n",
+                "            if let tabBarView = self.tabBarView.view {\n"
+                "                self.view.bringSubviewToFront(tabBarView)\n"
+                "                if let backdrop = self.aorusV2BlurBackdropView {\n"
+                "                    self.view.insertSubview(backdrop, belowSubview: tabBarView)\n"
+                "                }\n"
+                "            }\n",
+                "TabBarContollerNode keep V2 blur backdrop above new tab on tab switch",
+            )
+            text = _replace_once(
+                text,
+                "        if let current = self.tabBarView.view, current !== previous {\n"
+                "            self.view.insertSubview(current, belowSubview: previous)\n"
+                "        }\n",
+                "        if let current = self.tabBarView.view, current !== previous {\n"
+                "            self.view.insertSubview(current, belowSubview: previous)\n"
+                "            if let backdrop = self.aorusV2BlurBackdropView {\n"
+                "                self.view.insertSubview(backdrop, belowSubview: current)\n"
+                "            }\n"
+                "        }\n",
+                "TabBarContollerNode keep V2 blur backdrop below rebuilt bar on resume",
+            )
+            text = _replace_once(
+                text,
+                "                search: sidePlacement != nil || UserDefaults.standard.bool(forKey: \"aorusgram_hide_search_button\") ? nil : self.currentController?.tabBarSearchState.flatMap { tabBarSearchState in // AorusGram: hide search button\n",
+                "                search: sidePlacement != nil || aorusV2FlatBlur || UserDefaults.standard.bool(forKey: \"aorusgram_hide_search_button\") ? nil : self.currentController?.tabBarSearchState.flatMap { tabBarSearchState in // AorusGram: hide search button\n",
+                "TabBarContollerNode V2 hide floating glass search pill",
+            )
+            text = _replace_once(
+                text,
+                "                hideTitles: UserDefaults.standard.bool(forKey: \"aorusgram_hide_tab_titles\"),\n"
+                "                compactPanel: UserDefaults.standard.bool(forKey: \"aorusgram_compact_tab_bar\")\n",
+                f"                hideTitles: UserDefaults.standard.bool(forKey: \"aorusgram_hide_tab_titles\") || ({v2_cond}),\n"
+                "                compactPanel: aorusV2FlatBlur ? false : UserDefaults.standard.bool(forKey: \"aorusgram_compact_tab_bar\")\n",
+                "TabBarContollerNode V2 hideTitles and full-width spacing",
             )
             text = _replace_once(
                 text,
@@ -10276,7 +10366,7 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 f"        let aorusV2FlatBlur = {v2_cond} && sidePlacement == nil\n"
                 "        if aorusV2FlatBlur {\n"
                 "            tabBarBottomInset = max(max(12.0, params.layout.insets(options: []).bottom - 14.0), keyboardBottomInset)\n"
-                "            tabBarSideInset = 14.0\n"
+                "            tabBarSideInset = 6.0\n"
                 "        } else if isSystemLayout {\n"
                 "            // iOS 27 floats the bar at least 21pt above the bottom edge and from the sides (`minimumPlatterInsets`),\n"
                 "            // and higher by as much as the safe area reaches past the home affordance's 21pt allowance in a 34pt\n"
@@ -10330,21 +10420,23 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "        if self.aorusIsPreview {\n"
                 "            backdropFrame = CGRect(origin: CGPoint(), size: containerSize)\n"
                 "        } else {\n"
-                "            let topY = max(0.0, tabBarFrame.minY - 26.0)\n"
+                "            // EdgeEffectView leaves the top 14pt unblurred before ramping in, so start\n"
+                "            // 46pt above the bar to deliver creamy progressive blur across the full icon band.\n"
+                "            let topY = max(0.0, tabBarFrame.minY - 46.0)\n"
                 "            backdropFrame = CGRect(x: 0.0, y: topY, width: containerSize.width, height: max(0.0, containerSize.height - topY))\n"
                 "        }\n"
                 "        let contentColor = isDark\n"
                 "            ? UIColor(red: 0.03, green: 0.03, blue: 0.04, alpha: 1.0)\n"
                 "            : UIColor(white: 0.98, alpha: 1.0)\n"
-                "        let edgeSize = min(backdropFrame.height, max(54.0, backdropFrame.height * 0.68))\n"
+                "        let edgeSize = min(backdropFrame.height, max(76.0, backdropFrame.height * 0.74))\n"
                 "        let effectTransition = ComponentTransition(frameTransition)\n"
                 "        effectTransition.setFrame(view: backdrop, frame: backdropFrame)\n"
                 "        backdrop.update(\n"
                 "            content: contentColor,\n"
                 "            blur: true,\n"
-                "            blurRadius: 16.0,\n"
-                "            alpha: isDark ? 0.56 : 0.70,\n"
-                "            rect: backdropFrame,\n"
+                "            blurRadius: 24.0,\n"
+                "            alpha: isDark ? 0.48 : 0.56,\n"
+                "            rect: CGRect(origin: CGPoint(), size: backdropFrame.size),\n"
                 "            edge: .bottom,\n"
                 "            edgeSize: edgeSize,\n"
                 "            transition: effectTransition\n"
