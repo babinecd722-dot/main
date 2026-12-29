@@ -83,6 +83,8 @@ def patch_tab_switch_safety(tg: Path) -> None:
         "                |> deliverOnMainQueue).start(next: { _ in\n"
         "                    if let strongSelf = self {\n",
         "                strongSelf.pendingControllerDisposable.set((targetController.ready.get()\n"
+        "                |> filter { $0 }\n"
+        "                |> take(1)\n"
         "                |> deliverOnMainQueue).start(next: { [weak targetController] _ in\n"
         "                    if let strongSelf = self, let targetController,\n"
         "                       strongSelf.controllers.indices.contains(index), strongSelf.controllers[index] === targetController {\n",

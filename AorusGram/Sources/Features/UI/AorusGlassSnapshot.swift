@@ -111,6 +111,7 @@ public enum AorusGlassSnapshot {
         // app may merely be under a system panel, with its own glass still live.
         center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
             guard !self.frozen.isEmpty else { return }
+            self.generation &+= 1 // Supersede any queued re-cut before releasing its sources.
             self.refit()
             self.reveal()
             // The last re-cut is done: the photographs have served their purpose.
@@ -162,27 +163,27 @@ public enum AorusGlassSnapshot {
         // Center, a notification or Face ID, so it is held to a budget: a few panes and a
         // couple of screens' worth of pixels in all, and no second window once the first has
         // taken its time.
-        let started = CFAbsoluteTimeGetCurrent()
+        let deadline = CACurrentMediaTime() + Self.timeBudget
         var budget = Budget()
         for window in self.windows() {
-            if CFAbsoluteTimeGetCurrent() - started > Self.timeBudget { break }
+            if CACurrentMediaTime() >= deadline { break }
             // Spent panes stop everything: nothing more can be added, so no further window is
             // captured. `capture` drives a full synchronous render pass with no interruption of
             // its own, so the one sure way not to pay for it is not to start it.
             if budget.panes >= Self.paneLimit { break }
-            // A live AVSampleBufferDisplayLayer (e.g., an animated profile banner) can stall
-            // synchronous `drawHierarchy` IPC with the render server during the exit transition.
-            if self.hasActiveSampleBufferLayer(in: window) { continue }
             var panes: [UIView] = []
-            self.collectPanes(in: window, into: &panes)
+            self.collectPanes(in: window, into: &panes, deadline: deadline)
             guard !panes.isEmpty else { continue }
+            // Skip synchronous rendering of video and GPU surfaces, including standalone
+            // AVPlayerLayer sublayers which have no corresponding UIView.
+            guard self.canCapture(window.layer, deadline: deadline) else { continue }
             // Spent area, measured against this window: not a single one of its panes could be
             // kept, so its capture would be pure cost. Skip it rather than render it.
             let windowArea = window.bounds.width * window.bounds.height
             if windowArea > 0.0, budget.points >= windowArea * Self.areaLimit { continue }
-            guard let frame = self.capture(window: window) else { continue }
+            guard CACurrentMediaTime() < deadline, let frame = self.capture(window: window) else { continue }
             for pane in panes {
-                guard budget.panes < Self.paneLimit else { break }
+                guard budget.panes < Self.paneLimit, CACurrentMediaTime() < deadline else { break }
                 self.freeze(pane: pane, from: frame, in: window, budget: &budget)
             }
         }
@@ -203,7 +204,7 @@ public enum AorusGlassSnapshot {
     private static let paneLimit = 24
     /// In screens' worth of area: the pictures together cover at most this much.
     private static let areaLimit: CGFloat = 2.0
-    private static let timeBudget: CFAbsoluteTime = 0.12
+    private static let timeBudget: CFTimeInterval = 0.045
 
     private static func freeze(pane: UIView, from capture: UIImage, in window: UIWindow, budget: inout Budget) {
         let host = self.contentView(of: pane)
@@ -325,19 +326,21 @@ public enum AorusGlassSnapshot {
         }
     }
 
-    private static let sampleBufferLayerName = "AVSampleBufferDisplayLayer"
+    private static let mediaLayerClasses: [AnyClass] = [
+        "AVSampleBufferDisplayLayer", "AVPlayerLayer", "AVCaptureVideoPreviewLayer",
+        "CAMetalLayer", "CAEAGLLayer"
+    ].compactMap { NSClassFromString($0) }
 
-    private static func hasActiveSampleBufferLayer(in view: UIView) -> Bool {
-        if view.isHidden || view.alpha <= 0.01 { return false }
-        if String(describing: type(of: view.layer)) == self.sampleBufferLayerName {
-            return true
+    private static func canCapture(_ layer: CALayer, deadline: CFTimeInterval) -> Bool {
+        guard CACurrentMediaTime() < deadline else { return false }
+        if layer.isHidden || layer.opacity <= 0.01 { return true }
+        for mediaClass in self.mediaLayerClasses where layer.isKind(of: mediaClass) {
+            return false
         }
-        for subview in view.subviews {
-            if self.hasActiveSampleBufferLayer(in: subview) {
-                return true
-            }
+        for child in layer.sublayers ?? [] {
+            if !self.canCapture(child, deadline: deadline) { return false }
         }
-        return false
+        return true
     }
 
     // MARK: - Finding the panes
@@ -362,8 +365,9 @@ public enum AorusGlassSnapshot {
     /// `UIGlassContainerEffect` is different: it only groups the real glass effects below it, so
     /// it is deliberately skipped and its subtree remains searchable. `LegacyGlassView` is a
     /// pane in its own right on older systems.
-    private static func collectPanes(in view: UIView, into result: inout [UIView]) {
+    private static func collectPanes(in view: UIView, into result: inout [UIView], deadline: CFTimeInterval) {
         for subview in view.subviews {
+            guard result.count < Self.paneLimit, CACurrentMediaTime() < deadline else { return }
             if subview.isHidden || subview.alpha <= 0.02 { continue }
             let size = subview.bounds.size
             if self.isPane(subview) {
@@ -374,7 +378,7 @@ public enum AorusGlassSnapshot {
                 continue
             }
             if size.width <= 0.0 || size.height <= 0.0 { continue }
-            self.collectPanes(in: subview, into: &result)
+            self.collectPanes(in: subview, into: &result, deadline: deadline)
         }
     }
 

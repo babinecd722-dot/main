@@ -70,7 +70,7 @@ class RecentChangeTests(unittest.TestCase):
         text = source.read_text()
         self.assertNotIn("aorusV2BlurSeparatorView", text)
         helper = block(text, "private func aorusUpdateV2BlurBackdrop(")
-        for marker in ("effect.mask = mask", "customBlurRadius: 5.0", "CATransaction.setDisableActions(true)",
+        for marker in ("effect.mask = mask", "let blurRadius: CGFloat = 5.0", "customBlurRadius: blurRadius", "CATransaction.setDisableActions(true)",
                        "UIAccessibility.isReduceTransparencyEnabled", "backdrop.isUserInteractionEnabled = false"):
             self.assertIn(marker, helper)
         method = block(text, "func aorusBackdropFrame(")
@@ -80,20 +80,131 @@ import CoreGraphics
 #endif
 """ + method + """
 let layouts: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
-    (390, 844, 28, 0), (844, 390, 4, 0), (1024, 1366, 8, 320)
+    (390, 844, 28, 0), (844, 390, 4, 0), (1024, 1366, 8, 320), (375, 667, 0, 0)
 ]
 for (width, height, padding, keyboard) in layouts {
     let size = CGSize(width: width, height: height)
     let barY = height - keyboard - padding - 46
     let bar = CGRect(x: 6, y: barY, width: width - 12, height: 46)
     for reduced in [false, true] {
-        let frame = aorusBackdropFrame(containerSize: size, bar: bar, bottomPadding: padding, preview: false, reduced: reduced)
+        let frame = aorusBackdropFrame(containerSize: size, bar: bar, bottomPadding: padding, preview: false, reduced: reduced, blurRadius: 5)
         precondition(frame.minX == 0 && frame.width == size.width)
         precondition(frame.minY == bar.minY - (reduced ? 0 : 22))
-        precondition(frame.maxY == size.height - keyboard)
+        let margin: CGFloat = keyboard == 0 && !reduced ? 15 : 0
+        precondition(frame.maxY == size.height - keyboard + margin)
+        if margin > 0 {
+            for scale: CGFloat in [2, 3] {
+                let lastRow = height - 0.5 / scale
+                precondition(lastRow - frame.minY >= 80 * 0.76 && frame.maxY - lastRow >= 15)
+            }
+        }
     }
-    precondition(aorusBackdropFrame(containerSize: size, bar: bar, bottomPadding: 0, preview: true, reduced: false).size == size)
+    precondition(aorusBackdropFrame(containerSize: size, bar: bar, bottomPadding: 0, preview: true, reduced: false, blurRadius: 5).size == size)
 }
+""")
+
+    def test_interrupted_navigation(self):
+        root = Path("telegram-ios/submodules")
+        if not (root / "TabBarUI/Sources/TabBarController.swift").is_file():
+            self.skipTest("requires prepared Telegram sources")
+        tabs = (root / "TabBarUI/Sources/TabBarController.swift").read_text()
+        nav = (root / "Display/Source/Navigation/NavigationContainer.swift").read_text()
+        self.assertNotIn("guard let strongSelf = self, let transition = strongSelf.state.transition else {", nav)
+        for text, handler in [(tabs, "aorusInterruptTabs"), (nav, "aorusInterruptPop")]:
+            self.assertIn("#selector(self." + handler + "(_:))", text)
+        self.run_swift("""import Foundation
+final class Pan {
+    enum State { case began, changed, ended }
+    var state = State.began
+    var cancellations = 0
+    func cancel() { cancellations += 1 }
+}
+final class Transition {
+    var coordinator: Transition { self }
+    var completions = 0
+    func performCompletion(completion: () -> Void) { completions += 1; completion() }
+}
+struct Pop { let transition: Transition }
+final class Host {
+    var state: Host { self }
+    var transition: Transition?
+    var panRecognizer: Pan? = Pan()
+    var interactivePop: Pop?
+    var interrupted = 0
+    var pendingControllerDisposable: Host { self }
+    var pending = true
+    var swipe = true
+    var oldScreen = true
+    func set(_ value: Int?) { pending = value != nil }
+    func finishTabSwipeImmediately() { swipe = false }
+    func completeTabSelectionTransitions() { oldScreen = false }
+    func interactivePopEnded(translation: CGFloat, velocity: CGFloat, isCancelled: Bool) {
+        precondition(isCancelled && translation == 0 && velocity == 0 && interactivePop != nil)
+        interactivePop = nil
+        interrupted += 1
+    }
+""" + block(nav, "private func aorusInterruptPop(") + "\n" + block(tabs, "private func aorusInterruptTabs(") + """
+    func exercise() {
+        let note = Notification(name: Notification.Name("inactive"))
+        aorusInterruptPop(note)
+        precondition(interrupted == 0 && panRecognizer?.cancellations == 0)
+        for state in [Pan.State.began, .changed, .ended] {
+            panRecognizer?.state = state
+            let original = Transition()
+            transition = original
+            interactivePop = Pop(transition: original)
+            for _ in 0..<2 {
+                aorusInterruptPop(note)
+                aorusInterruptTabs(note)
+                precondition(!swipe && !pending && !oldScreen && interactivePop == nil)
+            }
+            precondition(original.completions == 1)
+        }
+        precondition(interrupted == 3 && panRecognizer?.cancellations == 2)
+        let stale = Transition(), replacement = Transition()
+        transition = replacement
+        interactivePop = Pop(transition: stale)
+        aorusInterruptPop(note)
+        precondition(stale.completions == 0 && replacement.completions == 0)
+    }
+}
+Host().exercise()
+""")
+
+    def test_snapshot_media_layers(self):
+        text = (ROOT / "AorusGram/Sources/Features/UI/AorusGlassSnapshot.swift").read_text()
+        freeze = block(text, "private static func freeze()")
+        self.assertLess(freeze.index("self.canCapture(window.layer"), freeze.index("self.capture(window: window)"))
+        self.assertIn('"AVPlayerLayer"', text)
+        self.assertIn('"AVSampleBufferDisplayLayer"', text)
+        self.run_swift("""import Foundation
+typealias CFTimeInterval = Double
+func CACurrentMediaTime() -> Double { 1.0 }
+class CALayer: NSObject {
+    var isHidden = false
+    var opacity: Float = 1
+    var sublayers: [CALayer]?
+}
+class Video: CALayer {}
+final class VideoSubclass: Video {}
+enum Snapshot {
+    static let mediaLayerClasses: [AnyClass] = [Video.self]
+""" + block(text, "private static func canCapture(") + """
+    static func exercise() {
+        let root = CALayer(), group = CALayer(), video = VideoSubclass()
+        root.sublayers = [CALayer(), group]
+        precondition(canCapture(root, deadline: 2))
+        group.sublayers = [video]
+        precondition(!canCapture(root, deadline: 2))
+        group.isHidden = true
+        precondition(canCapture(root, deadline: 2))
+        group.isHidden = false
+        video.opacity = 0
+        precondition(canCapture(root, deadline: 2))
+        precondition(!canCapture(root, deadline: 1))
+    }
+}
+Snapshot.exercise()
 """)
 
     def test_pending_tab_selection(self):
@@ -102,6 +213,7 @@ for (width, height, padding, keyboard) in layouts {
             self.skipTest("requires the prepared tab bar")
         text = source.read_text()
         selection = text.split("strongSelf.pendingControllerDisposable.set((", 1)[1]
+        self.assertIn("|> filter { $0 } |> take(1) |> deliverOnMainQueue", " ".join(selection.split(".start(next:", 1)[0].split()))
         from swift_protocol_conformance_check import matching_brace, strip_comments
         start = selection.index("{", selection.index(".start(next:"))
         callback = selection[start:matching_brace(strip_comments(selection), start)]

@@ -1,4 +1,4 @@
-"""The tab bar the app comes back to after the background is built again, as a launch builds it."""
+"""Settle interrupted gestures and restore the appropriate tab bar on resume."""
 from pathlib import Path
 from aorus_attachment_drafts import edit
 
@@ -17,12 +17,8 @@ SETTLE = '''        /// AorusGram: a finger on the bar lifts the lens over the t
 
 '''
 
-REBUILD = '''    // AorusGram: the bar the app had before it went away is not kept. The lens over the open tab
-    // lifts under a finger, and a swipe home begun on the bar sends the app away with that lift
-    // half done: the app could come back with a dark capsule and no icon where the open tab
-    // was, and nothing the bar did afterwards put it back -- only a new launch did. On return
-    // the bar is built again as a launch builds it, with the same tabs, selection and place.
-    // The old one stays over it until the new one has drawn its icons, and goes then.
+REBUILD = '''    // The capsule can be left half lifted when a swipe home starts on the bar.
+    // Rebuild it under the old icons. Interface 2.0 can refresh its flat backdrop in place.
     private func aorusRebuildAfterBackground() {
         guard !self.aorusIsPreview, let layoutResult = self.layoutResult else {
             return
@@ -83,7 +79,71 @@ OBSERVERS = '''        let aorusCenter = NotificationCenter.default
 '''
 
 
+def _patch_interrupted_navigation(tg: Path) -> None:
+    # UIKit does not guarantee a final gesture callback before a scene is suspended.
+    # Keep ownership with the native cancellation paths, including card/vertical pops.
+    path = tg / 'submodules/Display/Source/Navigation/NavigationContainer.swift'
+    s = path.read_text()
+    s = edit(s, '        super.didLoad()\n', '''        super.didLoad()
+        for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(self.aorusInterruptPop(_:)), name: name, object: nil)
+        }
+''', 'navigation interruption observers')
+    anchor = '    @objc private func panGesture(_ recognizer: UIPanGestureRecognizer) {'
+    s = edit(s, anchor, '''    @objc private func aorusInterruptPop(_ notification: Notification) {
+        guard let interrupted = self.interactivePop?.transition else { return }
+        // End on the original screen. A committed transition has already released interactivePop.
+        self.interactivePopEnded(translation: 0.0, velocity: 0.0, isCancelled: true)
+        if let pan = self.panRecognizer, pan.state == .began || pan.state == .changed {
+            pan.cancel()
+        }
+        // Finish the native cancellation while the display clock still runs.
+        // Never force-complete a new transition started by a lifecycle callback.
+        if self.state.transition === interrupted, self.interactivePop == nil {
+            interrupted.coordinator.performCompletion(completion: {})
+        }
+    }
+
+''' + anchor, 'release interrupted interactive navigation')
+    s = edit(s, '''        case .ended, .cancelled:
+            self.interactivePopEnded(translation: translation.x, velocity: velocity.x, isCancelled: recognizer.state == .cancelled, translationY: translation.y)''',
+             '''        case .ended, .cancelled, .failed:
+            guard self.interactivePop?.isVertical != true else { return }
+            self.interactivePopEnded(translation: translation.x, velocity: velocity.x, isCancelled: recognizer.state != .ended, translationY: translation.y)''',
+             'handle failed interactive navigation')
+    # An old cancellation must not end a different transition started during resume.
+    s = edit(s, '''[weak self] in
+                    guard let strongSelf = self, let transition = strongSelf.state.transition else {''',
+             '''[weak self, weak transition] in
+                    // A previous cancellation cannot dismiss a new transition.
+                    guard let strongSelf = self, let transition, strongSelf.state.transition === transition else {''',
+             'guard both swipe cancellation completions', count=2)
+    path.write_text(s)
+
+    path = tg / 'submodules/TabBarUI/Sources/TabBarController.swift'
+    s = path.read_text()
+    s = edit(s, '        super.init(navigationBarPresentationData: nil)\n', '''        super.init(navigationBarPresentationData: nil)
+        for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(self.aorusInterruptTabs(_:)), name: name, object: nil)
+        }
+''', 'tab interruption observers')
+    anchor = '    @objc private func tabSwipeGesture(_ recognizer: InteractiveTransitionGestureRecognizer) {'
+    s = edit(s, anchor, '''    @objc private func aorusInterruptTabs(_ notification: Notification) {
+        // Going home need not call viewWillDisappear. Do not replay a pending tap on return.
+        self.pendingControllerDisposable.set(nil)
+        self.finishTabSwipeImmediately()
+        self.completeTabSelectionTransitions()
+    }
+
+''' + anchor, 'finish interrupted tab transitions')
+    s = edit(s, '        case .cancelled:\n            self.endTabSwipe(velocity: 0.0, cancelled: true)',
+             '        case .cancelled, .failed:\n            self.endTabSwipe(velocity: 0.0, cancelled: true)',
+             'failed tab swipe')
+    path.write_text(s)
+
+
 def patch_tab_bar_resume(tg: Path) -> None:
+    _patch_interrupted_navigation(tg)
     path = tg / 'submodules/TelegramUI/Components/TabBarComponent/Sources/TabBarComponent.swift'
     s = path.read_text()
     s = edit(s, '        public func frameForItem(at index: Int) -> CGRect? {\n', SETTLE + '        public func frameForItem(at index: Int) -> CGRect? {\n', 'glass bar settles its lens')

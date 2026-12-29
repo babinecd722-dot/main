@@ -10557,27 +10557,44 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "            },\n",
                 "TabBarContollerNode V2 transparency settings",
             )
+            text = _replace_once(
+                text,
+                "        self.tabBarView = ComponentView()\n",
+                f"        if {v2_cond}, self.aorusV2BlurBackdropView != nil {{\n"
+                "            self.aorusV2BackdropState = nil\n"
+                "            self.requestUpdate()\n"
+                "            return\n"
+                "        }\n"
+                "        previous.isUserInteractionEnabled = false\n"
+                "        self.tabBarView = ComponentView()\n",
+                "V2 preserve the flat tab bar on resume",
+            )
             backdrop_helper = (
                 """    private final class AorusFadeMask: UIView {
         override class var layerClass: AnyClass { return CAGradientLayer.self }
     }
 
-    private static func aorusBackdropFrame(containerSize: CGSize, bar: CGRect, bottomPadding: CGFloat, preview: Bool, reduced: Bool) -> CGRect {
+    private static func aorusBackdropFrame(containerSize: CGSize, bar: CGRect, bottomPadding: CGFloat, preview: Bool, reduced: Bool, blurRadius: CGFloat) -> CGRect {
         if preview { return CGRect(origin: .zero, size: containerSize) }
         // Keep the fade attached to the icons even when the keyboard lifts the bar.
         let top = max(0.0, bar.minY - (reduced ? 0.0 : 22.0))
-        return CGRect(x: 0.0, y: top, width: containerSize.width, height: max(0.0, bar.maxY + bottomPadding - top))
+        // Put the filter's lower edge outside the last visible pixel. A lifted bar
+        // ends at the keyboard, and an opaque bar needs no sampling margin.
+        let bottom = bar.maxY + bottomPadding
+        let overscan = !reduced && abs(bottom - containerSize.height) < 0.5 ? ceil(3.0 * blurRadius) : 0.0
+        return CGRect(x: 0.0, y: top, width: containerSize.width, height: max(0.0, bottom + overscan - top))
     }
 
     private func aorusUpdateV2BlurBackdrop(containerSize: CGSize, tabBarFrame: CGRect, bottomPadding: CGFloat, tabBarComponentView: UIView, alpha: CGFloat, frameTransition: ContainedViewLayoutTransition, alphaTransition: ContainedViewLayoutTransition) {
         let isDark = self.theme.overallDarkAppearance
         let reduced = UIAccessibility.isReduceTransparencyEnabled
+        let blurRadius: CGFloat = 5.0
         let cornerRadius: CGFloat = self.aorusIsPreview ? 22.0 : 0.0
         let backdrop: BlurredBackgroundView
         if let existing = self.aorusV2BlurBackdropView {
             backdrop = existing
         } else {
-            backdrop = BlurredBackgroundView(color: nil, enableBlur: !reduced, customBlurRadius: 5.0)
+            backdrop = BlurredBackgroundView(color: nil, enableBlur: !reduced, customBlurRadius: blurRadius)
             backdrop.isUserInteractionEnabled = false
             self.aorusV2BlurBackdropView = backdrop
         }
@@ -10588,7 +10605,7 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
         if backdrop.superview !== self.view || (self.view.subviews.firstIndex(of: backdrop) ?? 0) > (self.view.subviews.firstIndex(of: tabBarComponentView) ?? 0) {
             self.view.insertSubview(backdrop, belowSubview: tabBarComponentView)
         }
-        let backdropFrame = Self.aorusBackdropFrame(containerSize: containerSize, bar: tabBarFrame, bottomPadding: bottomPadding, preview: self.aorusIsPreview, reduced: reduced)
+        let backdropFrame = Self.aorusBackdropFrame(containerSize: containerSize, bar: tabBarFrame, bottomPadding: bottomPadding, preview: self.aorusIsPreview, reduced: reduced, blurRadius: blurRadius)
         frameTransition.updateFrame(view: backdrop, frame: backdropFrame)
         let needsUpdate = self.aorusV2BackdropState.map { $0.size != backdropFrame.size || $0.isDark != isDark || $0.cornerRadius != cornerRadius || $0.reduced != reduced } ?? true
         if needsUpdate {
@@ -10607,6 +10624,7 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 if let gradient = mask.layer as? CAGradientLayer {
                     gradient.colors = [CGFloat(0), 0.05, 0.3, 0.72, 0.96, 1.0].map { UIColor(white: 0.0, alpha: $0).cgColor }
                     gradient.locations = [0.0, 0.12, 0.28, 0.47, 0.63, 0.76]
+                    gradient.startPoint = CGPoint(x: 0.5, y: 0.0)
                     gradient.endPoint = CGPoint(x: 0.5, y: min(1.0, 80.0 / max(1.0, backdropFrame.height)))
                 }
                 effect.mask = mask
@@ -10653,6 +10671,7 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "            transitionScale = (currentView.frame.height - 3.0) / currentView.frame.height\n"
                 "        }\n",
                 f"        let aorusV2SmoothTabs = {v2_cond}\n"
+                "        if aorusV2SmoothTabs && UIAccessibility.isReduceMotionEnabled { animated = false }\n"
                 "        var transitionScale: CGFloat = aorusV2SmoothTabs ? 0.988 : 0.998\n"
                 "        if !aorusV2SmoothTabs, let currentView = self.currentController?.view, currentView.frame.height > 3.0 {\n"
                 "            transitionScale = (currentView.frame.height - 3.0) / currentView.frame.height\n"
@@ -10670,14 +10689,16 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "            }\n",
                 "            if animated {\n"
                 "                currentController.view.layer.allowsGroupOpacity = false\n"
-                "                let outDuration: Double = aorusV2SmoothTabs ? 0.22 : 0.12\n"
-                "                currentController.view.layer.animateScale(from: 1.0, to: transitionScale, duration: outDuration, timingFunction: kCAMediaTimingFunctionSpring, removeOnCompletion: false, completion: { completed in\n"
-                "                    if completed {\n"
-                "                        currentController.view.layer.removeAllAnimations()\n"
-                "                    }\n"
-                "                })\n"
                 "                if aorusV2SmoothTabs {\n"
-                "                    currentController.view.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.16, timingFunction: CAMediaTimingFunctionName.easeOut.rawValue, removeOnCompletion: true)\n"
+                "                    // The incoming tab owns the commit. No delayed completion may clear a later selection's animations.\n"
+                "                    currentController.view.layer.animateScale(from: 1.0, to: transitionScale, duration: 0.18, timingFunction: kCAMediaTimingFunctionSpring)\n"
+                "                    currentController.view.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.18, timingFunction: CAMediaTimingFunctionName.easeOut.rawValue)\n"
+                "                } else {\n"
+                "                    currentController.view.layer.animateScale(from: 1.0, to: transitionScale, duration: 0.12, timingFunction: kCAMediaTimingFunctionSpring, removeOnCompletion: false, completion: { completed in\n"
+                "                        if completed {\n"
+                "                            currentController.view.layer.removeAllAnimations()\n"
+                "                        }\n"
+                "                    })\n"
                 "                }\n"
                 "            }\n",
                 "TabBarController V2 smooth outgoing tab animation",
