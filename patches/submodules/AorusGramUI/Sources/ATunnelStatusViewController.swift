@@ -1965,7 +1965,9 @@ private final class ATunnelDiagnosticsViewController: UIViewController {
         let currentPID = ProcessInfo.processInfo.processIdentifier
         let requirement = store.dictionary(forKey: "b4f013e2-54e9-4e4d-b2e1-30edc1e5b7ca")
         let requirementPID = (requirement?["pid"] as? NSNumber)?.int32Value
-        let required = requirementPID == currentPID && (requirement?["required"] as? NSNumber)?.boolValue == true
+        let required = requirementPID == currentPID
+            && (requirement?["launch"] as? String) == AorusLocalSOCKS.launchID
+            && (requirement?["required"] as? NSNumber)?.boolValue == true
         let ready = AorusLocalSOCKS.port != nil
         return ATunnelProcessBoundState(required: required, ready: ready)
     }

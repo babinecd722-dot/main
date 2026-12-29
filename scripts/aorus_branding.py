@@ -5829,9 +5829,10 @@ _AORUS_PROXY_SNIPPET = (
     "                let aorusRequirement = aorusStore.dictionary(forKey: \"b4f013e2-54e9-4e4d-b2e1-30edc1e5b7ca\")\n"
     "                let aorusRequirementPid = aorusRequirement?[\"pid\"] as? NSNumber\n"
     "                let aorusRequired = aorusRequirementPid?.int32Value == aorusCurrentPid\n"
+    "                    && (aorusRequirement?[\"launch\"] as? String) == AorusLocalSOCKS.launchID\n"
     "                    ? ((aorusRequirement?[\"required\"] as? NSNumber)?.boolValue ?? true)\n"
     "                    : true\n"
-    "                guard aorusRequired else { return nil }\n"
+    "                guard aorusRequired || AorusLocalSOCKS.selectionRequiresTunnel(in: aorusStore) else { return nil }\n"
     "                if let aorusPort = AorusLocalSOCKS.port {\n"
     "                    let credentials = AorusLocalSOCKS.credentials\n"
     "                    return MTSocksProxySettings(ip: \"127.0.0.1\", port: aorusPort, username: credentials.username, password: credentials.password, secret: nil)\n"
@@ -5906,7 +5907,8 @@ def patch_system_proxy_network_override(tg: Path) -> None:
     injection = anchor + (
         "            // AorusGram: system proxy overrides any user setting and is applied\n"
         "            // invisibly at the network layer (never stored in ProxySettings).\n"
-        "            if let aorusSystemProxy = " + _AORUS_PROXY_SNIPPET + " {\n"
+        "            let aorusInitialSystemProxy = " + _AORUS_PROXY_SNIPPET + "\n"
+        "            if let aorusSystemProxy = aorusInitialSystemProxy {\n"
         "                apiEnvironment = apiEnvironment.withUpdatedSocksProxySettings(aorusSystemProxy)\n"
         "            }\n"
     )

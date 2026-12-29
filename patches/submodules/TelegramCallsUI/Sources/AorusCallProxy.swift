@@ -67,9 +67,10 @@ public func aorusCallProxyServerSettings() -> ProxyServerSettings? {
     let currentPid = ProcessInfo.processInfo.processIdentifier
     let requirement = store.dictionary(forKey: aorusRealityRequirementKey)
     let requirementPid = requirement?["pid"] as? NSNumber
-    let required = requirement?["required"] as? NSNumber
+    let currentLaunch = (requirement?["launch"] as? String) == AorusLocalSOCKS.launchID
+    let required = currentLaunch ? requirement?["required"] as? NSNumber : nil
     if requirementPid?.int32Value == currentPid,
-       required?.boolValue == false {
+       required?.boolValue == false, !AorusLocalSOCKS.selectionRequiresTunnel(in: store) {
         aorusRecordCallProxyDiagnostic(store: store, status: "direct_without_subscription")
         return nil
     }

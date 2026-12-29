@@ -68,7 +68,7 @@ def patch_native_proxy_updates(tg: Path, proxy_expression: str) -> None:
     text = replace(
         text,
         anchor,
-        "            let initialActiveServer = " + proxy_expression
+        "            let initialActiveServer = aorusInitialSystemProxy"
         + ".map { ProxyServerSettings(host: $0.ip, port: Int32($0.port), connection: .socks5(username: $0.username, password: $0.password)) } ?? proxySettings?.effectiveActiveServer\n",
         "initial native proxy selection",
     )
@@ -77,6 +77,7 @@ def patch_native_proxy_updates(tg: Path, proxy_expression: str) -> None:
         raise RuntimeError("Telegram13: native network construction is missing or ambiguous")
     end = text.index("\n", start) + 1
     seed = "            network.aorusSeedNativeProxyServer(proxySettings?.effectiveActiveServer)\n"
+    seed += "            network.refreshAorusProxySettings()\n"
     if not text[end:].startswith(seed):
         text = text[:end] + seed + text[end:]
     text = replace(
@@ -109,8 +110,7 @@ def patch_native_proxy_updates(tg: Path, proxy_expression: str) -> None:
         + "        // can leave any MTProto session on a direct IP.\n"
         + "        self.aorusProxyObserver = NotificationCenter.default.addObserver(forName: NSNotification.Name(\"aorusgram_proxy_config_updated\"), object: nil, queue: nil) { [weak self] _ in\n"
         + "            self?.refreshAorusProxySettings()\n"
-        + "        }\n"
-        + "        self.refreshAorusProxySettings()\n",
+        + "        }\n",
         "network proxy observer registration",
     )
     anchor = "        self.webProxyCarrierDemandDisposable.dispose()\n"

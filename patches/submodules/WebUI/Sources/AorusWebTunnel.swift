@@ -25,12 +25,13 @@ private let aorusTunnelClosedPort: UInt16 = 38_190
 func aorusWebTunnelIsRequired() -> Bool {
     guard let store = UserDefaults(suiteName: aorusTunnelSuiteName),
           let requirement = store.dictionary(forKey: aorusTunnelRequirementKey),
+          (requirement["launch"] as? String) == AorusLocalSOCKS.launchID,
           let pid = requirement["pid"] as? NSNumber,
           pid.int32Value == ProcessInfo.processInfo.processIdentifier,
           let required = requirement["required"] as? NSNumber else {
         return true
     }
-    return required.boolValue
+    return required.boolValue || AorusLocalSOCKS.selectionRequiresTunnel(in: store)
 }
 
 /// Whether a mini app may be opened at all right now.

@@ -280,14 +280,13 @@ public final class AorusRealityManager {
     }
 
     public func startIfAuthorized() {
+        // Also observe restores and unlocks when startup finds the switch off.
+        AorusHybridRoute.shared.startObservingPreferences()
         guard authorizationAllowsTunnel else {
             licenseDidLock()
             return
         }
-        let currentMode = AorusHybridRoute.shared.mode
-        if currentMode == .tunnel || currentMode == .unavailable {
-            publishTunnelRequirement()
-        }
+        publishTunnelRequirement()
         queue.async { [weak self] in
             guard let self else { return }
             self.resetDiagnosticTraceOncePerProcess()
@@ -395,10 +394,7 @@ public final class AorusRealityManager {
         rankedEndpoints: [AorusRealityEndpoint],
         reselectEndpoint: Bool = false
     ) {
-        let routeMode = AorusHybridRoute.shared.mode
-        if routeMode == .tunnel || routeMode == .unavailable {
-            publishTunnelRequirement()
-        }
+        publishTunnelRequirement()
         queue.async { [weak self] in
             guard let self else { return }
             // The user's own configuration is on the core. Bank the signed profile so switching
@@ -501,11 +497,7 @@ public final class AorusRealityManager {
         // to a subscription. Standing it down here would also strand MTProto: it is pointed at
         // our inbound, and the closed port is what it falls back to.
         if userLaneOwnsCore { return }
-        // This method is also used when provisioning fails. Reconcile against the actual
-        // license state, and release Telegram either way: the requirement follows the route
-        // that exists, and after this call there is none. A still-subscribed account whose
-        // control plane merely blipped goes back through the route decision, which is what
-        // re-takes the requirement once an endpoint is proven again.
+        // Provisioning failure also comes here. Only a real lock or opt-out releases the route.
         AorusHybridRoute.shared.tunnelDidStandDown()
         publishTunnelRequirement()
         queue.async { [weak self] in
@@ -643,6 +635,11 @@ public final class AorusRealityManager {
 
         transitionInProgress = true
         defer { transitionInProgress = false }
+        // Withdraw the previous port before the core can reuse it for an unverified bridge.
+        // An ordinary profile refresh keeps the healthy endpoint and never reaches this path.
+        let wasPublished = AorusLocalSOCKS.port != nil
+        clearEndpoint(postUpdate: wasPublished)
+        AorusHybridRoute.shared.tunnelDidBeginBringUp()
         recordDiagnostic(stage: "starting_core")
         if isCoreRunning() {
             _ = invoke(method: "stopXray")
@@ -652,7 +649,6 @@ public final class AorusRealityManager {
         activeEndpoint = nil
         lastPreflightVerifiedAt = 0
         lastPreflightFailureCode = nil
-        clearEndpoint(postUpdate: false)
 
         let endpointOrder = rankedEndpoints.isEmpty ? profile.validEndpoints : rankedEndpoints
         var slowEndpoints: [AorusRealityEndpoint] = []
@@ -695,9 +691,7 @@ public final class AorusRealityManager {
                 }
             }
         }
-        // Nothing published. Telegram is released rather than left pointing at the reserved
-        // loopback port: a client with no working bridge keeps whatever route it had, and the
-        // retry ladder below goes on trying to earn the requirement back.
+        // Clear readiness, but keep Telegram pinned while retries run.
         let finalFailure = lastPreflightFailureCode ?? "all_endpoints_failed"
         recordDiagnostic(
             stage: "no_endpoint_published",
@@ -1365,21 +1359,16 @@ public final class AorusRealityManager {
             return
         }
         AorusLocalSOCKS.publish(port: port)
-        // Strictly after the live port has been published. This is what takes the requirement, and an
-        // observer woken by it has to be able to find the inbound it is being pointed at.
+        // Publish readiness only after observers can read the authenticated inbound.
         AorusHybridRoute.shared.tunnelDidActivate()
         // Always re-publish the route-derived requirement even when `mode` was already `.tunnel`
         // (making `tunnelDidActivate` a no-op), so TelegramCore immediately re-reads the live port.
         publishTunnelRequirement()
     }
 
-    /// The one place that tells Telegram whether it must use our inbound, and it asks the
-    /// route decision rather than the license: being entitled to a tunnel is not the same as
-    /// having one, and only a proven local inbound may redirect MTProto.
+    /// Publish policy independently of the lifetime of a particular verified port.
     private func publishTunnelRequirement() {
-        // While the user's own configuration is carrying traffic, the route decision has no
-        // opinion worth publishing: it knows nothing about that tunnel, so its verdict would
-        // read as "no tunnel needed" and send MTProto around the only inbound it has.
+        // The imported VPN owns its own policy while active.
         if userLaneOwnsCore { return }
         publishRequirement(required: AorusHybridRoute.shared.tunnelIsRequired)
     }
@@ -1388,6 +1377,7 @@ public final class AorusRealityManager {
         guard let store = UserDefaults(suiteName: Self.suiteName) else { return }
         store.set([
             "pid": Int(ProcessInfo.processInfo.processIdentifier),
+            "launch": AorusLocalSOCKS.launchID,
             "required": required,
             "updatedAt": Date().timeIntervalSince1970
         ], forKey: Self.requirementKey)
@@ -1400,8 +1390,9 @@ public final class AorusRealityManager {
         let pid = ProcessInfo.processInfo.processIdentifier
         let requirement = store.dictionary(forKey: requirementKey)
         let required = (requirement?["pid"] as? NSNumber)?.int32Value == pid
+            && (requirement?["launch"] as? String) == AorusLocalSOCKS.launchID
             ? (requirement?["required"] as? NSNumber)?.boolValue ?? true : true
-        return (required, AorusLocalSOCKS.port)
+        return (required || AorusLocalSOCKS.selectionRequiresTunnel(in: store), AorusLocalSOCKS.port)
     }
 
     private func endpointForCurrentProcess() -> Int? {
@@ -1958,10 +1949,8 @@ extension AorusRealityManager {
 
     private func userLaneBlockTelegramLocked() {
         clearEndpoint(postUpdate: false)
-        // Fail closed only while the user-owned lane is still enabled. Reading the durable
-        // state here also prevents a queued failed start from re-blocking Telegram after the
-        // switch was turned off while Xray was stopping.
-        let userLaneRequired = AorusUserVPNStore.shared.isActive
+        // A late failure can race the switch from an imported configuration to ATunnel.
+        let userLaneRequired = AorusUserVPNStore.shared.isActive || AorusHybridRoute.shared.tunnelIsRequired
         publishRequirement(required: userLaneRequired)
     }
 

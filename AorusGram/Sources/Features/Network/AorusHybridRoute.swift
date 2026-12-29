@@ -12,18 +12,13 @@ public enum AorusRouteMode: String, Equatable {
     /// A local inbound is up and proven end to end, and MTProto + calls are pinned to it.
     case tunnel
     /// ATunnel is off, unauthorized, or no ATunnel server could be brought up.
-    /// Telegram stays fail-open on its own route rather than on a closed loopback port.
     case unavailable
 }
 
 /// Coordinates ATunnel lifecycle at app start, on toggle changes, and on network transitions.
 ///
-/// The invariant that matters: `tunnelIsRequired` (`required`) is true ONLY while a proven
-/// local inbound actually exists (`mode == .tunnel`). While ATunnel is connecting (`.escalating`)
-/// or when every endpoint is temporarily down (`.unavailable`), `required` is false so Telegram
-/// is never stranded on a closed loopback port; the moment a server passes end-to-end preflight
-/// and publishes its live local SOCKS5 port, `mode` moves to `.tunnel` and all MTProto traffic,
-/// mini-app WebViews, and calls route through ATunnel.
+/// The user's authorized selection controls routing even during startup, retries and outages.
+/// Mode describes readiness only. Until verification publishes a port, Telegram must wait.
 ///
 /// When "Технология ATunnel" (`bypassEnabled`) is ON, ATunnel always brings up and maintains
 /// the tunnel (even if plain TCP to Telegram port 443 succeeds, because DPI networks commonly
@@ -62,10 +57,9 @@ public final class AorusHybridRoute {
         }
     }
 
-    /// The single input Telegram's MTProto override and call proxy take from this class:
-    /// true ONLY once a local inbound has been proven end to end.
+    /// Losing a bridge must never grant permission to open a direct session.
     var tunnelIsRequired: Bool {
-        return self.mode == .tunnel
+        return AorusRealityManager.shared.tunnelIsAuthorized
     }
 
     /// Whether provisioning and endpoint bring-up may run.
@@ -104,18 +98,17 @@ public final class AorusHybridRoute {
     /// instead of remaining stuck on `.unavailable` during an active fetch.
     func tunnelDidBeginBringUp() {
         guard self.allowsTunnelBringUp, AorusRealityManager.shared.tunnelIsAuthorized else { return }
-        if self.mode == .unavailable || self.mode == .unknown {
+        if !AorusRealityManager.shared.isReadyForAuthorizedTraffic {
             self.setMode(.escalating, reason: "provisioning_active")
         }
     }
 
-    /// A local inbound is up and proven end to end. This is the only path to `required: true`.
+    /// A local inbound is up and proven end to end.
     func tunnelDidActivate() {
         self.setMode(.tunnel, reason: "endpoint_published")
     }
 
-    /// Every signed endpoint failed. The retry ladder keeps running, and Telegram is released
-    /// from the closed loopback port in the meantime.
+    /// No live port while the retry ladder runs. Keep the authorized route pinned.
     func tunnelDidExhaustEndpoints() {
         switch self.mode {
         case .escalating, .tunnel, .unknown:
@@ -195,12 +188,7 @@ public final class AorusHybridRoute {
         )
         // Order matters at activation: `publishEndpoint` writes the live port before calling
         // `tunnelDidActivate()`, so an observer woken here always finds a live inbound.
-        // During initial cold-start escalation (`.unknown` -> `.escalating`), do not overwrite the
-        // process-bound requirement to `false` before the first bring-up resolves — otherwise
-        // Telegram opens a direct MTProto session on the user's real IP before ATunnel connects.
-        if !(previous == .unknown && next == .escalating) {
-            AorusRealityManager.shared.routeModeDidChange()
-        }
+        AorusRealityManager.shared.routeModeDidChange()
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
         }
@@ -208,7 +196,7 @@ public final class AorusHybridRoute {
 
     // MARK: - Preferences
 
-    private func startObservingPreferences() {
+    func startObservingPreferences() {
         self.lock.lock()
         guard self.preferencesObserver == nil else {
             self.lock.unlock()
@@ -232,7 +220,9 @@ public final class AorusHybridRoute {
             return
         }
         guard !AorusUserVPNStore.shared.isActive else { return }
-        self.setMode(.escalating, reason: "bypass_enabled")
+        // Auto-switch preferences also notify here. Keep an already verified route live.
+        guard !AorusRealityManager.shared.isReadyForAuthorizedTraffic else { return }
+        AorusRealityManager.shared.routeModeDidChange()
         self.evaluate(reason: "bypass_enabled", force: true)
     }
 }

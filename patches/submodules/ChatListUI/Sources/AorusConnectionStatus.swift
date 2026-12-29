@@ -1,3 +1,4 @@
+import AorusFeatureAccess
 import Foundation
 
 // AorusGram: what the chat list title says while the client is connecting.
@@ -37,6 +38,7 @@ private let aorusUnhealthyThreshold: Double = 8.0
 func aorusConnectingTitle(fallback: String) -> String {
     guard let store = UserDefaults(suiteName: aorusTunnelSuiteName),
           let requirement = store.dictionary(forKey: aorusTunnelRequirementKey),
+          (requirement["launch"] as? String) == AorusLocalSOCKS.launchID,
           let pid = requirement["pid"] as? NSNumber,
           pid.int32Value == ProcessInfo.processInfo.processIdentifier,
           (requirement["required"] as? NSNumber)?.boolValue == true else {

@@ -1,0 +1,109 @@
+import Foundation
+
+let testSuite = "ATunnelTests." + UUID().uuidString
+let defaults = UserDefaults(suiteName: testSuite)!
+defer { defaults.removePersistentDomain(forName: testSuite) }
+let requirementKey = "b4f013e2-54e9-4e4d-b2e1-30edc1e5b7ca"
+
+enum AorusLicenseAccess { static var isAllowed = true }
+typealias AorusProtectedAccess = AorusLicenseAccess
+final class AorusConnectionPreferences {
+    static let shared = AorusConnectionPreferences()
+    static let didChangeNotification = Notification.Name("test.preferences")
+    var bypassEnabled = true
+}
+final class AorusUserVPNStore {
+    static let shared = AorusUserVPNStore()
+    var isActive = false
+}
+final class AorusProxyManager {
+    static let shared = AorusProxyManager()
+    func beginTunnelEscalation(reason: String) {}
+    func bypassDidTurnOff() {}
+}
+final class AorusRealityManager {
+    static let shared = AorusRealityManager()
+    static let suiteName = "ng.session.store"
+    static let requirementKey = "b4f013e2-54e9-4e4d-b2e1-30edc1e5b7ca"
+    var userLaneOwnsCore: Bool { AorusUserVPNStore.shared.isActive }
+    var isReadyForAuthorizedTraffic: Bool { AorusLocalSOCKS.port != nil }
+    func recordProxyEvent(stage: String, errorCode: String? = nil, detail: String? = nil) {}
+    func standDownForDirectRoute() {}
+    func postProxyUpdate() {}
+    func lateUserVPNFailure() { userLaneBlockTelegramLocked() }
+    // INSERT POLICY
+}
+struct MTSocksProxySettings {
+    let ip: String
+    let port: UInt16
+    let username: String?
+    let password: String?
+    let secret: Data?
+}
+public struct ProxyServerSettings {
+    enum Connection { case socks5(username: String?, password: String?) }
+    let host: String
+    let port: Int32
+    let connection: Connection
+}
+// INSERT SOCKS
+// INSERT ROUTE
+// INSERT CALLS
+// INSERT WEB
+func telegramProxy() -> MTSocksProxySettings? {
+    return // INSERT EXPRESSION
+}
+
+func assertHeld() {
+    precondition(telegramProxy()?.ip == "127.0.0.1" && telegramProxy()?.port == 38190)
+    precondition(aorusCallProxyServerSettings()?.port == 38190)
+    precondition(aorusWebTunnelIsRequired())
+    precondition(AorusRealityManager.pluginWebProxyRoute().required)
+}
+let route = AorusHybridRoute.shared
+let manager = AorusRealityManager.shared
+let bypass = "aorusgram_connection_bypass_enabled"
+let userVPN = "aorusgram_uservpn_enabled"
+defaults.set(true, forKey: bypass)
+assertHeld()
+AorusLicenseAccess.isAllowed = false
+defaults.set(["pid": Int(ProcessInfo.processInfo.processIdentifier), "launch": "earlier", "required": false], forKey: requirementKey)
+assertHeld()
+AorusLicenseAccess.isAllowed = true
+precondition(route.mode == .unknown && route.tunnelIsRequired)
+route.tunnelDidBeginBringUp()
+precondition(route.mode == .escalating && route.tunnelIsRequired)
+assertHeld()
+for port in [UInt16(43901), 43902] {
+    AorusLocalSOCKS.publish(port: port)
+    route.tunnelDidActivate()
+    precondition(telegramProxy()?.port == port && telegramProxy()?.password == AorusLocalSOCKS.credentials.password)
+    precondition(aorusCallProxyServerSettings()?.port == Int32(port))
+    precondition(aorusWebTunnelIsRequired())
+    AorusLocalSOCKS.publish(port: nil)
+    route.tunnelDidExhaustEndpoints()
+    precondition(route.mode == .unavailable && route.tunnelIsRequired)
+    assertHeld()
+    route.tunnelDidBeginBringUp()
+    assertHeld()
+}
+route.tunnelDidStandDown()
+assertHeld()
+AorusLicenseAccess.isAllowed = false
+manager.routeModeDidChange()
+precondition(!route.tunnelIsRequired && telegramProxy() == nil && aorusCallProxyServerSettings() == nil)
+precondition(!aorusWebTunnelIsRequired())
+AorusLicenseAccess.isAllowed = true
+assertHeld()
+manager.lateUserVPNFailure()
+assertHeld()
+AorusConnectionPreferences.shared.bypassEnabled = false
+defaults.set(false, forKey: bypass)
+manager.routeModeDidChange()
+precondition(!route.tunnelIsRequired && telegramProxy() == nil && aorusCallProxyServerSettings() == nil)
+defaults.set(true, forKey: userVPN)
+precondition(telegramProxy()?.port == 38190 && aorusCallProxyServerSettings() == nil)
+defaults.set(true, forKey: "aorusgram_uservpn_calls_enabled")
+assertHeld()
+AorusLicenseAccess.isAllowed = false
+precondition(telegramProxy() == nil && aorusCallProxyServerSettings() == nil && !aorusWebTunnelIsRequired())

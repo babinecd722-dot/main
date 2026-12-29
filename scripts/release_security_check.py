@@ -482,9 +482,7 @@ def main() -> int:
             if forbidden in reality_profile or forbidden in reality_manager:
                 fail(errors, f"static REALITY profile path remains: {forbidden}")
 
-        # The hybrid route decides whether Telegram is redirected at all. Its whole point is
-        # that `required` is true only while a proven local inbound exists: every other state
-        # leaves the client on the route it already had instead of on a closed loopback port.
+        # Authorized ATunnel is mandatory even if the bridge is still starting or retrying.
         hybrid_route_path = root / "AorusGram/Sources/Features/Network/AorusHybridRoute.swift"
         preferences_path = root / "AorusGram/Sources/Features/Network/AorusConnectionPreferences.swift"
         if not hybrid_route_path.is_file() or not preferences_path.is_file():
@@ -493,7 +491,7 @@ def main() -> int:
             hybrid_route = hybrid_route_path.read_text(encoding="utf-8")
             preferences = preferences_path.read_text(encoding="utf-8")
             for marker in (
-                "return self.mode == .tunnel",
+                "var tunnelIsRequired: Bool {\n        return AorusRealityManager.shared.tunnelIsAuthorized\n    }",
                 "AorusRealityManager.shared.standDownForDirectRoute()",
                 "AorusProxyManager.shared.beginTunnelEscalation(reason: reason)",
                 "guard AorusRealityManager.shared.tunnelIsAuthorized else {",
@@ -505,6 +503,9 @@ def main() -> int:
                     fail(errors, f"hybrid route invariant is missing {marker}")
             for marker in (
                 "private func publishTunnelRequirement()",
+                "AorusUserVPNStore.shared.isActive || AorusHybridRoute.shared.tunnelIsRequired",
+                '"launch": AorusLocalSOCKS.launchID',
+                "guard AorusConnectionPreferences.shared.bypassEnabled,\n              AorusLicenseAccess.isAllowed else",
                 "AorusHybridRoute.shared.tunnelDidActivate()",
                 "AorusHybridRoute.shared.tunnelDidExhaustEndpoints()",
                 "AorusHybridRoute.shared.tunnelDidStandDown()",
@@ -514,12 +515,15 @@ def main() -> int:
             ):
                 if marker not in reality_manager:
                     fail(errors, f"tunnel requirement is not route-derived: {marker}")
+            restart = reality_manager.split("private func restartLocked() {", 1)[-1].split("private func attemptEndpoint(", 1)[0]
+            if not 0 <= restart.find("clearEndpoint(postUpdate:") < restart.find('invoke(method: "stopXray")'):
+                fail(errors, "a core restart must withdraw its old port before reuse")
             if "publishRequirement(required: true)" in reality_manager:
                 fail(errors, "the tunnel requirement must never be published unconditionally")
             activate_index = reality_manager.find("AorusHybridRoute.shared.tunnelDidActivate()")
             port_index = reality_manager.find("AorusLocalSOCKS.publish(port: port)")
             if port_index < 0 or activate_index < port_index:
-                fail(errors, "the tunnel requirement can be taken before the live port is published")
+                fail(errors, "tunnel readiness can be announced before the live port is published")
             for marker in (
                 "AorusHybridRoute.shared.networkDidChange()",
                 "AorusHybridRoute.shared.directRouteDidStall()",

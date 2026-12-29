@@ -10440,9 +10440,8 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
             tab_component_path.write_text(text, encoding="utf-8")
             print("InterfaceV2: configured sleek optimized flat-blur TabBarComponent with instant tint and no tap animations")
 
-    # 4. TabBarContollerNode: clean full-area medium frosted blur (BlurredBackgroundView at
-    #    customBlurRadius 16.0 — NOT black, zero layer.mask, zero redundant GPU blur when hidden)
-    #    + hide stacked black bottom EdgeEffectViews on child tabs so content scrolls cleanly behind.
+    # 4. Feather one light blur into the scrolling content. Keep the child's bottom
+    # edge effect out of the same area to avoid stacking a second shadow.
     for rel, anchor in (
         ("submodules/ChatListUI/Sources/ChatListContainerItemNode.swift", "        self.edgeEffectView.isHidden = AorusOldInterface.isEnabled // AorusGram: old interface\n"),
         ("submodules/ContactListUI/Sources/ContactsControllerNode.swift", "        self.edgeEffectView.isHidden = AorusOldInterface.isEnabled // AorusGram: old interface\n"),
@@ -10468,8 +10467,7 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "    private var aorusPreviewDragCenter: CGPoint?\n",
                 "    private var aorusPreviewDragCenter: CGPoint?\n"
                 "    private var aorusV2BlurBackdropView: BlurredBackgroundView?\n"
-                "    private var aorusV2BlurSeparatorView: UIView?\n"
-                "    private var aorusV2BackdropState: (size: CGSize, isDark: Bool, cornerRadius: CGFloat)?\n",
+                "    private var aorusV2BackdropState: (size: CGSize, isDark: Bool, cornerRadius: CGFloat, reduced: Bool)?\n",
                 "TabBarContollerNode V2 blur backdrop property",
             )
             text = _replace_once(
@@ -10479,7 +10477,7 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "            }\n",
                 "            if let tabBarView = self.tabBarView.view {\n"
                 "                self.view.bringSubviewToFront(tabBarView)\n"
-                "                if let backdrop = self.aorusV2BlurBackdropView {\n"
+                "                if let backdrop = self.aorusV2BlurBackdropView, tabBarView.superview === self.view {\n"
                 "                    self.view.insertSubview(backdrop, belowSubview: tabBarView)\n"
                 "                }\n"
                 "            }\n",
@@ -10539,63 +10537,85 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "            tabBarFrameTransition.updateFrame(view: tabBarComponentView, frame: tabBarFrame)\n"
                 "            transition.updateAlpha(layer: tabBarComponentView.layer, alpha: tabBarAlpha)\n",
                 "            if aorusV2FlatBlur {\n"
-                "                self.aorusUpdateV2BlurBackdrop(containerSize: params.layout.size, tabBarFrame: tabBarFrame, tabBarComponentView: tabBarComponentView, alpha: self.tabBarHidden ? 0.0 : tabBarAlpha, frameTransition: tabBarFrameTransition, alphaTransition: transition)\n"
+                "                self.aorusUpdateV2BlurBackdrop(containerSize: params.layout.size, tabBarFrame: tabBarFrame, bottomPadding: keyboardBottomInset > 0.0 ? 8.0 : tabBarBottomInset, tabBarComponentView: tabBarComponentView, alpha: self.tabBarHidden ? 0.0 : tabBarAlpha, frameTransition: tabBarFrameTransition, alphaTransition: transition)\n"
                 "            } else if let backdrop = self.aorusV2BlurBackdropView {\n"
                 "                backdrop.removeFromSuperview()\n"
                 "                self.aorusV2BlurBackdropView = nil\n"
-                "                self.aorusV2BlurSeparatorView = nil\n"
                 "                self.aorusV2BackdropState = nil\n"
                 "            }\n"
                 "            tabBarFrameTransition.updateFrame(view: tabBarComponentView, frame: tabBarFrame)\n"
                 "            transition.updateAlpha(layer: tabBarComponentView.layer, alpha: tabBarAlpha)\n",
                 "TabBarContollerNode V2 blur backdrop layout",
             )
+            text = _replace_once(
+                text,
+                "        self.aorusLifecycleObservers = [\n",
+                "        self.aorusLifecycleObservers = [\n"
+                "            aorusCenter.addObserver(forName: UIAccessibility.reduceTransparencyStatusDidChangeNotification, object: nil, queue: .main) { [weak self] _ in\n"
+                "                guard let self, self.aorusV2BlurBackdropView != nil else { return }\n"
+                "                self.requestUpdate()\n"
+                "            },\n",
+                "TabBarContollerNode V2 transparency settings",
+            )
             backdrop_helper = (
-                "    private func aorusUpdateV2BlurBackdrop(containerSize: CGSize, tabBarFrame: CGRect, tabBarComponentView: UIView, alpha: CGFloat, frameTransition: ContainedViewLayoutTransition, alphaTransition: ContainedViewLayoutTransition) {\n"
-                "        let isDark = self.theme.overallDarkAppearance\n"
-                "        let backdropColor = isDark\n"
-                "            ? UIColor(white: 0.12, alpha: 0.22)\n"
-                "            : UIColor(white: 0.96, alpha: 0.32)\n"
-                "        let cornerRadius: CGFloat = self.aorusIsPreview ? 22.0 : 0.0\n"
-                "        let backdrop: BlurredBackgroundView\n"
-                "        if let existing = self.aorusV2BlurBackdropView {\n"
-                "            backdrop = existing\n"
-                "        } else {\n"
-                "            let blurView = BlurredBackgroundView(color: backdropColor, enableBlur: true, customBlurRadius: 16.0)\n"
-                "            blurView.isUserInteractionEnabled = false\n"
-                "            let separator = UIView()\n"
-                "            separator.isUserInteractionEnabled = false\n"
-                "            blurView.addSubview(separator)\n"
-                "            self.aorusV2BlurBackdropView = blurView\n"
-                "            self.aorusV2BlurSeparatorView = separator\n"
-                "            backdrop = blurView\n"
-                "        }\n"
-                "        if tabBarComponentView.superview === self.view {\n"
-                "            if backdrop.superview !== self.view || (self.view.subviews.firstIndex(of: backdrop) ?? 0) > (self.view.subviews.firstIndex(of: tabBarComponentView) ?? 0) {\n"
-                "                self.view.insertSubview(backdrop, belowSubview: tabBarComponentView)\n"
-                "            }\n"
-                "        } else if backdrop.superview !== self.view {\n"
-                "            self.view.addSubview(backdrop)\n"
-                "        }\n"
-                "        let backdropFrame: CGRect\n"
-                "        if self.aorusIsPreview {\n"
-                "            backdropFrame = CGRect(origin: CGPoint(), size: containerSize)\n"
-                "        } else {\n"
-                "            let topY = max(0.0, floor(tabBarFrame.minY - 4.0))\n"
-                "            backdropFrame = CGRect(x: 0.0, y: topY, width: containerSize.width, height: max(0.0, containerSize.height - topY))\n"
-                "        }\n"
-                "        frameTransition.updateFrame(view: backdrop, frame: backdropFrame)\n"
-                "        let needsUpdate = self.aorusV2BackdropState.map { $0.size != backdropFrame.size || $0.isDark != isDark || $0.cornerRadius != cornerRadius } ?? true\n"
-                "        if needsUpdate {\n"
-                "            self.aorusV2BackdropState = (backdropFrame.size, isDark, cornerRadius)\n"
-                "            backdrop.updateColor(color: backdropColor, enableBlur: true, forceKeepBlur: true, transition: frameTransition)\n"
-                "            backdrop.update(size: backdropFrame.size, cornerRadius: cornerRadius, transition: frameTransition)\n"
-                "            if let separator = self.aorusV2BlurSeparatorView {\n"
-                "                separator.isHidden = self.aorusIsPreview\n"
-                "                separator.backgroundColor = isDark ? UIColor(white: 1.0, alpha: 0.08) : UIColor(white: 0.0, alpha: 0.06)\n"
-                "                frameTransition.updateFrame(view: separator, frame: CGRect(x: 0.0, y: 0.0, width: backdropFrame.width, height: UIScreenPixel))\n"
-                "            }\n"
-                "        }\n"
+                """    private final class AorusFadeMask: UIView {
+        override class var layerClass: AnyClass { return CAGradientLayer.self }
+    }
+
+    private static func aorusBackdropFrame(containerSize: CGSize, bar: CGRect, bottomPadding: CGFloat, preview: Bool, reduced: Bool) -> CGRect {
+        if preview { return CGRect(origin: .zero, size: containerSize) }
+        // Keep the fade attached to the icons even when the keyboard lifts the bar.
+        let top = max(0.0, bar.minY - (reduced ? 0.0 : 22.0))
+        return CGRect(x: 0.0, y: top, width: containerSize.width, height: max(0.0, bar.maxY + bottomPadding - top))
+    }
+
+    private func aorusUpdateV2BlurBackdrop(containerSize: CGSize, tabBarFrame: CGRect, bottomPadding: CGFloat, tabBarComponentView: UIView, alpha: CGFloat, frameTransition: ContainedViewLayoutTransition, alphaTransition: ContainedViewLayoutTransition) {
+        let isDark = self.theme.overallDarkAppearance
+        let reduced = UIAccessibility.isReduceTransparencyEnabled
+        let cornerRadius: CGFloat = self.aorusIsPreview ? 22.0 : 0.0
+        let backdrop: BlurredBackgroundView
+        if let existing = self.aorusV2BlurBackdropView {
+            backdrop = existing
+        } else {
+            backdrop = BlurredBackgroundView(color: nil, enableBlur: !reduced, customBlurRadius: 5.0)
+            backdrop.isUserInteractionEnabled = false
+            self.aorusV2BlurBackdropView = backdrop
+        }
+        guard tabBarComponentView.superview === self.view else {
+            backdrop.isHidden = true
+            return
+        }
+        if backdrop.superview !== self.view || (self.view.subviews.firstIndex(of: backdrop) ?? 0) > (self.view.subviews.firstIndex(of: tabBarComponentView) ?? 0) {
+            self.view.insertSubview(backdrop, belowSubview: tabBarComponentView)
+        }
+        let backdropFrame = Self.aorusBackdropFrame(containerSize: containerSize, bar: tabBarFrame, bottomPadding: bottomPadding, preview: self.aorusIsPreview, reduced: reduced)
+        frameTransition.updateFrame(view: backdrop, frame: backdropFrame)
+        let needsUpdate = self.aorusV2BackdropState.map { $0.size != backdropFrame.size || $0.isDark != isDark || $0.cornerRadius != cornerRadius || $0.reduced != reduced } ?? true
+        if needsUpdate {
+            self.aorusV2BackdropState = (backdropFrame.size, isDark, cornerRadius, reduced)
+            let solid = UIColor(white: isDark ? 0.12 : 0.96, alpha: 1.0)
+            backdrop.updateColor(color: reduced ? solid : .clear, enableBlur: !reduced, forceKeepBlur: !reduced, transition: .immediate)
+            backdrop.update(size: backdropFrame.size, cornerRadius: cornerRadius, transition: frameTransition)
+            if let effect = backdrop.effectView {
+                // Mask the effect itself so UIKit can forward the mask to its backdrop.
+                // Tint lives inside the same mask. Nothing draws a line above the fade.
+                effect.contentView.backgroundColor = solid.withAlphaComponent(isDark ? 0.08 : 0.12)
+                let mask = (effect.mask as? AorusFadeMask) ?? AorusFadeMask()
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                mask.frame = CGRect(origin: .zero, size: backdropFrame.size)
+                if let gradient = mask.layer as? CAGradientLayer {
+                    gradient.colors = [CGFloat(0), 0.05, 0.3, 0.72, 0.96, 1.0].map { UIColor(white: 0.0, alpha: $0).cgColor }
+                    gradient.locations = [0.0, 0.12, 0.28, 0.47, 0.63, 0.76]
+                    gradient.endPoint = CGPoint(x: 0.5, y: min(1.0, 80.0 / max(1.0, backdropFrame.height)))
+                }
+                effect.mask = mask
+                CATransaction.commit()
+            } else if !reduced {
+                backdrop.updateColor(color: solid, enableBlur: false, transition: .immediate)
+            }
+        }
+"""
                 "        if alpha > 0.001 {\n"
                 "            backdrop.isHidden = false\n"
                 "            alphaTransition.updateAlpha(layer: backdrop.layer, alpha: alpha)\n"
@@ -10618,7 +10638,7 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "TabBarContollerNode V2 blur backdrop helper",
             )
             node_path.write_text(text, encoding="utf-8")
-            print("InterfaceV2: added full-area medium BlurredBackgroundView tab bar backdrop")
+            print("InterfaceV2: added feathered tab bar blur")
 
     # 5. TabBarController: silky crossfade/depth tab switching in Interface 2.0 with clean
     #    allowsGroupOpacity teardown on interrupted/rapid tab switches and crisp Taptic feedback.

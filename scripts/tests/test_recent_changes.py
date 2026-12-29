@@ -7,7 +7,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
-from aorus_branding import patch_block_ads
+from aorus_branding import _AORUS_PROXY_SNIPPET, patch_block_ads
 from telegram13_list_check import block
 
 
@@ -39,6 +39,55 @@ class RecentChangeTests(unittest.TestCase):
                     self.assertIn("self.state.set(.single(State(interPostInterval: nil, messages: [])))", gate)
                     self.assertLess(gate.index("self.state.set"), gate.index("return"))
                 self.assertIn("self.state.set(CachedState.getCached(", initializer)
+
+    def test_atunnel_policy_and_consumers(self):
+        network = ROOT / "AorusGram/Sources/Features/Network"
+        patches = ROOT / "patches/submodules"
+        manager = (network / "AorusRealityManager.swift").read_text()
+        calls = (patches / "TelegramCallsUI/Sources/AorusCallProxy.swift").read_text()
+        web = (patches / "WebUI/Sources/AorusWebTunnel.swift").read_text()
+        fixture = Path(__file__).with_name("ATunnel.fixture").read_text()
+        for name, code in {
+            "POLICY": "\n".join(block(manager, marker) for marker in (
+                "private var authorizationAllowsTunnel:", "var tunnelIsAuthorized:",
+                "func routeModeDidChange()", "private func publishTunnelRequirement()",
+                "private func publishRequirement(required:", "public static func pluginWebProxyRoute()",
+                "private func userLaneBlockTelegramLocked()", "private func clearEndpoint(postUpdate:",
+            )),
+            "SOCKS": (patches / "AorusFeatureAccess/Sources/AorusLocalSOCKS.swift").read_text(),
+            "ROUTE": (network / "AorusHybridRoute.swift").read_text().replace("import Network", ""),
+            "CALLS": calls.replace("import AorusFeatureAccess", "").replace("import TelegramCore", ""),
+            "WEB": web[web.index("private let aorusTunnelSuiteName"):web.index("/// Whether a mini app")],
+            "EXPRESSION": _AORUS_PROXY_SNIPPET,
+        }.items():
+            fixture = fixture.replace("// INSERT " + name, code)
+        self.run_swift(fixture.replace('"ng.session.store"', 'testSuite'))
+
+    def test_v2_tab_bar_fade(self):
+        source = Path("telegram-ios/submodules/TabBarUI/Sources/TabBarContollerNode.swift")
+        if not source.is_file():
+            self.skipTest("requires the prepared tab bar")
+        text = source.read_text()
+        self.assertNotIn("aorusV2BlurSeparatorView", text)
+        helper = block(text, "private func aorusUpdateV2BlurBackdrop(")
+        for marker in ("effect.mask = mask", "customBlurRadius: 5.0", "CATransaction.setDisableActions(true)",
+                       "UIAccessibility.isReduceTransparencyEnabled", "backdrop.isUserInteractionEnabled = false"):
+            self.assertIn(marker, helper)
+        method = block(text, "func aorusBackdropFrame(")
+        self.run_swift("import Foundation\n" + method + """
+for (width, height, padding) in [(390, 844, 28), (844, 390, 4), (1024, 1366, 8)] {
+    let size = CGSize(width: width, height: height)
+    let keyboard = width == 1024 ? 320 : 0
+    let bar = CGRect(x: 6, y: height - keyboard - padding - 46, width: width - 12, height: 46)
+    for reduced in [false, true] {
+        let frame = aorusBackdropFrame(containerSize: size, bar: bar, bottomPadding: CGFloat(padding), preview: false, reduced: reduced)
+        precondition(frame.minX == 0 && frame.width == size.width)
+        precondition(frame.minY == bar.minY - (reduced ? 0 : 22))
+        precondition(frame.maxY == size.height - CGFloat(keyboard))
+    }
+    precondition(aorusBackdropFrame(containerSize: size, bar: bar, bottomPadding: 0, preview: true, reduced: false).size == size)
+}
+""")
 
     def test_pending_tab_selection(self):
         source = Path("telegram-ios/submodules/TabBarUI/Sources/TabBarController.swift")
