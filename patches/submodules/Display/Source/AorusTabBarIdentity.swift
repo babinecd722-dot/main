@@ -69,15 +69,21 @@ public enum AorusTabBarFeedback {
     public static func selection(v2DefaultSoft: Bool = false) {
         let choice = AorusTabBarSettings.current.haptic
         if choice == .off && v2DefaultSoft {
-            UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.52)
+            let generator = UIImpactFeedbackGenerator(style: .rigid)
+            generator.prepare()
+            generator.impactOccurred(intensity: 0.72)
             return
         }
+        let style: UIImpactFeedbackGenerator.FeedbackStyle
         switch choice {
         case .off: return
-        case .light: UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        case .soft: UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-        case .rigid: UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+        case .light: style = .light
+        case .soft: style = .soft
+        case .rigid: style = .rigid
         }
+        let generator = UIImpactFeedbackGenerator(style: style)
+        generator.prepare()
+        generator.impactOccurred()
     }
 }
 
