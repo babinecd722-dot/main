@@ -74,16 +74,23 @@ class RecentChangeTests(unittest.TestCase):
                        "UIAccessibility.isReduceTransparencyEnabled", "backdrop.isUserInteractionEnabled = false"):
             self.assertIn(marker, helper)
         method = block(text, "func aorusBackdropFrame(")
-        self.run_swift("import Foundation\n" + method + """
-for (width, height, padding) in [(390, 844, 28), (844, 390, 4), (1024, 1366, 8)] {
+        self.run_swift("""import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
+""" + method + """
+let layouts: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
+    (390, 844, 28, 0), (844, 390, 4, 0), (1024, 1366, 8, 320)
+]
+for (width, height, padding, keyboard) in layouts {
     let size = CGSize(width: width, height: height)
-    let keyboard = width == 1024 ? 320 : 0
-    let bar = CGRect(x: 6, y: height - keyboard - padding - 46, width: width - 12, height: 46)
+    let barY = height - keyboard - padding - 46
+    let bar = CGRect(x: 6, y: barY, width: width - 12, height: 46)
     for reduced in [false, true] {
-        let frame = aorusBackdropFrame(containerSize: size, bar: bar, bottomPadding: CGFloat(padding), preview: false, reduced: reduced)
+        let frame = aorusBackdropFrame(containerSize: size, bar: bar, bottomPadding: padding, preview: false, reduced: reduced)
         precondition(frame.minX == 0 && frame.width == size.width)
         precondition(frame.minY == bar.minY - (reduced ? 0 : 22))
-        precondition(frame.maxY == size.height - CGFloat(keyboard))
+        precondition(frame.maxY == size.height - keyboard)
     }
     precondition(aorusBackdropFrame(containerSize: size, bar: bar, bottomPadding: 0, preview: true, reduced: false).size == size)
 }
