@@ -1,5 +1,6 @@
 """Regression probes for chat, media, settings transfers and interface lifecycle."""
 from pathlib import Path
+import json
 import subprocess
 import sys
 import tempfile
@@ -101,13 +102,13 @@ func aorusAILocalized(_ a: String, _ b: String) -> String { a }
 """ + block(winter, "struct AorusAIOrnament:") + "\n" + block(winter, "struct AorusAIWinterSelection {") + """
 """ + block(winter, "enum AorusAIThreadAnchors {") + """
 let n = AorusAIThreadAnchors.resolution
-var pixels = [UInt8](repeating: 0, count: n * n)
-func points() -> [CGPoint] { pixels.withUnsafeBufferPointer { AorusAIThreadAnchors.points(alpha: $0) } }
+var pixels = [UInt8](repeating: 0, count: n * n * 4)
+func points() -> [CGPoint] { pixels.withUnsafeBytes { AorusAIThreadAnchors.points(rgba: $0) } }
 precondition(points().isEmpty)
 for x in 9..<39 {
-    for y in (x < 24 ? 7 : 13)..<n { pixels[y * n + x] = 255 }
+    for y in (x < 24 ? 7 : 13)..<n { pixels[(y * n + x) * 4 + 3] = 255 }
 }
-pixels[20] = 32
+pixels[20 * 4 + 3] = 32
 let anchors = points()
 precondition(anchors.count == 2 && anchors[0].x < 0.5 && anchors[1].x > 0.5)
 precondition(anchors[0].y == 7.5 / CGFloat(n) && anchors[1].y == 13.5 / CGFloat(n))
@@ -139,6 +140,27 @@ for item in toys + toys + [real, local] {
 let data = try JSONEncoder().encode(choice.items)
 let decoded = try JSONDecoder().decode([AorusAIOrnament].self, from: data)
 precondition(decoded.map { $0.id } == choice.items.map { $0.id })
+""")
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires Apple Core Graphics")
+    def test_ornament_bitmap(self):
+        winter = (ROOT / "patches/submodules/AorusGramUI/Sources/Features/AI/AorusAIWinter.swift").read_text()
+        assets = sorted((ROOT / "patches/assets/winter").glob("*@3x.png"))
+        self.assertEqual(len(assets), 12)
+        self.run_swift("""import Foundation
+import CoreGraphics
+import ImageIO
+""" + block(winter, "enum AorusAIThreadAnchors {") + "\n" + block(winter, "extension AorusAIThreadAnchors {") + """
+precondition(AorusAIThreadAnchors.points(in: nil).isEmpty)
+let files = """ + json.dumps([str(asset) for asset in assets], ensure_ascii=False) + """
+for file in files {
+    let url = URL(fileURLWithPath: file) as CFURL
+    let source = CGImageSourceCreateWithURL(url, nil)!
+    let image = CGImageSourceCreateImageAtIndex(source, 0, nil)!
+    let anchors = AorusAIThreadAnchors.points(in: image)
+    precondition(anchors.count == 2 && anchors[0].x < anchors[1].x, file)
+    precondition(anchors.allSatisfy { $0.y > 0 && $0.y < 0.5 }, file)
+}
 """)
 
     def test_pendant_pivot(self):

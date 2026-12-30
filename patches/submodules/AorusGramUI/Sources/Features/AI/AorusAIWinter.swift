@@ -273,15 +273,15 @@ private func ornamentView(_ item: AorusAIOrnament, context: AccountContext) -> U
 enum AorusAIThreadAnchors {
     static let resolution = 48
 
-    static func points(alpha: UnsafeBufferPointer<UInt8>) -> [CGPoint] {
+    static func points(rgba: UnsafeRawBufferPointer) -> [CGPoint] {
         let n = resolution
-        guard alpha.count == n * n else { return [] }
+        guard rgba.count == n * n * 4 else { return [] }
         return [n / 2 - 4, n / 2 + 4].compactMap { target in
             var bestScore = Int.max
             var best: CGPoint?
             for y in 0..<n {
                 if y >= bestScore { break }
-                for x in 0..<n where alpha[y * n + x] >= 150 {
+                for x in 0..<n where rgba[(y * n + x) * 4 + 3] >= 150 {
                     let score = y + 3 * abs(x - target)
                     if score < bestScore {
                         bestScore = score
@@ -290,6 +290,24 @@ enum AorusAIThreadAnchors {
                 }
             }
             return best
+        }
+    }
+}
+
+extension AorusAIThreadAnchors {
+    static func points(in source: CGImage?) -> [CGPoint] {
+        guard let source = source else { return [] }
+        let n = resolution
+        // Explicit RGBA byte order keeps alpha at offset 3 on arm64 and Intel.
+        let format = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        guard let bitmap = CGContext(data: nil, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4,
+                                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: format) else { return [] }
+        let area = CGRect(x: 0, y: 0, width: n, height: n)
+        bitmap.setBlendMode(.copy)
+        bitmap.draw(source, in: area)
+        guard let data = bitmap.data else { return [] }
+        return withExtendedLifetime(bitmap) {
+            points(rgba: UnsafeRawBufferPointer(start: data, count: n * n * 4))
         }
     }
 }
@@ -318,20 +336,8 @@ private final class AorusAIPendant: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     private func attach(to image: UIImage?) {
-        let n = AorusAIThreadAnchors.resolution
-        anchors = []
-        defer { setNeedsDisplay() }
-        guard let source = image?.cgImage,
-              let bitmap = CGContext(data: nil, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n,
-                                     space: nil, bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue),
-              let data = bitmap.data else { return }
-        let area = CGRect(x: 0, y: 0, width: n, height: n)
-        bitmap.clear(area)
-        bitmap.draw(source, in: area)
-        anchors = withExtendedLifetime(bitmap) {
-            AorusAIThreadAnchors.points(alpha: UnsafeBufferPointer(
-                start: data.assumingMemoryBound(to: UInt8.self), count: n * n))
-        }
+        anchors = AorusAIThreadAnchors.points(in: image?.cgImage)
+        setNeedsDisplay()
     }
 
     func place(at pivot: CGPoint, side: CGFloat) {
