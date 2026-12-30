@@ -141,6 +141,35 @@ let decoded = try JSONDecoder().decode([AorusAIOrnament].self, from: data)
 precondition(decoded.map { $0.id } == choice.items.map { $0.id })
 """)
 
+    def test_pendant_pivot(self):
+        winter = (ROOT / "patches/submodules/AorusGramUI/Sources/Features/AI/AorusAIWinter.swift").read_text()
+        pendant = block(winter, "private final class AorusAIPendant:")
+        sizes = "\n".join(line for line in pendant.splitlines() if "private static let" in line)
+        self.run_swift("""import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
+final class Layer {
+    var anchorPoint = CGPoint.zero
+    var position = CGPoint.zero
+}
+final class Pendant {
+    let layer = Layer()
+    var bounds = CGRect.zero
+""" + sizes + "\n" + block(pendant, "func place(at pivot:") + """
+    func check(_ side: CGFloat) {
+        let pivot = CGPoint(x: 25, y: 12)
+        place(at: pivot, side: side)
+        let top = layer.position.y - layer.anchorPoint.y * bounds.height
+        precondition(layer.position == pivot && layer.anchorPoint.x == 0.5)
+        precondition(abs(top + Self.headroom - pivot.y) < 0.0001)
+        precondition(Self.headroom >= 2 && abs(top + bounds.height - pivot.y - side - 6) < 0.0001)
+    }
+}
+let holder = Pendant()
+for side: CGFloat in [0, 16, 31.5, 39, 22] { holder.check(side) }
+""")
+
     def test_player_profile_and_winter_assets(self):
         tg = Path("telegram-ios/submodules/TelegramUI")
         if not tg.is_dir():

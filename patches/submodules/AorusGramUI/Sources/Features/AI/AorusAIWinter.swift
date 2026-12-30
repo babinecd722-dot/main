@@ -296,20 +296,16 @@ enum AorusAIThreadAnchors {
 
 private final class AorusAIPendant: UIView {
     private let artwork: UIView
-    private let threads = CAShapeLayer()
+    private static let headroom: CGFloat = 3
+    private static let drop: CGFloat = 6
     private var anchors: [CGPoint] = []
-    var threadColor: UIColor = .clear { didSet { setNeedsLayout() } }
 
     init(artwork: UIView) {
         self.artwork = artwork
         super.init(frame: .zero)
         isUserInteractionEnabled = false
-        // The artwork and both strands swing about the same point on the cable.
-        layer.anchorPoint = CGPoint(x: 0.5, y: 0)
-        threads.fillColor = nil
-        threads.lineCap = .round
-        threads.lineWidth = 1
-        layer.addSublayer(threads)
+        isOpaque = false
+        contentMode = .redraw
         addSubview(artwork)
         if let gift = artwork as? TransformImageView {
             gift.imageUpdated = { [weak self] image in self?.attach(to: image) }
@@ -324,7 +320,7 @@ private final class AorusAIPendant: UIView {
     private func attach(to image: UIImage?) {
         let n = AorusAIThreadAnchors.resolution
         anchors = []
-        defer { setNeedsLayout() }
+        defer { setNeedsDisplay() }
         guard let source = image?.cgImage,
               let bitmap = CGContext(data: nil, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n,
                                      space: nil, bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue),
@@ -338,25 +334,61 @@ private final class AorusAIPendant: UIView {
         }
     }
 
+    func place(at pivot: CGPoint, side: CGFloat) {
+        // Leave space above the pivot for the two turns around the cable.
+        let height = Self.headroom + Self.drop + side
+        bounds = CGRect(x: 0, y: 0, width: side, height: height)
+        layer.anchorPoint = CGPoint(x: 0.5, y: Self.headroom / height)
+        layer.position = pivot
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        let side = bounds.width
-        artwork.frame = CGRect(x: 0, y: 6, width: side, height: side)
-        let path = UIBezierPath()
-        for (index, anchor) in anchors.enumerated() {
-            let direction: CGFloat = index == 0 ? -1 : 1
-            let start = CGPoint(x: bounds.midX + direction * 0.55, y: 0)
-            let end = CGPoint(x: side * anchor.x, y: 6 + side * anchor.y)
-            path.move(to: start)
-            path.addQuadCurve(to: end, controlPoint: CGPoint(
-                x: (start.x + end.x) * 0.5 + direction * 0.65, y: end.y * 0.5))
+        artwork.frame = CGRect(x: 0, y: Self.headroom + Self.drop, width: bounds.width, height: bounds.width)
+    }
+
+    // UIView caches these strokes. Only the parent transform animates during sway.
+    override func draw(_ rect: CGRect) {
+        guard anchors.count == 2, let ctx = UIGraphicsGetCurrentContext() else { return }
+        ctx.translateBy(x: bounds.midX, y: Self.headroom)
+        ctx.setLineCap(.round)
+
+        func cord(_ path: CGPath, front: Bool, wrap: Bool = false) {
+            func stroke(_ width: CGFloat, _ rgb: UInt32, _ x: CGFloat, _ y: CGFloat, twisted: Bool = false) {
+                ctx.saveGState()
+                ctx.translateBy(x: x, y: y)
+                ctx.setLineWidth(width)
+                ctx.setStrokeColor(red: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+                                   blue: CGFloat(rgb & 255) / 255, alpha: 1)
+                if twisted { ctx.setLineDash(phase: 0, lengths: [0.86, 1.08]) }
+                ctx.addPath(path)
+                ctx.strokePath()
+                ctx.restoreGState()
+            }
+            stroke(1.62, 0x583021, 0.11, 0.17)
+            stroke(1.22, front ? 0xd28b52 : 0xb57450, 0, 0)
+            stroke(0.81, front ? 0xffe4ac : 0xf3c988, -0.13, -0.06)
+            stroke(0.44, 0xfffdee, -0.27, -0.09, twisted: !wrap)
         }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        threads.frame = bounds
-        threads.strokeColor = threadColor.cgColor
-        threads.path = path.cgPath
-        CATransaction.commit()
+
+        for index in anchors.indices.reversed() {
+            let sign: CGFloat = index == 0 ? -1 : 1
+            let end = CGPoint(x: (anchors[index].x - 0.5) * bounds.width,
+                              y: Self.drop + anchors[index].y * bounds.width)
+            let strand = CGMutablePath()
+            strand.move(to: CGPoint(x: sign * 0.46, y: 0.6))
+            strand.addCurve(to: end,
+                            control1: CGPoint(x: sign * 1.05, y: end.y * 0.29),
+                            control2: CGPoint(x: end.x * 0.88 + sign * 0.48, y: end.y * 0.68))
+            cord(strand, front: index == 0)
+        }
+        for offset: CGFloat in [-0.7, 0.7] {
+            let turn = CGMutablePath()
+            turn.move(to: CGPoint(x: offset + 0.22, y: -1))
+            turn.addQuadCurve(to: CGPoint(x: offset - 0.22, y: 1.22),
+                              control: CGPoint(x: offset - 0.58, y: -0.1))
+            cord(turn, front: true, wrap: true)
+        }
     }
 }
 
@@ -370,7 +402,6 @@ final class AorusAIGarland: UIControl {
     var dark = false {
         didSet {
             if oldValue != dark {
-                pendants.forEach { $0.threadColor = cableColor }
                 setNeedsDisplay()
             }
         }
@@ -395,7 +426,6 @@ final class AorusAIGarland: UIControl {
         pendants.forEach { $0.removeFromSuperview() }
         pendants = items.map { item in
             let holder = AorusAIPendant(artwork: ornamentView(item, context: context))
-            holder.threadColor = cableColor
             addSubview(holder)
             return holder
         }
@@ -431,8 +461,7 @@ final class AorusAIGarland: UIControl {
         let side = max(0, min(39, bounds.height - 26, bounds.width / 6))
         for (i, holder) in pendants.enumerated() {
             let anchor = point((CGFloat(i) + 0.5) / CGFloat(pendants.count))
-            holder.bounds = CGRect(x: 0, y: 0, width: side, height: side + 6)
-            holder.layer.position = anchor
+            holder.place(at: anchor, side: side)
         }
     }
 

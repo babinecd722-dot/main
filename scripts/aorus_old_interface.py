@@ -3334,6 +3334,12 @@ def _patch_classic_profile(tg: Path) -> None:
 
     path = sources / "PeerInfoHeaderNode.swift"
     text = _read(path)
+    # Interface 2.0 changes only the banner opacity argument after the classic
+    # pass. Replaying the classic patch must preserve the installed expression.
+    banner_update = "            navigationTransition.updateAlpha(layer: self.backgroundBannerView.layer, alpha: backgroundBannerAlpha)\n"
+    v2_update = banner_update.replace("alpha: backgroundBannerAlpha", "alpha: aorusBannerOpacity")
+    if v2_update in text:
+        banner_update = v2_update
     edits = (
         ("    let editingEdgeEffectView: EdgeEffectView\n",
          "    let editingEdgeEffectView: EdgeEffectView\n"
@@ -3387,8 +3393,8 @@ def _patch_classic_profile(tg: Path) -> None:
          "        ComponentTransition(transition).setAlpha(view: self.editingEdgeEffectView, alpha: editingBackgroundAlpha)\n"
          + _PROFILE_CLASSIC_EDITING_BAR,
          "profile classic editing bar"),
-        ("            navigationTransition.updateAlpha(layer: self.backgroundBannerView.layer, alpha: backgroundBannerAlpha)\n",
-         "            navigationTransition.updateAlpha(layer: self.backgroundBannerView.layer, alpha: backgroundBannerAlpha)\n"
+        (banner_update,
+         banner_update +
          "            if AorusOldInterface.isEnabled {\n"
          "                // " + MARK + ": the header's colour while it is open, the bar's once it has closed.\n"
          "                self.aorusClassicBackgroundNode.updateColor(color: presentationData.theme.rootController.navigationBar.opaqueBackgroundColor.mixedWith(presentationData.theme.list.blocksBackgroundColor, alpha: 1.0 - innerBackgroundTransitionFraction), forceKeepBlur: !AorusMaxInterface.isEnabled, transition: transition)\n"
