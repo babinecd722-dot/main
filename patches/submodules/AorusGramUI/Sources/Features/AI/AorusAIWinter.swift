@@ -1,0 +1,592 @@
+import UIKit
+import Display
+import SwiftSignalKit
+import Postbox
+import TelegramCore
+import TelegramPresentationData
+import AccountContext
+import ComponentFlow
+import AppBundle
+import StickerResources
+import AorusGram
+
+struct AorusAIOrnament: Codable {
+    let id: String
+    let file: TelegramMediaFile?
+    let title: String
+
+    static var originals: [Self] {
+        let names = [
+            ("Noel", "Колпак", "Santa hat"), ("Fir", "Ёлка", "Tree"), ("Aurora", "Аврора", "Aurora"),
+            ("Chime", "Колокольчики", "Bells"), ("Candy", "Леденец", "Candy cane"), ("Surprise", "Подарок", "Present"),
+            ("Crystal", "Снежинка", "Snowflake"), ("Heart", "Сердце", "Heart"), ("Ginger", "Пряник", "Gingerbread"),
+            ("Moon", "Месяц", "Moon"), ("Snowman", "Снеговик", "Snowman"), ("Mitten", "Варежка", "Mitten")
+        ]
+        return names.map { Self(id: $0.0, file: nil, title: aorusAILocalized($0.1, $0.2)) }
+    }
+
+    static func gift(_ gift: StarGift, id: String) -> Self? {
+        switch gift {
+        case let .generic(generic):
+            return Self(id: id, file: generic.file, title: generic.title ?? aorusAILocalized("Подарок", "Gift"))
+        case let .unique(unique):
+            for attribute in unique.attributes {
+                if case let .model(_, file, _, _) = attribute {
+                    return Self(id: id, file: file, title: "\(unique.title) #\(unique.number)")
+                }
+            }
+            return nil
+        }
+    }
+
+    static func received(_ entry: ProfileGiftsContext.State.StarGift) -> Self? {
+        let key: String
+        switch entry.reference {
+        case let .peer(peer, id)?: key = "p:\(peer.toInt64()):\(id)"
+        case let .message(message)?: key = "m:\(message.peerId.toInt64()):\(message.namespace):\(message.id)"
+        case let .slug(slug)?: key = "s:\(slug)"
+        case nil:
+            switch entry.gift {
+            case let .unique(gift): key = "u:\(gift.id)"
+            case let .generic(gift): key = "g:\(gift.id):\(entry.date)"
+            }
+        }
+        return gift(entry.gift, id: key)
+    }
+}
+
+struct AorusAIWinterSelection {
+    static let limit = 4
+    private(set) var items: [AorusAIOrnament] = []
+
+    init(_ saved: [AorusAIOrnament]) {
+        for item in saved where !contains(item) {
+            items.append(item)
+            if items.count == Self.limit { break }
+        }
+    }
+
+    func contains(_ item: AorusAIOrnament) -> Bool {
+        items.contains { $0.id == item.id }
+    }
+
+    mutating func toggle(_ item: AorusAIOrnament) {
+        if let index = items.firstIndex(where: { $0.id == item.id }) {
+            items.remove(at: index)
+        } else {
+            if items.count == Self.limit { items.removeFirst() }
+            items.append(item)
+        }
+    }
+}
+
+enum AorusAIWinter {
+    static func enabled(_ account: Int64) -> Bool {
+        UserDefaults.standard.bool(forKey: "ai.winter.enabled.\(account)")
+    }
+
+    static func setEnabled(_ enabled: Bool, account: Int64) {
+        UserDefaults.standard.set(enabled, forKey: "ai.winter.enabled.\(account)")
+    }
+
+    static func selection(_ account: Int64) -> AorusAIWinterSelection {
+        let catalog = AorusAIOrnament.originals
+        guard let data = UserDefaults.standard.data(forKey: "ai.winter.toys.\(account)"),
+              let saved = try? JSONDecoder().decode([AorusAIOrnament].self, from: data) else {
+            return AorusAIWinterSelection(Array(catalog.prefix(4)))
+        }
+        return AorusAIWinterSelection(saved.compactMap { item in
+            if item.file != nil {
+                return item.id.hasPrefix("local:") && !AorusFakeGiftsStore.isEnabled ? nil : item
+            }
+            return catalog.first { $0.id == item.id }
+        })
+    }
+
+    static func save(_ selection: AorusAIWinterSelection, account: Int64) {
+        if let data = try? JSONEncoder().encode(selection.items) {
+            UserDefaults.standard.set(data, forKey: "ai.winter.toys.\(account)")
+        }
+    }
+
+    static func icon(enabled: Bool) -> UIImage? {
+        let size = CGSize(width: 24, height: 24)
+        let symbol = UIImage(systemName: "snowflake", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium))
+        return UIGraphicsImageRenderer(size: size).image { renderer in
+            symbol?.draw(in: CGRect(x: 1, y: 1, width: 22, height: 22))
+            if !enabled {
+                let ctx = renderer.cgContext
+                ctx.setLineCap(.round)
+                for width: CGFloat in [5, 2] {
+                    ctx.setBlendMode(width == 5 ? .clear : .normal)
+                    ctx.setStrokeColor(UIColor.black.cgColor)
+                    ctx.setLineWidth(width)
+                    ctx.strokeLineSegments(between: [CGPoint(x: 2, y: 2), CGPoint(x: 22, y: 22)])
+                }
+            }
+        }.withRenderingMode(.alwaysTemplate)
+    }
+}
+
+/// A local, clipped layer underneath the companion's own content. No observer owns the screen.
+final class AorusAIFlurry: UIView {
+    var enabled = false { didSet { if enabled != oldValue { refresh() } } }
+    var visible = false { didSet { if visible != oldValue { refresh() } } }
+    var dark = false { didSet { if dark != oldValue { restart() } } }
+    var onMotion: ((Bool) -> Void)?
+    private var emitter: CAEmitterLayer?
+    private var active = false
+    private var field = CGSize.zero
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+        isUserInteractionEnabled = false
+        accessibilityElementsHidden = true
+        for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(pause), name: name, object: nil)
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(resume), name: UIApplication.didBecomeActiveNotification, object: nil)
+        for name in [UIAccessibility.reduceMotionStatusDidChangeNotification, ProcessInfo.thermalStateDidChangeNotification, Notification.Name.NSProcessInfoPowerStateDidChange] {
+            NotificationCenter.default.addObserver(self, selector: #selector(budgetChanged), name: name, object: nil)
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func pause() { active = false; refresh() }
+    @objc private func resume() { active = true; refresh() }
+    @objc private func budgetChanged() {
+        DispatchQueue.main.async { [weak self] in self?.restart() }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        active = window != nil && UIApplication.shared.applicationState == .active
+        refresh()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // Clip a taller field as the keyboard comes up or the composer grows.
+        // Reseeding it for each text line would make all the flakes jump.
+        if field.width != bounds.width || field.height < bounds.height || bounds.isEmpty {
+            field = bounds.size
+            restart()
+        }
+    }
+
+    private func restart() {
+        emitter?.removeFromSuperlayer()
+        emitter = nil
+        refresh()
+    }
+
+    private func refresh() {
+        let runs = active && enabled && visible && window != nil && !bounds.isEmpty
+            && !UIAccessibility.isReduceMotionEnabled && ProcessInfo.processInfo.thermalState != .critical
+        if runs {
+            if emitter == nil {
+                field = bounds.size
+                emitter = AorusPluginEffectsRenderer.shared.makeCompanionSnow(in: self, dark: dark)
+            }
+        } else {
+            emitter?.removeFromSuperlayer()
+            emitter = nil
+        }
+        onMotion?(runs)
+    }
+}
+
+/// One material and two independent 44-point tap targets.
+final class AorusAIWinterActions: UIView {
+    private let glass = AorusAIGlassView(interactive: true)
+    let toggle = UIButton(type: .system)
+    let compose = UIButton(type: .system)
+    private var dark = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        addSubview(glass)
+        glass.contentView.addSubview(toggle)
+        glass.contentView.addSubview(compose)
+        toggle.accessibilityLabel = aorusAILocalized("Новогодняя атмосфера", "Winter atmosphere")
+        compose.accessibilityLabel = aorusAILocalized("Новый диалог", "New chat")
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(theme: PresentationTheme) {
+        dark = theme.overallDarkAppearance
+        tintColor = AorusAIPalette.resolve(theme).label
+        let image = AorusMaxInterface.isEnabled ? AorusMaxInterface.headerButtonImage(.compose, dark: dark) : nil
+        compose.setImage(image?.withRenderingMode(.alwaysOriginal) ?? UIImage(systemName: "square.and.pencil", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)), for: .normal)
+        setNeedsLayout()
+    }
+
+    func update(enabled: Bool) {
+        toggle.setImage(AorusAIWinter.icon(enabled: enabled), for: .normal)
+        toggle.accessibilityValue = enabled ? aorusAILocalized("Включено", "On") : aorusAILocalized("Выключено", "Off")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        glass.frame = bounds
+        glass.update(size: bounds.size, cornerRadius: bounds.height / 2, isDark: dark, transition: .immediate)
+        toggle.frame = CGRect(x: 0, y: 0, width: bounds.midX, height: bounds.height)
+        compose.frame = toggle.frame.offsetBy(dx: bounds.midX, dy: 0)
+    }
+}
+
+/// Telegram's cached first-frame representation keeps animated gifts still and transparent.
+private func ornamentView(_ item: AorusAIOrnament, context: AccountContext) -> UIView {
+    let artwork: UIView
+    if let file = item.file {
+        let view = TransformImageView(frame: .zero)
+        let size = CGSize(width: 64, height: 64)
+        if file.isAnimatedSticker || file.isVideoSticker {
+            view.setSignal(chatMessageAnimatedSticker(postbox: context.account.postbox, userLocation: .other,
+                file: file, small: false, size: CGSize(width: 192, height: 192), fetched: true))
+        } else {
+            view.setSignal(chatMessageSticker(postbox: context.account.postbox, userLocation: .other,
+                file: file, small: false, fetched: true))
+        }
+        view.asyncLayout()(TransformImageArguments(corners: ImageCorners(), imageSize: size, boundingSize: size,
+            intrinsicInsets: .zero, resizeMode: .fill(.clear)))()
+        artwork = view
+    } else {
+        let icon = UIImageView(image: UIImage(bundleImageName: "Components/AorusWinter" + item.id))
+        icon.contentMode = .scaleAspectFit
+        artwork = icon
+    }
+    artwork.isUserInteractionEnabled = false
+    artwork.accessibilityElementsHidden = true
+    return artwork
+}
+
+final class AorusAIGarland: UIControl {
+    private var pendants: [UIView] = []
+    private var ids: [String] = []
+    private var moving = false
+    var dark = false { didSet { if oldValue != dark { setNeedsDisplay() } } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        contentMode = .redraw
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        accessibilityLabel = aorusAILocalized("Подарки на гирлянде", "Garland gifts")
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ items: [AorusAIOrnament], context: AccountContext) {
+        let newIds = items.map { $0.id }
+        guard newIds != ids else { return }
+        ids = newIds
+        accessibilityValue = items.map { $0.title }.joined(separator: ", ")
+        pendants.forEach { $0.removeFromSuperview() }
+        pendants = items.map { item in
+            let holder = UIView()
+            holder.isUserInteractionEnabled = false
+            holder.layer.anchorPoint = CGPoint(x: 0.5, y: 0)
+            let thread = UIView()
+            thread.backgroundColor = UIColor(red: 1, green: 0.79, blue: 0.37, alpha: 1)
+            holder.addSubview(thread)
+            holder.addSubview(ornamentView(item, context: context))
+            addSubview(holder)
+            return holder
+        }
+        updateMotion(moving)
+        setNeedsLayout()
+    }
+
+    func updateMotion(_ enabled: Bool) {
+        moving = enabled
+        for (i, holder) in pendants.enumerated() {
+            let key = "winter.sway"
+            if !enabled { holder.layer.removeAnimation(forKey: key); continue }
+            guard holder.layer.animation(forKey: key) == nil else { continue }
+            let sway = CABasicAnimation(keyPath: "transform.rotation.z")
+            sway.fromValue = -0.115
+            sway.toValue = 0.115
+            sway.autoreverses = true
+            sway.repeatCount = .infinity
+            sway.duration = 1.45 + Double(i % 3) * 0.22
+            sway.timeOffset = Double(i) * 0.82
+            sway.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            holder.layer.add(sway, forKey: key)
+        }
+    }
+
+    private func point(_ fraction: CGFloat) -> CGPoint {
+        let t = fraction < 0.5 ? fraction * 2 : (fraction - 0.5) * 2
+        return CGPoint(x: bounds.width * fraction, y: 6 + 4 * t * (1 - t) * min(11, bounds.height * 0.16))
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let side = max(0, min(39, bounds.height - 26, bounds.width / 6))
+        for (i, holder) in pendants.enumerated() {
+            let anchor = point((CGFloat(i) + 0.5) / CGFloat(pendants.count))
+            holder.bounds = CGRect(x: 0, y: 0, width: side, height: side + 6)
+            holder.layer.position = anchor
+            holder.subviews[0].frame = CGRect(x: side / 2 - 0.65, y: 0, width: 1.3, height: 6 + side * 0.26)
+            holder.subviews[1].frame = CGRect(x: 0, y: 6, width: side, height: side)
+        }
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let cable = UIBezierPath()
+        cable.move(to: point(0))
+        let depth = min(11, bounds.height * 0.16)
+        for i in 0..<2 {
+            let t = CGFloat(i) * 0.5
+            cable.addQuadCurve(to: point(t + 0.5), controlPoint: CGPoint(x: (t + 0.25) * bounds.width, y: 6 + depth * 2))
+        }
+        cable.lineWidth = 1.65
+        (dark ? UIColor(red: 1, green: 0.84, blue: 0.48, alpha: 1) : UIColor(red: 0.72, green: 0.44, blue: 0.18, alpha: 1)).setStroke()
+        cable.stroke()
+        let bulbs: [UIColor] = [.systemPink, .systemOrange, .systemMint, .systemTeal, .systemPurple]
+        let count = max(8, Int(bounds.width / 24))
+        for i in 0...count {
+            let p = point((CGFloat(i) + 0.5) / CGFloat(count + 1))
+            let color = bulbs[i % bulbs.count]
+            ctx.saveGState()
+            ctx.setShadow(offset: .zero, blur: 5, color: color.cgColor)
+            ctx.setFillColor(color.cgColor)
+            ctx.fillEllipse(in: CGRect(x: p.x - 3, y: p.y - 3, width: 6, height: 6))
+            ctx.restoreGState()
+            ctx.setFillColor(UIColor.white.withAlphaComponent(0.82).cgColor)
+            ctx.fillEllipse(in: CGRect(x: p.x - 1.8, y: p.y - 2, width: 2.4, height: 2.4))
+        }
+    }
+}
+
+private final class AorusAIToyCell: UICollectionViewCell {
+    private var art: UIView?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isAccessibilityElement = true
+        contentView.backgroundColor = UIColor(white: 0.075, alpha: 1)
+        contentView.layer.cornerRadius = 15
+        contentView.layer.cornerCurve = .continuous
+        contentView.layer.borderColor = UIColor.white.cgColor
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ item: AorusAIOrnament, selected: Bool, context: AccountContext) {
+        art?.removeFromSuperview()
+        let view = ornamentView(item, context: context)
+        art = view
+        contentView.addSubview(view)
+        accessibilityLabel = item.title
+        mark(selected)
+        setNeedsLayout()
+    }
+
+    func mark(_ selected: Bool) {
+        contentView.layer.borderWidth = selected ? 2 : 0
+        accessibilityTraits = selected ? [.button, .selected] : .button
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let size = min(72, contentView.bounds.width * 0.58)
+        art?.frame = CGRect(x: (bounds.width - size) / 2, y: (bounds.height - size) / 2, width: size, height: size)
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        art?.removeFromSuperview()
+        art = nil
+    }
+}
+
+private final class AorusAIToyHeader: UICollectionReusableView {
+    let title = UILabel()
+    let detail = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        for label in [title, detail] {
+            label.textAlignment = .center
+            label.adjustsFontSizeToFitWidth = true
+            label.minimumScaleFactor = 0.72
+            addSubview(label)
+        }
+        title.accessibilityTraits = .header
+        title.font = aorusUIFont(22, .bold)
+        title.textColor = .white
+        detail.font = aorusUIFont(14, .regular)
+        detail.textColor = .secondaryLabel
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        title.frame = CGRect(x: 8, y: 16, width: bounds.width - 16, height: 30)
+        detail.frame = CGRect(x: 8, y: 48, width: bounds.width - 16, height: 20)
+    }
+}
+
+final class AorusAIGarlandSheet: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
+    private let context: AccountContext
+    private let originals = AorusAIOrnament.originals
+    private var received: [AorusAIOrnament] = []
+    private var local: [AorusAIOrnament] = []
+    private var selection: AorusAIWinterSelection
+    private let changed: (AorusAIWinterSelection) -> Void
+    private let flow = UICollectionViewFlowLayout()
+    private lazy var grid = UICollectionView(frame: .zero, collectionViewLayout: flow)
+    private let disposable = MetaDisposable()
+    private var gifts: ProfileGiftsContext?
+    private var more = false
+    private var loading = true
+    private var localReady = false
+    private var giftCount: Int { received.count + local.count }
+
+    init(context: AccountContext, selection: AorusAIWinterSelection, changed: @escaping (AorusAIWinterSelection) -> Void) {
+        self.context = context
+        self.selection = selection
+        self.changed = changed
+        super.init(nibName: nil, bundle: nil)
+        overrideUserInterfaceStyle = .dark
+        modalPresentationStyle = .pageSheet
+        if #available(iOS 15.0, *) {
+            sheetPresentationController?.detents = [.medium(), .large()]
+            sheetPresentationController?.prefersGrabberVisible = true
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+    var onClose: (() -> Void)?
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        onClose?()
+        onClose = nil
+    }
+
+    deinit { disposable.dispose() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        grid.backgroundColor = .black
+        grid.alwaysBounceVertical = true
+        grid.contentInsetAdjustmentBehavior = .never
+        flow.minimumInteritemSpacing = 5
+        flow.minimumLineSpacing = 5
+        grid.dataSource = self
+        grid.delegate = self
+        grid.register(AorusAIToyCell.self, forCellWithReuseIdentifier: "toy")
+        grid.register(AorusAIToyHeader.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader, withReuseIdentifier: "header")
+        view.addSubview(grid)
+
+        let gifts = ProfileGiftsContext(account: context.account, peerId: context.account.peerId)
+        self.gifts = gifts
+        disposable.set((gifts.state |> deliverOnMainQueue).start(next: { [weak self] state in
+            guard let self else { return }
+            switch state.dataState {
+            case .loading:
+                self.loading = true
+                self.more = false
+                return
+            case let .ready(canLoadMore, _):
+                self.loading = false
+                self.more = canLoadMore
+            }
+            self.received = state.gifts.compactMap(AorusAIOrnament.received)
+            self.refreshGifts()
+        }))
+        let includesLocal = AorusFakeGiftsStore.isEnabled
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let local: [AorusAIOrnament] = includesLocal ? AorusFakeGiftsStore.ownProfileGifts().compactMap { stored in
+                guard let gift = stored.gift else { return nil }
+                return AorusAIOrnament.gift(gift, id: "local:\(stored.instanceId)")
+            } : []
+            DispatchQueue.main.async { [weak self] in
+                self?.local = local
+                self?.localReady = true
+                self?.refreshGifts()
+            }
+        }
+    }
+
+    private func refreshGifts() {
+        // Cached data can arrive before the first collection layout. Avoid a
+        // section batch update with counts that UIKit has not yet recorded.
+        grid.reloadData()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let available = view.bounds.inset(by: view.safeAreaInsets)
+        let width = min(540, max(0, available.width - 30))
+        grid.frame = CGRect(x: available.midX - width / 2, y: available.minY + 14, width: width, height: max(0, available.height - 14))
+        let side = floor((width - 10) / 3)
+        if side > 0, flow.itemSize.width != side {
+            flow.itemSize = CGSize(width: side, height: side)
+        }
+    }
+
+    func numberOfSections(in collectionView: UICollectionView) -> Int { 2 }
+
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+        section == 0 ? originals.count : giftCount
+    }
+
+    private func item(_ path: IndexPath) -> AorusAIOrnament {
+        if path.section == 0 { return originals[path.item] }
+        if path.item < local.count { return local[path.item] }
+        return received[path.item - local.count]
+    }
+
+    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "toy", for: indexPath) as! AorusAIToyCell
+        let toy = item(indexPath)
+        cell.show(toy, selected: selection.contains(toy), context: context)
+        return cell
+    }
+
+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        if indexPath.section == 1, indexPath.item >= giftCount - 6, more {
+            more = false
+            DispatchQueue.main.async { [weak self] in
+                self?.gifts?.loadMore()
+            }
+        }
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        collectionView.deselectItem(at: indexPath, animated: false)
+        selection.toggle(item(indexPath))
+        for path in collectionView.indexPathsForVisibleItems {
+            (collectionView.cellForItem(at: path) as? AorusAIToyCell)?.mark(selection.contains(item(path)))
+        }
+        changed(selection)
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+
+    func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, referenceSizeForHeaderInSection section: Int) -> CGSize {
+        CGSize(width: collectionView.bounds.width, height: section == 0 || giftCount == 0 ? 84 : 58)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, viewForSupplementaryElementOfKind kind: String, at indexPath: IndexPath) -> UICollectionReusableView {
+        let header = collectionView.dequeueReusableSupplementaryView(ofKind: kind, withReuseIdentifier: "header", for: indexPath) as! AorusAIToyHeader
+        if indexPath.section == 0 {
+            header.title.text = aorusAILocalized("На гирлянде", "On the garland")
+            header.detail.text = aorusAILocalized("Можно повесить до 4 украшений", "Choose up to 4 decorations")
+        } else {
+            header.title.text = aorusAILocalized("Мои подарки", "My gifts")
+            header.detail.text = giftCount > 0 ? nil : (loading || !localReady ? aorusAILocalized("Загрузка…", "Loading…") : aorusAILocalized("Пока нет подарков", "No gifts yet"))
+        }
+        return header
+    }
+}

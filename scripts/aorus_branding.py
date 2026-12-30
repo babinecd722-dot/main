@@ -26911,6 +26911,21 @@ def patch_app_badge_switcher(tg: Path) -> None:
     for asset in ("AppBadgeATunnel", "AppBadgeTitanium", "AppBadgeMax"):
         _install_badge_imageset(tg, asset)
 
+    # Original, transparent companion ornaments. Keep the same AppBundle namespace
+    # as the other universal artwork. A partial catalog must fail the build.
+    import shutil
+    winter = Path(__file__).parent.parent / "patches" / "assets" / "winter"
+    for name in "Noel Fir Aurora Chime Candy Surprise Crystal Heart Ginger Moon Snowman Mitten".split():
+        asset = f"AorusWinter{name}"
+        folder = tg / "submodules/TelegramUI/Images.xcassets/Components" / f"{asset}.imageset"
+        folder.mkdir(parents=True, exist_ok=True)
+        filename = f"{asset}@3x.png"
+        shutil.copyfile(winter / f"{name}@3x.png", folder / filename)
+        (folder / "Contents.json").write_text(json.dumps({
+            "images": [{"idiom": "universal", "filename": filename, "scale": "3x"}],
+            "info": {"version": 1, "author": "xcode"},
+        }))
+
     # --- 2. WindowContent.swift -----------------------------------------------
     path = tg / "submodules/Display/Source/WindowContent.swift"
     if not path.is_file():
@@ -34173,6 +34188,9 @@ def main() -> None:
     # Telegram as 12.0 drew it, behind AorusGram -> Interface -> Old Interface.
     from aorus_old_interface import patch_old_interface
     patch_old_interface(tg)
+    # The classic bar uses the original banner update as its insertion point.
+    from interface_v2_patch import patch_v2_profile_join
+    patch_v2_profile_join(tg)
     from aorus_navigation_avatar_layout import patch as patch_navigation_avatar_layout
     patch_navigation_avatar_layout(tg)
     from aorus_interface_consistency import patch_interface_consistency

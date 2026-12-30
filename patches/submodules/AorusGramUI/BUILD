@@ -57,6 +57,7 @@ swift_library(
         "//submodules/TextFormat:TextFormat",
         "//submodules/AppBundle:AppBundle",
         "//submodules/MediaResources:MediaResources",
+        "//submodules/StickerResources:StickerResources",
         "//submodules/AnimatedStickerNode:AnimatedStickerNode",
         "//submodules/AvatarNode:AvatarNode",
         "//submodules/LocalizedPeerData:LocalizedPeerData",

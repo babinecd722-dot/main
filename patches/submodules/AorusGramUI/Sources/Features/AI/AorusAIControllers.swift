@@ -171,7 +171,7 @@ final class AorusAITopBar: UIView {
     private var isDarkAppearance = false
 
     let backButton = AorusAIGlassIconButton(symbol: "chevron.left", accessibilityLabel: aorusAILocalized("Назад", "Back"))
-    var trailingButton: AorusAIGlassIconButton? {
+    var trailingButton: AorusAIWinterActions? {
         didSet {
             oldValue?.removeFromSuperview()
             if let trailingButton {
@@ -238,16 +238,17 @@ final class AorusAITopBar: UIView {
         let leading = AorusAITopBar.sideInset + leftInset
         let trailing = AorusAITopBar.sideInset + rightInset
         backButton.frame = CGRect(x: leading, y: y, width: size, height: size)
-        trailingButton?.frame = CGRect(x: bounds.width - trailing - size, y: y, width: size, height: size)
+        let actionWidth = trailingButton == nil ? size : size * 2
+        trailingButton?.frame = CGRect(x: bounds.width - trailing - actionWidth, y: y, width: actionWidth, height: size)
         if let titleView {
-            let reserved = max(leading, trailing) + size + 8.0
+            let reserved = max(leading + size, trailing + actionWidth) + 8.0
             titleView.frame = CGRect(x: reserved, y: y, width: max(0.0, bounds.width - reserved * 2.0), height: size)
         }
     }
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         // Only the capsules take touches; the conversation passing under the bar keeps the rest.
-        for view in [backButton, trailingButton, titleView].compactMap({ $0 }) where !view.isHidden {
+        for view in [backButton as UIView?, trailingButton as UIView?, titleView].compactMap({ $0 }) where !view.isHidden {
             let local = convert(point, to: view)
             if view.point(inside: local, with: event) {
                 return true
@@ -905,6 +906,10 @@ private final class AorusAIConversationListController: ViewController, UITableVi
     private let emptyView = AorusAIConversationListEmptyView()
     /// Back, the title and new chat, under Telegram's interface.
     private let topBar = AorusAITopBar()
+    private let flurry = AorusAIFlurry()
+    private let garland = AorusAIGarland()
+    private var winterLayout: ContainerViewLayout?
+    private var choosingOrnaments = false
     private let profileNameDisposable = MetaDisposable()
     private var conversations: [AorusAIConversation] = []
     private var sections: [Section] = []
@@ -954,7 +959,7 @@ private final class AorusAIConversationListController: ViewController, UITableVi
         self.title = "AorusAI"
         self.statusBar.statusBarStyle = presentationData.theme.rootController.statusBarStyle.style
         if AorusOldInterface.isEnabled {
-            self.navigationItem.rightBarButtonItem = makeComposeItem(theme: presentationData.theme)
+            self.configureClassicActions(theme: presentationData.theme)
         } else {
             // Back, the title and new chat are system glass of this screen's own, as in the
             // conversation.
@@ -966,12 +971,11 @@ private final class AorusAIConversationListController: ViewController, UITableVi
             titleLabel.textColor = presentationData.theme.rootController.navigationBar.primaryTextColor
             titleLabel.accessibilityTraits = .header
             topBar.titleView = titleLabel
-            let maxImage = AorusMaxInterface.isEnabled ? AorusMaxInterface.headerButtonImage(.compose, dark: presentationData.theme.overallDarkAppearance) : nil
-            let composeButton = AorusAIGlassIconButton(symbol: "square.and.pencil", accessibilityLabel: aorusAILocalized("Новый диалог", "New chat"), originalImage: maxImage)
-            composeButton.onPress = { [weak self] in
-                self?.createConversation()
-            }
-            topBar.trailingButton = composeButton
+            titleLabel.adjustsFontSizeToFitWidth = true
+            let actions = AorusAIWinterActions()
+            actions.toggle.addTarget(self, action: #selector(toggleWinter), for: .touchUpInside)
+            actions.compose.addTarget(self, action: #selector(createConversation), for: .touchUpInside)
+            topBar.trailingButton = actions
         }
         presentationDataDisposable.set((context.sharedContext.presentationData
         |> deliverOnMainQueue).start(next: { [weak self] presentationData in
@@ -987,6 +991,68 @@ private final class AorusAIConversationListController: ViewController, UITableVi
         if let activeTurnsObserver { NotificationCenter.default.removeObserver(activeTurnsObserver) }
         profileNameDisposable.dispose()
         presentationDataDisposable.dispose()
+    }
+
+    private func configureClassicActions(theme: PresentationTheme) {
+        let enabled = AorusAIWinter.enabled(accountId)
+        let snow = UIBarButtonItem(image: AorusAIWinter.icon(enabled: enabled), style: .plain, target: self, action: #selector(toggleWinter))
+        snow.accessibilityLabel = aorusAILocalized("Новогодняя атмосфера", "Winter atmosphere")
+        snow.accessibilityValue = enabled ? aorusAILocalized("Включено", "On") : aorusAILocalized("Выключено", "Off")
+        navigationItem.rightBarButtonItems = [makeComposeItem(theme: theme), snow]
+    }
+
+    private func updateWinter() {
+        let enabled = AorusAIWinter.enabled(accountId)
+        flurry.enabled = enabled
+        flurry.dark = palette.isDark
+        garland.dark = palette.isDark
+        garland.isHidden = !enabled
+        garland.show(enabled ? AorusAIWinter.selection(accountId).items : [], context: context)
+        topBar.trailingButton?.update(enabled: enabled)
+        let name = enabled ? "AORUS AI" : "AorusAI"
+        (topBar.titleView as? UILabel)?.text = name
+        if AorusOldInterface.isEnabled {
+            title = name
+            configureClassicActions(theme: presentationData.theme)
+        }
+    }
+
+    @objc private func toggleWinter() {
+        AorusAIWinter.setEnabled(!flurry.enabled, account: accountId)
+        updateWinter()
+        if let layout = winterLayout {
+            containerLayoutUpdated(layout, transition: .immediate)
+        }
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+
+    @objc private func chooseOrnaments() {
+        guard !choosingOrnaments, let root = view.window?.rootViewController,
+              root.presentedViewController == nil else { return }
+        let sheet = AorusAIGarlandSheet(context: context, selection: AorusAIWinter.selection(accountId)) { [weak self] choice in
+            guard let self else { return }
+            AorusAIWinter.save(choice, account: self.accountId)
+            self.garland.show(choice.items, context: self.context)
+        }
+        self.view.endEditing(true)
+        choosingOrnaments = true
+        flurry.visible = false
+        sheet.onClose = { [weak self] in
+            guard let self else { return }
+            self.choosingOrnaments = false
+            self.flurry.visible = self.view.window != nil
+        }
+        self.present(sheet, animated: true)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        flurry.visible = !choosingOrnaments
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        flurry.visible = false
+        super.viewWillDisappear(animated)
     }
 
     /// New chat in Telegram's classic bar.
@@ -1024,14 +1090,16 @@ private final class AorusAIConversationListController: ViewController, UITableVi
         self.statusBar.statusBarStyle = presentationData.theme.rootController.statusBarStyle.style
         if AorusOldInterface.isEnabled {
             self.setNavigationBarPresentationData(aorusAINavigationBarPresentationData(presentationData), animated: false)
-            self.navigationItem.rightBarButtonItem = makeComposeItem(theme: presentationData.theme)
+            self.configureClassicActions(theme: presentationData.theme)
         } else {
             (topBar.titleView as? UILabel)?.textColor = presentationData.theme.rootController.navigationBar.primaryTextColor
             topBar.configure(theme: presentationData.theme)
         }
         guard self.isNodeLoaded else { return }
         self.displayNode.backgroundColor = palette.background
-        tableView.backgroundColor = palette.background
+        tableView.backgroundColor = .clear
+        flurry.dark = palette.isDark
+        garland.dark = palette.isDark
         tableView.indicatorStyle = palette.isDark ? .white : .black
         listHeader.configure(palette: palette)
         emptyView.configure(palette: palette)
@@ -1042,7 +1110,9 @@ private final class AorusAIConversationListController: ViewController, UITableVi
     override func loadDisplayNode() {
         self.displayNode = ViewControllerTracingNode()
         self.displayNode.backgroundColor = palette.background
-        tableView.backgroundColor = palette.background
+        tableView.backgroundColor = .clear
+        flurry.dark = palette.isDark
+        garland.dark = palette.isDark
         // The cards carry their own hairline, so the table's own separators would double it.
         tableView.separatorStyle = .none
         tableView.indicatorStyle = palette.isDark ? .white : .black
@@ -1062,6 +1132,11 @@ private final class AorusAIConversationListController: ViewController, UITableVi
             self?.openNewConversation(draft: starter.prompt)
         }
         tableView.backgroundView = emptyView
+        flurry.onMotion = { [weak self] in self?.garland.updateMotion($0) }
+        garland.addTarget(self, action: #selector(chooseOrnaments), for: .touchUpInside)
+        self.displayNode.view.addSubview(flurry)
+        self.displayNode.view.addSubview(garland)
+        updateWinter()
         self.displayNode.view.addSubview(tableView)
 
         searchField.configure(palette: palette, placeholder: aorusAILocalized("Поиск по диалогам", "Search chats"))
@@ -1144,7 +1219,12 @@ private final class AorusAIConversationListController: ViewController, UITableVi
         // rounded corners; the rows are inset by the list itself.
         let leftInset = layout.safeInsets.left
         let rightInset = layout.safeInsets.right
-        let searchFrame = CGRect(x: 16.0 + leftInset, y: top, width: max(0.0, layout.size.width - 32.0 - leftInset - rightInset), height: 38.0)
+        winterLayout = layout
+        let bannerHeight: CGFloat = flurry.enabled ? (layout.size.height < 440 ? 48 : 68) : 0
+        let bannerWidth = min(520, max(0, layout.size.width - leftInset - rightInset - 32))
+        transition.updateFrame(view: garland, frame: CGRect(x: (layout.size.width + leftInset - rightInset - bannerWidth) / 2, y: top, width: bannerWidth, height: bannerHeight))
+        transition.updateFrame(view: flurry, frame: CGRect(x: 0, y: top, width: layout.size.width, height: max(0, layout.size.height - top - layout.intrinsicInsets.bottom)))
+        let searchFrame = CGRect(x: 16.0 + leftInset, y: top + bannerHeight, width: max(0.0, layout.size.width - 32.0 - leftInset - rightInset), height: 38.0)
         transition.updateFrame(view: searchField, frame: searchFrame)
         listHeader.sideSafeInsets = (leftInset, rightInset)
         emptyView.sideSafeInsets = (leftInset, rightInset)
@@ -1405,7 +1485,7 @@ private final class AorusAIConversationListHeaderView: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     func configure(palette: AorusAIPalette) {
-        backgroundColor = palette.background
+        backgroundColor = .clear
         greetingLabel.textColor = palette.label
         subtitleLabel.textColor = palette.secondary
     }
@@ -1794,7 +1874,7 @@ private final class AorusAIConversationListEmptyView: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     func configure(palette: AorusAIPalette) {
-        backgroundColor = palette.background
+        backgroundColor = .clear
         noResultsLabel.textColor = palette.tertiary
         card.backgroundColor = palette.elevated
         for (index, row) in rows.enumerated() {
@@ -1848,6 +1928,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     private var palette: AorusAIPalette
     private let presentationDataDisposable = MetaDisposable()
     private let accountId: Int64
+    private let flurry = AorusAIFlurry()
     private var conversation: AorusAIConversation
     private let initialPrompt: String?
     private let initialRequest: String?
@@ -2153,7 +2234,8 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
         readAloudInstance?.update(theme: presentationData.theme)
         guard self.isNodeLoaded else { return }
         self.displayNode.backgroundColor = palette.plainBackground
-        tableView.backgroundColor = palette.plainBackground
+        tableView.backgroundColor = .clear
+        flurry.dark = palette.isDark
         scrollDownButton.configure(theme: presentationData.theme)
         composer.configure(context: context, theme: presentationData.theme)
         // A message cell keeps what it was drawn with and redraws only for a new theme, which
@@ -2193,7 +2275,8 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     override func loadDisplayNode() {
         self.displayNode = ViewControllerTracingNode()
         self.displayNode.backgroundColor = palette.plainBackground
-        tableView.backgroundColor = palette.plainBackground
+        tableView.backgroundColor = .clear
+        flurry.dark = palette.isDark
         tableView.separatorStyle = .none
         tableView.keyboardDismissMode = .interactive
         // The list runs the full height of the screen and is inset instead, so messages
@@ -2205,6 +2288,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
         tableView.dataSource = self
         tableView.delegate = self
         tableView.register(AorusAIMessageCell.self, forCellReuseIdentifier: "message")
+        self.displayNode.view.addSubview(flurry)
         self.displayNode.view.addSubview(tableView)
         topBlurView.isUserInteractionEnabled = false
         self.displayNode.view.addSubview(topBlurView)
@@ -2261,6 +2345,8 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        flurry.enabled = AorusAIWinter.enabled(accountId)
+        flurry.visible = true
         lastKnownWindow = self.view.window
         lastNavigationController = self.navigationController as? NavigationController
         // The screen is back on top: the navigation stack owns this controller again, so the
@@ -2288,6 +2374,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
     }
 
     override func viewWillDisappear(_ animated: Bool) {
+        flurry.visible = false
         super.viewWillDisappear(animated)
         // Leaving the screen leaves an edit unfinished, and the draft is what it was before.
         cancelEditing(animated: false)
@@ -2423,6 +2510,7 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
         let composerHeight = composer.requiredHeight(width: layout.size.width)
         let composerFrame = CGRect(x: 0, y: layout.size.height - bottomInset - composerHeight, width: layout.size.width, height: composerHeight)
         transition.updateFrame(view: composer, frame: composerFrame)
+        transition.updateFrame(view: flurry, frame: CGRect(x: 0, y: top, width: layout.size.width, height: max(0, composerFrame.minY - top)))
         // The classic panel reaches the bottom of the screen: under the home indicator, and
         // under the keyboard, whose top corners iOS 26 rounds -- ended at the keyboard, the
         // panel left those corners open onto the page behind them.
@@ -7479,8 +7567,8 @@ private final class AorusAIMessageCell: UITableViewCell, UITextViewDelegate {
 
     func configure(message: AorusAIMessage, context: AccountContext, theme: PresentationTheme, canRetry: Bool, loadingArtifactIds: Set<String>) {
         let palette = AorusAIPalette.resolve(theme)
-        backgroundColor = palette.plainBackground
-        contentView.backgroundColor = palette.plainBackground
+        backgroundColor = .clear
+        contentView.backgroundColor = .clear
         bodyStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         referenceCard?.removeFromSuperview()
         referenceCard = nil

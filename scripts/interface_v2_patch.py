@@ -1937,6 +1937,32 @@ def _patch_avatar_tint_publish(tg: Path) -> None:
             "    // construction. Whatever error the model has left costs a gradient a hundred and eighty\n"
             "    // points tall instead of a step at one line, and only one of those two can be seen.\n"
             "    var aorusHeaderFadeView: AorusProfileHeaderFadeView?\n"
+            "    private var aorusBannerMask: CAGradientLayer?\n"
+            "\n"
+            "    private func aorusBlendBanner(size: CGSize, enabled: Bool) {\n"
+            "        let layer = self.backgroundBannerView.layer\n"
+            "        guard enabled, size.height > 0 else {\n"
+            "            if let mask = self.aorusBannerMask, layer.mask === mask { layer.mask = nil }\n"
+            "            return\n"
+            "        }\n"
+            "        let mask: CAGradientLayer\n"
+            "        if let existing = self.aorusBannerMask {\n"
+            "            mask = existing\n"
+            "        } else {\n"
+            "            mask = CAGradientLayer()\n"
+            "            mask.colors = [CGFloat(1), 0.94, 0.72, 0.36, 0.1, 0].map { UIColor(white: 1, alpha: $0).cgColor }\n"
+            "            self.aorusBannerMask = mask\n"
+            "        }\n"
+            "        if mask.bounds.size != size {\n"
+            "            CATransaction.begin()\n"
+            "            CATransaction.setDisableActions(true)\n"
+            "            mask.frame = CGRect(origin: .zero, size: size)\n"
+            "            mask.startPoint = CGPoint(x: 0.5, y: max(0, 1 - 72 / size.height))\n"
+            "            mask.endPoint = CGPoint(x: 0.5, y: 1 - min(0.5, 4 / size.height))\n"
+            "            CATransaction.commit()\n"
+            "        }\n"
+            "        if layer.mask !== mask { layer.mask = mask }\n"
+            "    }\n"
             "\n"
             "    func aorusUpdateHeaderFade(peer: EnginePeer?, size: CGSize, transition: ContainedViewLayoutTransition) {\n"
             "        guard let peer, AorusInterfaceV2Run.isEnabled else {\n"
@@ -7593,6 +7619,23 @@ def _patch_compact_music(tg: Path) -> None:
     print("InterfaceV2: made the saved-music capsule compact")
 
 
+def patch_v2_profile_join(tg: Path) -> None:
+    path = tg / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift"
+    text = _read(path, "PeerInfoHeaderNode.swift")
+    if "self.aorusBlendBanner(size:" in text:
+        return
+    anchor = "        let bannerFrame = CGRect(origin: CGPoint(x: -bannerInset, y: -2000.0 + apparentBackgroundHeight), size: CGSize(width: width + bannerInset * 2.0, height: 2000.0))\n"
+    text = _replace_once(text, anchor, anchor +
+        "        self.aorusBlendBanner(size: bannerFrame.size, enabled: aorusOverlayPalette && !state.isEditing && !AorusMaxInterface.isEnabled)\n", "blend profile banner into the page")
+    # Only the backdrop fades. The same stock flag also drives hit targets,
+    # the music capsule and the balance view. Keep those at their native opacity.
+    anchor = "            navigationTransition.updateAlpha(layer: self.backgroundBannerView.layer, alpha: backgroundBannerAlpha)\n"
+    text = _replace_once(text, anchor,
+        "            let aorusBannerOpacity = aorusOverlayPalette && !state.isEditing && !AorusMaxInterface.isEnabled ? 1.0 - innerBackgroundTransitionFraction : backgroundBannerAlpha\n"
+        "            navigationTransition.updateAlpha(layer: self.backgroundBannerView.layer, alpha: aorusBannerOpacity)\n", "continuous profile banner opacity")
+    path.write_text(text, encoding="utf-8")
+
+
 def _patch_music_player_glass(tg: Path) -> None:
     """Stand the whole music player on one blur, and put its button in the page's ink.
 
@@ -7638,7 +7681,7 @@ def _patch_music_player_glass(tg: Path) -> None:
         "    private let historyBackgroundContentNode: ASDisplayNode\n"
         "    // AorusGram: the blur the whole player stands on under Interface 2.0. Held so that the\n"
         "    // second layout pass finds the one the first made instead of laying another behind it.\n"
-        "    private var aorusPlayerBackgroundView: AorusBlurBlockView?\n",
+        "    private var aorusPlayerBackgroundView: UIVisualEffectView?\n",
         "music player pane",
     )
     text = _replace_once(
@@ -7720,8 +7763,8 @@ def _patch_music_player_glass(tg: Path) -> None:
     )
     text = _replace_once(
         text,
-        "    private var aorusPlayerBackgroundView: AorusBlurBlockView?\n",
-        "    private var aorusPlayerBackgroundView: AorusBlurBlockView?\n"
+        "    private var aorusPlayerBackgroundView: UIVisualEffectView?\n",
+        "    private var aorusPlayerBackgroundView: UIVisualEffectView?\n"
         "    // AorusGram: under Interface 2.0 the player is a blur over the modal's dim, which is dark\n"
         "    // whatever the theme. In a light theme its words were drawn black on that dark glass: there\n"
         "    // the player is drawn in the night palette with the person's accent, so its titles, times and\n"
@@ -7753,50 +7796,41 @@ def _patch_music_player_glass(tg: Path) -> None:
     text = _replace_once(
         text,
         "    private func updateFloatingHeaderOffset(offset: CGFloat, transition: ContainedViewLayoutTransition) {\n",
-        "    // AorusGram: the pane of glass the player stands on, from the top of the modal to the foot\n"
-        "    // of the screen.\n"
-        "    //\n"
-        "    // The top edge is the frame node's, which is the one thing in here that moves: dragging the\n"
-        "    // playlist down slides the whole modal, and the header band travels with it. Before the\n"
-        "    // playlist has reported an offset that frame is still empty, which is what the inset below is\n"
-        "    // for -- the player would otherwise open with its glass an inch too high for one frame.\n"
-        "    //\n"
-        "    // The bottom edge is the screen's and not the controls panel's: the panel is a fill in stock\n"
-        "    // and part of the same material here, so the pane runs under it. The container this sits in\n"
-        "    // is already clipped to the screen's own corner radius, which is why only the top two are\n"
-        "    // rounded -- 38pt, the radius Telegram rounds the band behind the header with.\n"
+        "    // A delayed playlist offset can belong to the previous orientation. Always\n"
+        "    // cover the controls, including when the new list has not emitted an offset.\n"
+        "    private static func aorusPlayerTop(inset: CGFloat, playlist: CGFloat, controls: CGFloat) -> CGFloat {\n"
+        "        let lastTop = controls > inset ? controls : inset\n"
+        "        return min(lastTop, max(inset, playlist.isFinite ? playlist : inset))\n"
+        "    }\n"
+        "\n"
         "    private func aorusUpdatePlayerGlass(transition: ContainedViewLayoutTransition) {\n"
-        "        guard AorusGlassPane.isEnabled, let layout = self.validLayout else {\n"
-        "            return\n"
-        "        }\n"
-        "        var top = self.historyFrameNode.frame.minY\n"
-        "        if top <= 0.0 {\n"
-        "            top = max(layout.statusBarHeight ?? 0.0, layout.safeInsets.top)\n"
-        "        }\n"
-        "        let frame = CGRect(origin: CGPoint(x: 0.0, y: top), size: CGSize(width: layout.size.width, height: max(0.0, layout.size.height - top)))\n"
-        "        guard frame.width > 0.0, frame.height > 0.0 else {\n"
-        "            return\n"
-        "        }\n"
-        "        let view: AorusBlurBlockView\n"
+        "        guard AorusGlassPane.isEnabled, let layout = self.validLayout else { return }\n"
+        "        let top = Self.aorusPlayerTop(inset: max(layout.statusBarHeight ?? 0, layout.safeInsets.top),\n"
+        "            playlist: self.historyFrameNode.frame.minY, controls: self.controlsNode.frame.minY)\n"
+        "        let frame = CGRect(x: 0, y: top, width: layout.size.width, height: max(0, layout.size.height - top))\n"
+        "        guard !frame.isEmpty else { return }\n"
+        "        let view: UIVisualEffectView\n"
         "        if let current = self.aorusPlayerBackgroundView {\n"
         "            view = current\n"
         "        } else {\n"
-        "            view = AorusBlurBlockView()\n"
+        "            // UIKit owns the material and can restore it after a theme change,\n"
+        "            // fullscreen artwork or reattachment without private filter edits.\n"
+        "            view = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))\n"
+        "            view.contentView.backgroundColor = UIColor(white: 1, alpha: 0.08)\n"
+        "            view.isUserInteractionEnabled = false\n"
+        "            view.layer.cornerCurve = .continuous\n"
+        "            view.layer.cornerRadius = 38\n"
+        "            view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]\n"
+        "            view.clipsToBounds = true\n"
         "            view.frame = frame\n"
         "            self.aorusPlayerBackgroundView = view\n"
+        "        }\n"
+        "        if self.contentNode.view.subviews.first !== view {\n"
         "            self.contentNode.view.insertSubview(view, at: 0)\n"
         "        }\n"
         "        transition.updateFrame(view: view, frame: frame)\n"
-        "        view.update(\n"
-        "            size: frame.size,\n"
-        "            cornerRadii: GlassBackgroundView.CornerRadii(topLeft: 38.0, topRight: 38.0, bottomLeft: 0.0, bottomRight: 0.0),\n"
-        "            // Over the modal's dim, which is dark in either theme: the sheet lifts a shade\n"
-        "            // off it, so it reads as a sheet and not as more of the dim.\n"
-        "            page: .black,\n"
-        "            transition: .immediate\n"
-        "        )\n"
         "    }\n"
-        "    \n"
+        "\n"
         "    private func updateFloatingHeaderOffset(offset: CGFloat, transition: ContainedViewLayoutTransition) {\n",
         "music player glass helper",
     )

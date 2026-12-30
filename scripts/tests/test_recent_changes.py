@@ -63,6 +63,100 @@ class RecentChangeTests(unittest.TestCase):
             fixture = fixture.replace("// INSERT " + name, code)
         self.run_swift(fixture.replace('"ng.session.store"', 'testSuite'))
 
+    def test_companion_winter(self):
+        ai = ROOT / "patches/submodules/AorusGramUI/Sources/Features/AI"
+        winter = (ai / "AorusAIWinter.swift").read_text()
+        controllers = (ai / "AorusAIControllers.swift").read_text()
+        self.assertEqual(controllers.count("private let flurry = AorusAIFlurry()"), 2)
+        self.assertEqual(controllers.count("self.displayNode.view.addSubview(flurry)"), 2)
+        self.assertNotIn("UIWindow(", winter)
+        self.assertNotIn("CADisplayLink", winter)
+        self.assertIn("UIApplication.willResignActiveNotification", winter)
+        self.assertIn("UIAccessibility.isReduceMotionEnabled", winter)
+        chat = controllers.split("private final class AorusAIChatController:", 1)[1]
+        self.assertNotIn("garland", chat)
+        self.assertLess(chat.index("addSubview(flurry)"), chat.index("addSubview(tableView)"))
+        self.assertIn("height: max(0, composerFrame.minY - top)", chat)
+        self.assertIn("flurry.visible = false", block(chat, "override func viewWillDisappear("))
+        self.assertIn("flurry.visible = true", block(chat, "override func viewDidAppear("))
+        self.assertIn("chatMessageAnimatedSticker(", winter)
+        self.assertIn("AorusFakeGiftsStore.ownProfileGifts()", winter)
+        self.assertIn("gifts?.loadMore()", winter)
+        self.assertNotIn("AnimatedStickerNode(", winter)
+        self.run_swift("""import Foundation
+struct TelegramMediaFile: Codable { let id: Int }
+struct Peer { let value: Int64; func toInt64() -> Int64 { value } }
+struct Message { let peerId: Peer; let namespace: Int32; let id: Int32 }
+enum Ref { case message(Message), peer(Peer, Int64), slug(String) }
+enum Attribute { case model(String, TelegramMediaFile, Int, Bool), backdrop }
+struct Generic { let id: Int64; let file: TelegramMediaFile; let title: String? }
+struct Unique { let id: Int64; let title: String; let number: Int32; let attributes: [Attribute] }
+enum StarGift { case generic(Generic), unique(Unique) }
+typealias Gift = StarGift
+enum ProfileGiftsContext { enum State { struct StarGift { let gift: Gift; let reference: Ref?; let date: Int32 } } }
+func aorusAILocalized(_ a: String, _ b: String) -> String { a }
+""" + block(winter, "struct AorusAIOrnament:") + "\n" + block(winter, "struct AorusAIWinterSelection {") + """
+let toys = AorusAIOrnament.originals
+precondition(toys.count == 12 && Set(toys.map { $0.id }).count == 12)
+var choice = AorusAIWinterSelection([toys[0]] + toys)
+precondition(choice.items.map { $0.id } == toys.prefix(4).map { $0.id })
+let file = TelegramMediaFile(id: 42)
+let unique = Unique(id: 23, title: "Star", number: 7, attributes: [.backdrop, .model("", file, 0, false)])
+let real = AorusAIOrnament.received(.init(gift: .unique(unique), reference: .slug("ab"), date: 1))!
+let local = AorusAIOrnament.gift(.generic(Generic(id: 1, file: file, title: nil)), id: "local:2")!
+precondition(real.file?.id == 42 && local.file?.id == 42)
+choice.toggle(real)
+precondition(!choice.contains(toys[0]) && choice.items.count == 4)
+choice.toggle(local)
+precondition(choice.contains(real) && choice.contains(local))
+choice.toggle(real)
+precondition(choice.items.count == 3 && !choice.contains(real))
+for item in choice.items { choice.toggle(item) }
+precondition(choice.items.isEmpty)
+for item in toys + toys + [real, local] {
+    choice.toggle(item)
+    precondition(choice.items.count <= 4 && Set(choice.items.map { $0.id }).count == choice.items.count)
+}
+let data = try JSONEncoder().encode(choice.items)
+let decoded = try JSONDecoder().decode([AorusAIOrnament].self, from: data)
+precondition(decoded.map { $0.id } == choice.items.map { $0.id })
+""")
+
+    def test_player_profile_and_winter_assets(self):
+        tg = Path("telegram-ios/submodules/TelegramUI")
+        if not tg.is_dir():
+            self.skipTest("requires prepared Telegram sources")
+        player = (tg / "Sources/OverlayAudioPlayerControllerNode.swift").read_text()
+        header = (tg / "Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift").read_text()
+        self.assertIn("self.aorusBlendBanner(size: bannerFrame.size", header)
+        self.assertIn("1.0 - innerBackgroundTransitionFraction : backgroundBannerAlpha", header)
+        self.assertIn("self.backgroundBannerView.layer, alpha: aorusBannerOpacity", header)
+        self.assertIn("self.buttonsContainerNode, alpha: backgroundBannerAlpha", header)
+        self.assertIn("self.contentNode.view.subviews.first !== view", player)
+        self.assertIn("UIBlurEffect(style: .systemUltraThinMaterialDark)", player)
+        self.run_swift("""import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
+""" + block(player, "func aorusPlayerTop(") + """
+for height: CGFloat in [320, 390, 844, 1024] {
+    let controls = height - 230
+    for offset: CGFloat in [-7, 0, 24, 54, 172, 780, .infinity, .nan] {
+        let y = aorusPlayerTop(inset: 24, playlist: offset, controls: controls)
+        precondition(y >= 24 && y <= controls && y.isFinite)
+        if offset >= 24 && offset <= controls { precondition(y == offset) }
+    }
+}
+""")
+        originals = ROOT / "patches/assets/winter"
+        images = list(originals.glob("*@3x.png"))
+        self.assertEqual(len(images), 12)
+        for png in images:
+            asset = "AorusWinter" + png.name.split("@")[0]
+            installed = tg / "Images.xcassets/Components" / (asset + ".imageset") / (asset + "@3x.png")
+            self.assertEqual(installed.read_bytes(), png.read_bytes())
+            self.assertEqual(png.read_bytes()[25], 6, "expected RGBA artwork")
+
     def test_v2_tab_bar_fade(self):
         source = Path("telegram-ios/submodules/TabBarUI/Sources/TabBarContollerNode.swift")
         if not source.is_file():

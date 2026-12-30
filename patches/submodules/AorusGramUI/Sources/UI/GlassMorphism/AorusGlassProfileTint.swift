@@ -1380,7 +1380,8 @@ public final class AorusProfileHeaderFadeView: UIView {
             return NSNumber(value: Double(step) / Double(steps))
         }
         self.fade.startPoint = CGPoint(x: 0.0, y: 0.0)
-        self.fade.endPoint = CGPoint(x: 0.0, y: 1.0)
+        // A short fully opaque tail survives subpixel scroll offsets and clipping.
+        self.fade.endPoint = CGPoint(x: 0.0, y: 0.94)
         self.layer.mask = self.fade
     }
 
@@ -1395,7 +1396,10 @@ public final class AorusProfileHeaderFadeView: UIView {
         // A mask's frame is read in the masked layer's own coordinates, so it follows the bounds and
         // not the frame. Kept in step here rather than in the setter because the block is resized by
         // the header's layout, which does not go through the setter.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         self.fade.frame = self.bounds
+        CATransaction.commit()
     }
 
     /// The page's own row, or nil to draw nothing at all -- a peer with no photo has no page, and the

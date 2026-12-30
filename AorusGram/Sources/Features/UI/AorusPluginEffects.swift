@@ -1103,6 +1103,36 @@ public final class AorusPluginEffectsRenderer {
         return Float(min(90, crossing(height, velocity: max(velocity - range, velocity * 0.3)) + 1))
     }
 
+    /// Local to one companion view. Never registers a plugin or creates an overlay window.
+    public func makeCompanionSnow(in host: UIView, dark: Bool) -> CAEmitterLayer {
+        let height = host.bounds.height
+        let velocity: CGFloat = 36
+        let flakes = cell(flake()) { particle in
+            particle.birthRate = Float(min(2.6, max(0.8, host.bounds.width / 225)))
+            particle.lifetime = Self.lifetime(height, velocity: velocity, range: 9)
+            particle.velocity = velocity
+            particle.velocityRange = 9
+            particle.emissionLongitude = Self.down
+            particle.emissionRange = .pi / 20
+            particle.scale = 0.19
+            particle.scaleRange = 0.075
+            particle.color = (dark ? UIColor.white : UIColor(red: 0.38, green: 0.56, blue: 0.84, alpha: 0.82)).cgColor
+        }
+        let snow = stream(in: host, source: .top, cells: [flakes], opacity: 0.68,
+            crossing: Self.crossing(height, velocity: velocity), sway: 9, swayPeriod: 6.4)
+        if snow.fillRate > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.fillDuration) { [weak host] in
+                guard let host, snow.emitter.superlayer === host.layer else { return }
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                snow.place(host.bounds, false)
+                snow.emitter.birthRate = self.streamingRate
+                CATransaction.commit()
+            }
+        }
+        return snow.emitter
+    }
+
     private func makeStreams(_ preset: AorusPluginEffectPreset, request: AorusPluginEffectRequest, in host: UIView, calm: Bool) -> [Stream] {
         let height = host.bounds.height
         let rate = Float(request.intensity) * (calm ? 0.6 : 1)
