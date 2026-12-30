@@ -508,13 +508,12 @@ private final class FlagView: UIView {
             fill(cross, CGRect(x: cx - cw * 0.5, y: 0, width: cw, height: h))
         case let .centeredCross(bg, cross, swiss):
             fill(bg, drawRect)
+            let thick = h * (swiss ? 0.20 : 0.22)
             if swiss {
                 let arm = h * 0.62
-                let thick = h * 0.20
                 fill(cross, CGRect(x: (w - arm) * 0.5, y: (h - thick) * 0.5, width: arm, height: thick))
                 fill(cross, CGRect(x: (w - thick) * 0.5, y: (h - arm) * 0.5, width: thick, height: arm))
             } else {
-                let thick = h * 0.22
                 fill(cross, CGRect(x: 0, y: (h - thick) * 0.5, width: w, height: thick))
                 fill(cross, CGRect(x: (w - thick) * 0.5, y: 0, width: thick, height: h))
             }
