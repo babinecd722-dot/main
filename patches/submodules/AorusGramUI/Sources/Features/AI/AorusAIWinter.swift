@@ -87,7 +87,7 @@ struct AorusAIWinterSelection {
 
 enum AorusAIWinter {
     static func enabled(_ account: Int64) -> Bool {
-        UserDefaults.standard.bool(forKey: "ai.winter.enabled.\(account)")
+        (UserDefaults.standard.object(forKey: "ai.winter.enabled.\(account)") as? Bool) ?? true
     }
 
     static func setEnabled(_ enabled: Bool, account: Int64) {
@@ -133,7 +133,7 @@ enum AorusAIWinter {
     }
 }
 
-/// A local, clipped layer underneath the companion's own content. No observer owns the screen.
+/// Screen-local snowfall. Its controller determines the clipping area and stacking order.
 final class AorusAIFlurry: UIView {
     var enabled = false { didSet { if enabled != oldValue { refresh() } } }
     var visible = false { didSet { if visible != oldValue { refresh() } } }
@@ -402,6 +402,11 @@ final class AorusAIGarland: UIControl {
     private var pendants: [AorusAIPendant] = []
     private var ids: [String] = []
     private var moving = false
+    override var isHidden: Bool {
+        didSet {
+            if oldValue != isHidden { updateMotion(moving) }
+        }
+    }
     private var cableColor: UIColor {
         dark ? UIColor(red: 1, green: 0.84, blue: 0.48, alpha: 1) : UIColor(red: 0.72, green: 0.44, blue: 0.18, alpha: 1)
     }
@@ -443,7 +448,7 @@ final class AorusAIGarland: UIControl {
         moving = enabled
         for (i, holder) in pendants.enumerated() {
             let key = "winter.sway"
-            if !enabled { holder.layer.removeAnimation(forKey: key); continue }
+            if !enabled || isHidden { holder.layer.removeAnimation(forKey: key); continue }
             guard holder.layer.animation(forKey: key) == nil else { continue }
             let sway = CABasicAnimation(keyPath: "transform.rotation.z")
             sway.fromValue = -0.115
@@ -599,14 +604,6 @@ final class AorusAIGarlandSheet: UIViewController, UICollectionViewDataSource, U
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    var onClose: (() -> Void)?
-
-    override func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
-        onClose?()
-        onClose = nil
-    }
-
     deinit { disposable.dispose() }
 
     override func viewDidLoad() {

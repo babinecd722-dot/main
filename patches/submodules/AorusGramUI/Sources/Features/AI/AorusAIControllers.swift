@@ -909,7 +909,6 @@ private final class AorusAIConversationListController: ViewController, UITableVi
     private let flurry = AorusAIFlurry()
     private let garland = AorusAIGarland()
     private var winterLayout: ContainerViewLayout?
-    private var choosingOrnaments = false
     private let profileNameDisposable = MetaDisposable()
     private var conversations: [AorusAIConversation] = []
     private var sections: [Section] = []
@@ -917,9 +916,6 @@ private final class AorusAIConversationListController: ViewController, UITableVi
     private var observer: NSObjectProtocol?
     /// Lights and unlights the rows whose chat is working.
     private var activeTurnsObserver: NSObjectProtocol?
-    /// The last width the list was laid out at, so the header and footer can be re-measured
-    /// when their text changes and not only when the screen resizes.
-    private var listWidth: CGFloat = 0.0
 
     private var visibleConversations: [AorusAIConversation] {
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1027,7 +1023,7 @@ private final class AorusAIConversationListController: ViewController, UITableVi
     }
 
     @objc private func chooseOrnaments() {
-        guard !choosingOrnaments, let root = view.window?.rootViewController,
+        guard presentedViewController == nil, let root = view.window?.rootViewController,
               root.presentedViewController == nil else { return }
         let sheet = AorusAIGarlandSheet(context: context, selection: AorusAIWinter.selection(accountId)) { [weak self] choice in
             guard let self else { return }
@@ -1035,19 +1031,8 @@ private final class AorusAIConversationListController: ViewController, UITableVi
             self.garland.show(choice.items, context: self.context)
         }
         self.view.endEditing(true)
-        choosingOrnaments = true
-        flurry.visible = false
-        sheet.onClose = { [weak self] in
-            guard let self else { return }
-            self.choosingOrnaments = false
-            self.flurry.visible = self.view.window != nil
-        }
+        // A page sheet leaves the home screen visible. Keep its existing field alive.
         self.present(sheet, animated: true)
-    }
-
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        flurry.visible = !choosingOrnaments
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -1123,7 +1108,8 @@ private final class AorusAIConversationListController: ViewController, UITableVi
         tableView.delegate = self
         tableView.register(AorusAIConversationCell.self, forCellReuseIdentifier: "conversation")
         listHeader.configure(palette: palette)
-        tableView.tableHeaderView = listHeader
+        tableView.alwaysBounceVertical = false
+        tableView.bounces = false
         emptyView.configure(palette: palette)
         // A suggestion opens a new conversation with itself already in the input, so the
         // person lands on a cursor after the part they still have to write rather than on
@@ -1131,18 +1117,18 @@ private final class AorusAIConversationListController: ViewController, UITableVi
         emptyView.onStarter = { [weak self] starter in
             self?.openNewConversation(draft: starter.prompt)
         }
-        tableView.backgroundView = emptyView
         flurry.onMotion = { [weak self] in self?.garland.updateMotion($0) }
         garland.addTarget(self, action: #selector(chooseOrnaments), for: .touchUpInside)
-        self.displayNode.view.addSubview(flurry)
-        self.displayNode.view.addSubview(garland)
-        updateWinter()
         self.displayNode.view.addSubview(tableView)
+        self.displayNode.view.addSubview(listHeader)
 
         searchField.configure(palette: palette, placeholder: aorusAILocalized("Поиск по диалогам", "Search chats"))
         searchField.textField.delegate = self
         searchField.textField.addTarget(self, action: #selector(searchTextChanged), for: .editingChanged)
         self.displayNode.view.addSubview(searchField)
+        self.displayNode.view.addSubview(flurry)
+        self.displayNode.view.addSubview(garland)
+        updateWinter()
         if !AorusOldInterface.isEnabled {
             topBar.configure(theme: presentationData.theme)
             topBar.backButton.onPress = { [weak self] in
@@ -1190,7 +1176,7 @@ private final class AorusAIConversationListController: ViewController, UITableVi
             let name = peer?.compactDisplayTitle
             self.listHeader.setDisplayName(name)
             // The greeting just grew by a name, which can turn it into two lines.
-            self.updateTableAccessories()
+            self.remeasureGreeting()
         }))
         reload()
         self.displayNodeDidLoad()
@@ -1198,10 +1184,11 @@ private final class AorusAIConversationListController: ViewController, UITableVi
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        flurry.visible = true
         // Back on the list in another part of the day: the line for it. Within the same part
         // of the day the line stays as it was.
         if listHeader.rerollIfStale() {
-            updateTableAccessories()
+            remeasureGreeting()
         }
     }
 
@@ -1220,37 +1207,35 @@ private final class AorusAIConversationListController: ViewController, UITableVi
         let leftInset = layout.safeInsets.left
         let rightInset = layout.safeInsets.right
         winterLayout = layout
-        let bannerHeight: CGFloat = flurry.enabled ? (layout.size.height < 440 ? 48 : 68) : 0
+        let bottom = max(layout.intrinsicInsets.bottom, layout.inputHeight ?? 0)
+        let available = layout.size.height - bottom - top - 50
+        let preferredBanner: CGFloat = layout.size.height < 440 ? 48 : 68
+        let bannerHeight: CGFloat = flurry.enabled && available >= preferredBanner + 66 ? preferredBanner : 0
+        garland.isHidden = bannerHeight == 0
         let bannerWidth = min(520, max(0, layout.size.width - leftInset - rightInset - 32))
         transition.updateFrame(view: garland, frame: CGRect(x: (layout.size.width + leftInset - rightInset - bannerWidth) / 2, y: top, width: bannerWidth, height: bannerHeight))
-        transition.updateFrame(view: flurry, frame: CGRect(x: 0, y: top, width: layout.size.width, height: max(0, layout.size.height - top - layout.intrinsicInsets.bottom)))
+        transition.updateFrame(view: flurry, frame: CGRect(origin: .zero, size: layout.size))
         let searchFrame = CGRect(x: 16.0 + leftInset, y: top + bannerHeight, width: max(0.0, layout.size.width - 32.0 - leftInset - rightInset), height: 38.0)
         transition.updateFrame(view: searchField, frame: searchFrame)
         listHeader.sideSafeInsets = (leftInset, rightInset)
         emptyView.sideSafeInsets = (leftInset, rightInset)
-        // The list runs to the bottom of the screen, the way every list in Telegram does.
-        // A permanent 60pt bar holding a second "New chat" button sat under it, duplicating
-        // the compose item in the navigation bar and taking a row's worth of the list with
-        // it for the whole life of the screen.
-        let tableTop = searchFrame.maxY + 12.0
-        transition.updateFrame(view: tableView, frame: CGRect(x: 0.0, y: tableTop, width: layout.size.width, height: max(0.0, layout.size.height - tableTop)))
-        tableView.contentInset = UIEdgeInsets(top: 0.0, left: 0.0, bottom: layout.intrinsicInsets.bottom + 12.0, right: 0.0)
-        tableView.verticalScrollIndicatorInsets = UIEdgeInsets(top: 0.0, left: 0.0, bottom: layout.intrinsicInsets.bottom, right: 0.0)
-        listWidth = layout.size.width
-        updateTableAccessories()
+        // Keep the greeting outside the table. In compact landscape leave room
+        // for results even with the keyboard up and a two-line greeting.
+        let measured = listHeader.height(forWidth: layout.size.width)
+        let headerHeight: CGFloat = available - bannerHeight >= measured + 90 ? measured : 0
+        listHeader.isHidden = headerHeight == 0
+        let headerFrame = CGRect(x: 0, y: searchFrame.maxY + 12, width: layout.size.width, height: headerHeight)
+        transition.updateFrame(view: listHeader, frame: headerFrame)
+        let tableTop = headerFrame.maxY
+        transition.updateFrame(view: tableView, frame: CGRect(x: 0, y: tableTop, width: layout.size.width, height: max(0, layout.size.height - tableTop)))
+        tableView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: bottom + 12, right: 0)
+        tableView.verticalScrollIndicatorInsets = UIEdgeInsets(top: 0, left: 0, bottom: bottom, right: 0)
     }
 
-    /// Sizes the greeting to its actual text. The local-storage explanation was removed
-    /// from the visual hierarchy; it added a system note below the user's conversations.
-    private func updateTableAccessories() {
-        guard listWidth > 0.0 else { return }
-        let headerHeight = listHeader.height(forWidth: listWidth)
-        if abs(listHeader.frame.width - listWidth) > 0.5 || abs(listHeader.frame.height - headerHeight) > 0.5 {
-            listHeader.frame = CGRect(x: 0.0, y: 0.0, width: listWidth, height: headerHeight)
-            listHeader.layoutIfNeeded()
-            tableView.tableHeaderView = listHeader
+    private func remeasureGreeting() {
+        if let layout = winterLayout {
+            containerLayoutUpdated(layout, transition: .immediate)
         }
-        emptyView.topInset = headerHeight
     }
 
     private func reload() {
@@ -1265,9 +1250,16 @@ private final class AorusAIConversationListController: ViewController, UITableVi
 
     private func updateEmptyState() {
         let isEmpty = sections.isEmpty
+        // A footer can scroll when the starter cards don't fit in landscape.
         emptyView.isHidden = !isEmpty
         emptyView.accessibilityElementsHidden = !isEmpty
         emptyView.setSearching(!searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        if isEmpty {
+            emptyView.frame = CGRect(x: 0, y: 0, width: tableView.bounds.width, height: emptyView.contentHeight)
+            tableView.tableFooterView = emptyView
+        } else if tableView.tableFooterView != nil {
+            tableView.tableFooterView = nil
+        }
     }
 
     @objc private func createConversation() {
@@ -1520,8 +1512,7 @@ private final class AorusAIConversationListHeaderView: UIView {
         return true
     }
 
-    /// The height the current text needs at `width`. A table header view is positioned by
-    /// its own frame, so the measurement has to happen before it is installed.
+    /// The height of the fixed greeting, including a wrapped display name.
     func height(forWidth width: CGFloat) -> CGFloat {
         let available = max(1.0, width - Self.horizontalInset * 2.0 - sideSafeInsets.left - sideSafeInsets.right)
         return ceil(Self.topInset + textHeight(of: greetingLabel, width: available) + Self.spacing + textHeight(of: subtitleLabel, width: available) + Self.bottomInset)
@@ -1833,15 +1824,10 @@ private final class AorusAIConversationListEmptyView: UIView {
     private var rows: [AorusAIStarterRowView] = []
     var onStarter: ((Starter) -> Void)?
     private var isSearching = false
-    /// A table's background view spans the whole table, header included, so the greeting
-    /// drawn above the list would otherwise sit on top of the card. This is that greeting's
-    /// height, and the card starts below it.
-    var topInset: CGFloat = 0.0 {
-        didSet {
-            guard abs(oldValue - topInset) > 0.5 else { return }
-            setNeedsLayout()
-        }
+    var contentHeight: CGFloat {
+        isSearching ? 96 : 12 + AorusAIStarterRowView.height * CGFloat(rows.count)
     }
+
     /// The screen's safe area at either side: in landscape the card keeps clear of the notch.
     var sideSafeInsets: (left: CGFloat, right: CGFloat) = (0.0, 0.0) {
         didSet {
@@ -1907,15 +1893,15 @@ private final class AorusAIConversationListEmptyView: UIView {
         let width = max(0.0, bounds.width - 32.0 - sideSafeInsets.left - sideSafeInsets.right)
         if isSearching {
             let height = ceil(noResultsLabel.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
-            noResultsLabel.frame = CGRect(x: side, y: max(topInset + 24.0, floor((bounds.height - height) / 2.0) - 40.0), width: width, height: height)
-            card.frame = CGRect(x: side, y: topInset, width: width, height: 0.0)
+            noResultsLabel.frame = CGRect(x: side, y: max(0, floor((bounds.height - height) / 2)), width: width, height: height)
+            card.frame = CGRect(x: side, y: 0, width: width, height: 0.0)
             return
         }
         // The card sits directly under the greeting the list header already draws, at the
         // top of the free space rather than floating in the middle of it: the screen reads
         // as "here is what to do first", not as a poster.
         let cardHeight = AorusAIStarterRowView.height * CGFloat(rows.count)
-        card.frame = CGRect(x: side, y: topInset + 12.0, width: width, height: cardHeight)
+        card.frame = CGRect(x: side, y: 12.0, width: width, height: cardHeight)
         for (index, row) in rows.enumerated() {
             row.frame = CGRect(x: 0.0, y: AorusAIStarterRowView.height * CGFloat(index), width: width, height: AorusAIStarterRowView.height)
         }
@@ -2343,10 +2329,14 @@ private final class AorusAIChatController: ViewController, UITableViewDataSource
         DispatchQueue.main.async { [weak self] in self?.jumpToNewestMessage(animated: false) }
     }
 
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
         flurry.enabled = AorusAIWinter.enabled(accountId)
         flurry.visible = true
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
         lastKnownWindow = self.view.window
         lastNavigationController = self.navigationController as? NavigationController
         // The screen is back on top: the navigation stack owns this controller again, so the

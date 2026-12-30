@@ -1468,11 +1468,9 @@ public final class AorusProxyManager {
         if let country = endpoint.country?.trimmingCharacters(in: .whitespacesAndNewlines), !country.isEmpty {
             return country.uppercased()
         }
-        switch endpoint.priority {
-        case 1: return "DE"
-        case 2: return "FI"
-        default: return "ATunnel \(endpoint.priority)"
-        }
+        // Priority is a routing preference, not a country. The client can still
+        // resolve the ISO prefix of the separately stored endpoint id.
+        return "ATunnel \(endpoint.priority)"
     }
 
     private func hmacHex(message: String, keyHexBytes: [UInt8]) -> String? {

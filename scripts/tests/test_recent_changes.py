@@ -64,6 +64,44 @@ class RecentChangeTests(unittest.TestCase):
             fixture = fixture.replace("// INSERT " + name, code)
         self.run_swift(fixture.replace('"ng.session.store"', 'testSuite'))
 
+    def test_atunnel_destinations(self):
+        source = (ROOT / "patches/submodules/AorusGramUI/Sources/ATunnelStatusViewController.swift").read_text()
+        manager = (ROOT / "AorusGram/Sources/Features/Network/AorusProxyManager.swift").read_text()
+        self.assertNotIn("switch endpoint.priority", block(manager, "private func endpointLabel("))
+        self.assertIn("ATunnelDestination(active).name", source)
+        self.assertIn("ATunnelDestination(available).name", source)
+        self.run_swift("""import Foundation
+enum AorusLang { static let current = AorusLangStub() }
+struct AorusLangStub { let localeIdentifier = "ru_RU" }
+func aorusL(_ ru: String, _ en: String) -> String { ru }
+""" + block(source, "private struct ATunnelServerEntry:") + "\n" + block(source, "private struct ATunnelDestination {") + """
+private func server(_ country: String?, _ id: String?, _ region: String = "", _ bridge: Bool = false) -> ATunnelServerEntry {
+    ATunnelServerEntry(region: region, available: true, active: true, latencyMs: nil, jitterMs: nil,
+        lossCount: nil, id: id, country: country, routeType: bridge ? "bridge" : "direct",
+        via: bridge ? "moscow" : nil, measuredAt: nil)
+}
+for value in ["Fr", " FR ", "fr_direct", "FRA", "France", "Франция"] {
+    let france = ATunnelDestination(server(value, "de_direct", "DE"))
+    precondition(france.name == "Франция" && france.flag == "🇫🇷", value)
+}
+precondition(ATunnelDestination(server(nil, "fr_direct", "DE")).name == "Франция")
+precondition(ATunnelDestination(server("", nil, "fr_direct")).name == "Франция")
+precondition(ATunnelDestination(server(nil, "fi_via_moscow", "RU", true)).name == "Финляндия через Москву")
+precondition(ATunnelDestination(server("de", nil), locale: Locale(identifier: "de")).name == "Deutschland")
+precondition(ATunnelDestination(server(nil, nil, "Frankfurt")).flag == "🇩🇪")
+precondition(ATunnelDestination(server(nil, nil, "Australia")).flag == "🇦🇺")
+precondition(ATunnelDestination(server("uk", nil)).flag == "🇬🇧")
+precondition(ATunnelDestination(server("?", "xx_direct", "Node 4")).flag == nil)
+precondition(ATunnelDestination(server(nil, nil, "Node 4")).name == "Node 4")
+precondition(ATunnelDestination.regions.count >= 249)
+for code in ATunnelDestination.regions {
+    let fromID = ATunnelDestination(server(nil, code.lowercased() + "_direct"))
+    let fromCountry = ATunnelDestination(server(code, nil))
+    precondition(fromID.flag?.unicodeScalars.count == 2 && fromID.flag == fromCountry.flag, code)
+    precondition(fromID.name == fromCountry.name && !fromID.name.isEmpty, code)
+}
+""")
+
     def test_companion_winter(self):
         ai = ROOT / "patches/submodules/AorusGramUI/Sources/Features/AI"
         winter = (ai / "AorusAIWinter.swift").read_text()
@@ -75,11 +113,37 @@ class RecentChangeTests(unittest.TestCase):
         self.assertIn("UIApplication.willResignActiveNotification", winter)
         self.assertIn("UIAccessibility.isReduceMotionEnabled", winter)
         chat = controllers.split("private final class AorusAIChatController:", 1)[1]
+        home = controllers.split("private final class AorusAIConversationListController:", 1)[1].split("private final class AorusAIChatController:", 1)[0]
+        self.assertNotIn("tableView.tableHeaderView = listHeader", home)
+        self.assertIn("tableView.bounces = false", home)
+        self.assertNotIn("flurry.visible = false", block(home, "private func chooseOrnaments()"))
+        for view in ("tableView", "listHeader", "searchField"):
+            self.assertLess(home.index(f"addSubview({view})"), home.index("addSubview(flurry)"))
+        self.assertLess(home.index("addSubview(flurry)"), home.index("addSubview(garland)"))
+        for controller in (home, chat):
+            self.assertIn("flurry.visible = true", block(controller, "override func viewWillAppear("))
+            self.assertIn("flurry.visible = false", block(controller, "override func viewWillDisappear("))
+        renderer = (ROOT / "AorusGram/Sources/Features/UI/AorusPluginEffects.swift").read_text()
+        snow = block(renderer, "public func makeCompanionSnow(")
+        self.assertIn("prewarm: true", snow)
+        self.assertNotIn("asyncAfter", snow)
+        self.assertIn("if !prewarm", block(renderer, "private func stream("))
+        self.run_swift("""import Foundation
+enum Settings {
+""" + block(winter, "static func enabled(") + "\n" + block(winter, "static func setEnabled(") + """
+}
+precondition(Settings.enabled(421))
+Settings.setEnabled(false, account: 421)
+precondition(!Settings.enabled(421) && Settings.enabled(422))
+Settings.setEnabled(true, account: 421)
+precondition(Settings.enabled(421))
+UserDefaults.standard.removeObject(forKey: "ai.winter.enabled.421")
+""")
         self.assertNotIn("garland", chat)
         self.assertLess(chat.index("addSubview(flurry)"), chat.index("addSubview(tableView)"))
         self.assertIn("height: max(0, composerFrame.minY - top)", chat)
-        self.assertIn("flurry.visible = false", block(chat, "override func viewWillDisappear("))
-        self.assertIn("flurry.visible = true", block(chat, "override func viewDidAppear("))
+        self.assertIn("flurry.enabled = AorusAIWinter.enabled(accountId)", block(chat, "override func viewWillAppear("))
+        self.assertIn("!enabled || isHidden", block(winter, "func updateMotion("))
         self.assertIn("chatMessageAnimatedSticker(", winter)
         self.assertIn("AorusFakeGiftsStore.ownProfileGifts()", winter)
         self.assertIn("gifts?.loadMore()", winter)

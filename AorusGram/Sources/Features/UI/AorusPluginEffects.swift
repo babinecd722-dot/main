@@ -994,11 +994,13 @@ public final class AorusPluginEffectsRenderer {
         sway: CGFloat,
         swayPeriod: Double,
         additive: Bool = false,
-        tilt: CGFloat = 0
+        tilt: CGFloat = 0,
+        prewarm: Bool = false
     ) -> Stream {
         let emitter = CAEmitterLayer()
         // Without this the layer pre-simulates from the start of the render server's clock.
-        emitter.beginTime = CACurrentMediaTime()
+        let now = CACurrentMediaTime()
+        emitter.beginTime = prewarm ? host.layer.convertTime(now, from: nil) - min(45, crossing) : now
         // Two layers with the same seed scatter their particles identically, and a snowfall in
         // three layers then shows as one pattern at three sizes.
         emitter.seed = UInt32.random(in: 0 ... UInt32.max)
@@ -1008,7 +1010,7 @@ public final class AorusPluginEffectsRenderer {
         // A falling or rising effect seeds the screen first. The birth rate is raised for the
         // seeding so that it puts on the screen about as many particles as the stream keeps
         // there: the stream's rate times the time a particle takes to cross.
-        let seeds = (source == .top || source == .bottom) && crossing > Self.fillDuration * 2
+        let seeds = !prewarm && (source == .top || source == .bottom) && crossing > Self.fillDuration * 2
         let fillRate: Float = seeds ? Float(min(60, max(1, crossing / Self.fillDuration))) : 0
         let rotation = tilt
 
@@ -1066,13 +1068,15 @@ public final class AorusPluginEffectsRenderer {
         CATransaction.commit()
         host.layer.addSublayer(emitter)
 
-        // Over the same time whatever this effect had on the screen before takes to go.
-        let fadeIn = CABasicAnimation(keyPath: "opacity")
-        fadeIn.fromValue = NSNumber(value: 0)
-        fadeIn.toValue = NSNumber(value: opacity)
-        fadeIn.duration = Self.handoverDuration
-        fadeIn.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        emitter.add(fadeIn, forKey: "aorusFadeIn")
+        if !prewarm {
+            // Over the same time whatever this effect had on the screen before takes to go.
+            let fadeIn = CABasicAnimation(keyPath: "opacity")
+            fadeIn.fromValue = NSNumber(value: 0)
+            fadeIn.toValue = NSNumber(value: opacity)
+            fadeIn.duration = Self.handoverDuration
+            fadeIn.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            emitter.add(fadeIn, forKey: "aorusFadeIn")
+        }
 
         if sway > 0 && swayPeriod > 0 {
             // The whole layer drifts from side to side on its own period. Layers at different
@@ -1106,31 +1110,30 @@ public final class AorusPluginEffectsRenderer {
     /// Local to one companion view. Never registers a plugin or creates an overlay window.
     public func makeCompanionSnow(in host: UIView, dark: Bool) -> CAEmitterLayer {
         let height = host.bounds.height
-        let velocity: CGFloat = 36
-        let flakes = cell(flake()) { particle in
-            particle.birthRate = Float(min(2.6, max(0.8, host.bounds.width / 225)))
-            particle.lifetime = Self.lifetime(height, velocity: velocity, range: 9)
-            particle.velocity = velocity
-            particle.velocityRange = 9
-            particle.emissionLongitude = Self.down
-            particle.emissionRange = .pi / 20
-            particle.scale = 0.19
-            particle.scaleRange = 0.075
-            particle.color = (dark ? UIColor.white : UIColor(red: 0.38, green: 0.56, blue: 0.84, alpha: 0.82)).cgColor
-        }
-        let snow = stream(in: host, source: .top, cells: [flakes], opacity: 0.68,
-            crossing: Self.crossing(height, velocity: velocity), sway: 9, swayPeriod: 6.4)
-        if snow.fillRate > 0 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.fillDuration) { [weak host] in
-                guard let host, snow.emitter.superlayer === host.layer else { return }
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                snow.place(host.bounds, false)
-                snow.emitter.birthRate = self.streamingRate
-                CATransaction.commit()
+        let density = Float(min(2.6, max(0.8, host.bounds.width / 212)))
+        let sprite = flake()
+        let tint = dark ? UIColor.white : UIColor(red: 0.31, green: 0.51, blue: 0.80, alpha: 1)
+        func flakes(velocity: CGFloat, scale: CGFloat, share: Float, alpha: CGFloat) -> CAEmitterCell {
+            cell(sprite) { particle in
+                particle.birthRate = density * share
+                particle.lifetime = Self.lifetime(height, velocity: velocity, range: 7)
+                particle.velocity = velocity
+                particle.velocityRange = 7
+                particle.emissionLongitude = Self.down
+                particle.emissionRange = .pi / 18
+                particle.scale = scale
+                particle.scaleRange = 0.075
+                particle.color = tint.withAlphaComponent(alpha).cgColor
             }
         }
-        return snow.emitter
+        // Start with an already populated field at the steady rate. No pending
+        // hand-off can move the source when the composer or sheet resizes.
+        let cells = [
+            flakes(velocity: 32, scale: 0.32, share: 0.62, alpha: 0.70),
+            flakes(velocity: 46, scale: 0.49, share: 0.38, alpha: 1)
+        ]
+        return stream(in: host, source: .top, cells: cells, opacity: 0.82,
+            crossing: Self.crossing(height, velocity: 25), sway: 11, swayPeriod: 6.4, prewarm: true).emitter
     }
 
     private func makeStreams(_ preset: AorusPluginEffectPreset, request: AorusPluginEffectRequest, in host: UIView, calm: Bool) -> [Stream] {

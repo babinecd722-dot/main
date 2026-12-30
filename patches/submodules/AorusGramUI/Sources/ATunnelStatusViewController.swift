@@ -44,34 +44,76 @@ private struct ATunnelProcessBoundState {
     let ready: Bool
 }
 
-private func aorusLocalizedATunnelRegion(_ region: String) -> String {
-    let r = region.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    if r == "de" || r.contains("germ") || r.contains("герм") || r.contains("frankfurt") || r.contains("франкф") {
-        return aorusL("Германия", "Germany")
-    }
-    if r == "fi" || r.contains("finl") || r.contains("финл") || r.contains("helsinki") || r.contains("хелс") {
-        return aorusL("Финляндия", "Finland")
-    }
-    if r == "nl" || r.contains("neth") || r.contains("нидерл") || r.contains("amsterdam") {
-        return aorusL("Нидерланды", "Netherlands")
-    }
-    if r == "us" || r.contains("usa") || r.contains("сша") {
-        return aorusL("США", "USA")
-    }
-    return region
-}
+// Cards and diagnostic results must resolve the same destination. Country metadata
+// wins over a route identifier, and a transit city is never the destination.
+private struct ATunnelDestination {
+    let name: String
+    let flag: String?
 
-private func aorusLocalizedATunnelServerName(_ server: ATunnelServerEntry) -> String {
-    let base = aorusLocalizedATunnelRegion(server.country ?? server.region)
-    let routeType = server.routeType?.lowercased()
-    guard (routeType == "bridge" || routeType == "relay"),
-          let via = server.via?.lowercased(), !via.isEmpty else {
-        return base
+    static let regions: Set<String> = {
+        let codes: [String]
+        if #available(iOS 16.0, macOS 13.0, *) {
+            codes = Locale.Region.isoRegions.map { $0.identifier }
+        } else {
+            codes = Locale.isoRegionCodes
+        }
+        return Set(codes.filter { $0.utf8.count == 2 && $0.utf8.allSatisfy { (65...90).contains($0) } })
+    }()
+
+    // Older snapshots used city labels or country names in place of ISO codes.
+    private static let legacyLabels: [String: String] = {
+        var result = ["FRANKFURT": "DE", "ФРАНКФУРТ": "DE", "HELSINKI": "FI", "ХЕЛЬСИНКИ": "FI",
+                      "AMSTERDAM": "NL", "АМСТЕРДАМ": "NL", "MOSCOW": "RU", "МОСКВА": "RU", "США": "US"]
+        for language in ["en", "ru"] {
+            let locale = Locale(identifier: language)
+            for code in regions {
+                if let name = locale.localizedString(forRegionCode: code) {
+                    result[name.uppercased()] = code
+                }
+            }
+        }
+        return result
+    }()
+
+    private static func code(_ value: String?) -> String? {
+        guard let value, !value.isEmpty, value.utf8.count <= 128 else { return nil }
+        let label = value.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let prefix = String(label.prefix { $0 != "_" && $0 != "-" })
+        if prefix == "UK" { return "GB" }
+        if regions.contains(prefix) { return prefix }
+        if prefix.utf8.count == 3 && prefix.utf8.allSatisfy({ (65...90).contains($0) }) {
+            let canonical = Locale(identifier: "en_" + prefix)
+            let iso: String?
+            if #available(iOS 16.0, macOS 13.0, *) {
+                iso = canonical.region?.identifier
+            } else {
+                iso = canonical.regionCode
+            }
+            if let iso, regions.contains(iso) { return iso }
+        }
+        return legacyLabels[label] ?? legacyLabels[prefix]
     }
-    if via == "moscow" {
-        return String(format: aorusL("%@ через Москву", "%@ via Moscow"), base)
+
+    init(_ server: ATunnelServerEntry, locale: Locale = Locale(identifier: AorusLang.current.localeIdentifier)) {
+        let code = Self.code(server.country) ?? Self.code(server.id) ?? Self.code(server.region)
+        let base: String
+        if let code {
+            base = locale.localizedString(forRegionCode: code)
+                ?? Locale(identifier: "en").localizedString(forRegionCode: code) ?? code
+            // Two validated ASCII letters map to the native regional-indicator pair.
+            flag = String(String.UnicodeScalarView(code.unicodeScalars.compactMap { UnicodeScalar(127397 + $0.value) }))
+        } else {
+            let label = server.region.trimmingCharacters(in: .whitespacesAndNewlines)
+            base = label.isEmpty ? "ATunnel" : label
+            flag = nil
+        }
+        let route = server.routeType?.lowercased()
+        if (route == "bridge" || route == "relay") && server.via?.lowercased() == "moscow" {
+            name = String(format: aorusL("%@ через Москву", "%@ via Moscow"), base)
+        } else {
+            name = base
+        }
     }
-    return base
 }
 
 // MARK: - Duck animation (TGS)
@@ -173,149 +215,6 @@ private struct ATunnelPalette {
 
     var interfaceStyle: UIUserInterfaceStyle {
         return self.isDark ? .dark : .light
-    }
-}
-
-// MARK: - Flag view (drawn stripes, no emoji)
-
-private final class FlagView: UIView {
-    private var horizontalStripes: [UIView] = []
-    private var verticalStripes: [UIView] = []
-
-    init(regionCode: String, outline: UIColor? = nil) {
-        super.init(frame: .zero)
-        layer.cornerRadius = 3
-        layer.masksToBounds = true
-        if let outline {
-            // A white flag on a white card needs its edge drawn.
-            layer.borderWidth = 1.0 / UIScreen.main.scale
-            layer.borderColor = outline.cgColor
-        }
-        setupStripes(for: regionCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased())
-    }
-    required init?(coder: NSCoder) { fatalError() }
-
-    private func setupStripes(for code: String) {
-        if code == "DE" || code.contains("GERM") || code.contains("ГЕРМ") || code.contains("FRANKF") {
-            addHorizontalStripes([
-                UIColor(white: 0.07, alpha: 1),
-                UIColor(red: 0.84, green: 0.00, blue: 0.12, alpha: 1),
-                UIColor(red: 1.00, green: 0.80, blue: 0.00, alpha: 1),
-            ])
-        } else if code == "FI" || code.contains("FINL") || code.contains("ФИНЛ") || code.contains("HELS") {
-            addCrossFlag(background: .white, cross: UIColor(red: 0.00, green: 0.20, blue: 0.60, alpha: 1))
-        } else if code == "SE" || code.contains("SWED") || code.contains("ШВЕЦ") {
-            addCrossFlag(
-                background: UIColor(red: 0.00, green: 0.42, blue: 0.65, alpha: 1),
-                cross: UIColor(red: 0.99, green: 0.80, blue: 0.00, alpha: 1)
-            )
-        } else if code == "NL" || code.contains("NETH") || code.contains("НИДЕРЛ") || code.contains("AMSTER") {
-            addHorizontalStripes([
-                UIColor(red: 0.68, green: 0.11, blue: 0.16, alpha: 1),
-                .white,
-                UIColor(red: 0.13, green: 0.27, blue: 0.55, alpha: 1),
-            ])
-        } else if code == "FR" || code.contains("FRAN") || code.contains("ФРАНЦ") {
-            addVerticalStripes([
-                UIColor(red: 0.00, green: 0.14, blue: 0.58, alpha: 1),
-                .white,
-                UIColor(red: 0.93, green: 0.16, blue: 0.22, alpha: 1),
-            ])
-        } else if code == "RU" || code.contains("RUSS") || code.contains("РОСС") || code.contains("MOSC") {
-            addHorizontalStripes([
-                .white,
-                UIColor(red: 0.00, green: 0.22, blue: 0.65, alpha: 1),
-                UIColor(red: 0.84, green: 0.17, blue: 0.12, alpha: 1),
-            ])
-        } else if code == "AT" || code.contains("AUST") || code.contains("АВСТР") {
-            addHorizontalStripes([
-                UIColor(red: 0.93, green: 0.16, blue: 0.22, alpha: 1),
-                .white,
-                UIColor(red: 0.93, green: 0.16, blue: 0.22, alpha: 1),
-            ])
-        } else if code == "PL" || code.contains("POLA") || code.contains("ПОЛЬШ") {
-            addHorizontalStripes([
-                .white,
-                UIColor(red: 0.86, green: 0.08, blue: 0.24, alpha: 1),
-            ])
-        } else if code == "UA" || code.contains("UKRA") || code.contains("УКРА") {
-            addHorizontalStripes([
-                UIColor(red: 0.00, green: 0.34, blue: 0.72, alpha: 1),
-                UIColor(red: 1.00, green: 0.84, blue: 0.00, alpha: 1),
-            ])
-        } else {
-            backgroundColor = UIColor(white: 0.22, alpha: 1)
-            let globe = UIImageView(image: UIImage(
-                systemName: "globe.europe.africa.fill",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)
-            ))
-            globe.tintColor = UIColor(white: 0.85, alpha: 1)
-            globe.contentMode = .scaleAspectFit
-            globe.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(globe)
-            NSLayoutConstraint.activate([
-                globe.centerXAnchor.constraint(equalTo: centerXAnchor),
-                globe.centerYAnchor.constraint(equalTo: centerYAnchor),
-                globe.widthAnchor.constraint(equalToConstant: 16),
-                globe.heightAnchor.constraint(equalToConstant: 16),
-            ])
-        }
-    }
-
-    private func addHorizontalStripes(_ colors: [UIColor]) {
-        for color in colors {
-            let stripe = UIView()
-            stripe.backgroundColor = color
-            addSubview(stripe)
-            horizontalStripes.append(stripe)
-        }
-    }
-
-    private func addVerticalStripes(_ colors: [UIColor]) {
-        for color in colors {
-            let stripe = UIView()
-            stripe.backgroundColor = color
-            addSubview(stripe)
-            verticalStripes.append(stripe)
-        }
-    }
-
-    private func addCrossFlag(background: UIColor, cross: UIColor) {
-        backgroundColor = background
-        let hBar = UIView()
-        hBar.backgroundColor = cross
-        hBar.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(hBar)
-        let vBar = UIView()
-        vBar.backgroundColor = cross
-        vBar.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(vBar)
-        NSLayoutConstraint.activate([
-            hBar.leadingAnchor.constraint(equalTo: leadingAnchor),
-            hBar.trailingAnchor.constraint(equalTo: trailingAnchor),
-            hBar.centerYAnchor.constraint(equalTo: centerYAnchor),
-            hBar.heightAnchor.constraint(equalTo: heightAnchor, multiplier: 0.30),
-            vBar.topAnchor.constraint(equalTo: topAnchor),
-            vBar.bottomAnchor.constraint(equalTo: bottomAnchor),
-            vBar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            vBar.widthAnchor.constraint(equalTo: heightAnchor, multiplier: 0.30),
-        ])
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        if !horizontalStripes.isEmpty {
-            let h = bounds.height / CGFloat(horizontalStripes.count)
-            for (i, s) in horizontalStripes.enumerated() {
-                s.frame = CGRect(x: 0, y: CGFloat(i) * h, width: bounds.width, height: h + 0.5)
-            }
-        }
-        if !verticalStripes.isEmpty {
-            let w = bounds.width / CGFloat(verticalStripes.count)
-            for (i, s) in verticalStripes.enumerated() {
-                s.frame = CGRect(x: CGFloat(i) * w, y: 0, width: w + 0.5, height: bounds.height)
-            }
-        }
     }
 }
 
@@ -1444,13 +1343,31 @@ final class ATunnelStatusViewController: UIViewController {
         card.layer.cornerRadius = 16
         card.layer.cornerCurve = .continuous
 
-        // Flag
-        let flag = FlagView(regionCode: server.country ?? server.region, outline: palette.isDark ? nil : palette.separator)
+        let destination = ATunnelDestination(server)
+        let flag: UIView
+        if let symbol = destination.flag {
+            let icon = UILabel()
+            icon.text = symbol
+            icon.font = UIFont.systemFont(ofSize: 23)
+            icon.textAlignment = .center
+            icon.adjustsFontSizeToFitWidth = true
+            flag = icon
+        } else {
+            let globe = UIImageView(image: UIImage(systemName: "globe"))
+            globe.contentMode = .scaleAspectFit
+            globe.tintColor = palette.detailText
+            flag = globe
+        }
+        flag.isAccessibilityElement = false
         flag.translatesAutoresizingMaskIntoConstraints = false
 
         // Region full name
         let regionLabel = UILabel()
-        regionLabel.text = aorusLocalizedATunnelServerName(server)
+        regionLabel.text = destination.name
+        regionLabel.numberOfLines = 2
+        regionLabel.adjustsFontSizeToFitWidth = true
+        regionLabel.minimumScaleFactor = 0.8
+        regionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         regionLabel.font = Font.semibold(16.0)
         regionLabel.textColor = palette.primaryText
         regionLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -1497,7 +1414,7 @@ final class ATunnelStatusViewController: UIViewController {
             flag.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
             flag.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
             flag.widthAnchor.constraint(equalToConstant: 28),
-            flag.heightAnchor.constraint(equalToConstant: 20),
+            flag.heightAnchor.constraint(equalToConstant: 26),
 
             regionLabel.centerYAnchor.constraint(equalTo: flag.centerYAnchor),
             regionLabel.leadingAnchor.constraint(equalTo: flag.trailingAnchor, constant: 10),
@@ -1930,10 +1847,10 @@ private final class ATunnelDiagnosticsViewController: UIViewController {
     private func currentActiveRegion() -> String? {
         guard let servers = parsedDiag()?.servers else { return nil }
         if let active = servers.first(where: { $0.active }) {
-            return aorusLocalizedATunnelServerName(active)
+            return ATunnelDestination(active).name
         }
         if AorusLocalSOCKS.port != nil, let available = servers.first(where: { $0.available }) {
-            return aorusLocalizedATunnelServerName(available)
+            return ATunnelDestination(available).name
         }
         return nil
     }
