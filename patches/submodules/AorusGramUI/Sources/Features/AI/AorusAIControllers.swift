@@ -1185,6 +1185,9 @@ private final class AorusAIConversationListController: ViewController, UITableVi
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         flurry.visible = true
+        if flurry.enabled {
+            garland.show(AorusAIWinter.selection(accountId).items, context: context)
+        }
         // Back on the list in another part of the day: the line for it. Within the same part
         // of the day the line stays as it was.
         if listHeader.rerollIfStale() {

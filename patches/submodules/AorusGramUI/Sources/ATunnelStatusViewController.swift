@@ -48,7 +48,11 @@ private struct ATunnelProcessBoundState {
 // wins over a route identifier, and a transit city is never the destination.
 private struct ATunnelDestination {
     let name: String
-    let flag: String?
+    let code: String?
+
+    private static let excludedRegions: Set<String> = [
+        "XA", "XB", "ZZ", "QO", "EZ", "UN", "AC", "CP", "DG", "EA", "IC", "TA", "SU"
+    ]
 
     static let regions: Set<String> = {
         let codes: [String]
@@ -57,25 +61,33 @@ private struct ATunnelDestination {
         } else {
             codes = Locale.isoRegionCodes
         }
-        return Set(codes.filter { $0.utf8.count == 2 && $0.utf8.allSatisfy { (65...90).contains($0) } })
+        return Set(codes.filter {
+            $0.utf8.count == 2
+                && $0.utf8.allSatisfy { (65...90).contains($0) }
+                && !excludedRegions.contains($0)
+        })
     }()
 
     // Older snapshots used city labels or country names in place of ISO codes.
     private static let legacyLabels: [String: String] = {
         var result = ["FRANKFURT": "DE", "ФРАНКФУРТ": "DE", "HELSINKI": "FI", "ХЕЛЬСИНКИ": "FI",
                       "AMSTERDAM": "NL", "АМСТЕРДАМ": "NL", "MOSCOW": "RU", "МОСКВА": "RU", "США": "US"]
+        let sortedRegions = regions.sorted()
         for language in ["en", "ru"] {
             let locale = Locale(identifier: language)
-            for code in regions {
+            for code in sortedRegions {
                 if let name = locale.localizedString(forRegionCode: code) {
-                    result[name.uppercased()] = code
+                    let key = name.uppercased()
+                    if result[key] == nil {
+                        result[key] = code
+                    }
                 }
             }
         }
         return result
     }()
 
-    private static func code(_ value: String?) -> String? {
+    private static func resolveCode(_ value: String?) -> String? {
         guard let value, !value.isEmpty, value.utf8.count <= 128 else { return nil }
         let label = value.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let prefix = String(label.prefix { $0 != "_" && $0 != "-" })
@@ -95,17 +107,16 @@ private struct ATunnelDestination {
     }
 
     init(_ server: ATunnelServerEntry, locale: Locale = Locale(identifier: AorusLang.current.localeIdentifier)) {
-        let code = Self.code(server.country) ?? Self.code(server.id) ?? Self.code(server.region)
+        let resolved = Self.resolveCode(server.country) ?? Self.resolveCode(server.id) ?? Self.resolveCode(server.region)
         let base: String
-        if let code {
-            base = locale.localizedString(forRegionCode: code)
-                ?? Locale(identifier: "en").localizedString(forRegionCode: code) ?? code
-            // Two validated ASCII letters map to the native regional-indicator pair.
-            flag = String(String.UnicodeScalarView(code.unicodeScalars.compactMap { UnicodeScalar(127397 + $0.value) }))
+        if let resolved {
+            base = locale.localizedString(forRegionCode: resolved)
+                ?? Locale(identifier: "en").localizedString(forRegionCode: resolved) ?? resolved
+            code = resolved
         } else {
             let label = server.region.trimmingCharacters(in: .whitespacesAndNewlines)
             base = label.isEmpty ? "ATunnel" : label
-            flag = nil
+            code = nil
         }
         let route = server.routeType?.lowercased()
         if (route == "bridge" || route == "relay") && server.via?.lowercased() == "moscow" {
@@ -215,6 +226,517 @@ private struct ATunnelPalette {
 
     var interfaceStyle: UIUserInterfaceStyle {
         return self.isDark ? .dark : .light
+    }
+}
+
+// MARK: - Flag view (drawn vector flags, no emoji)
+
+private final class FlagView: UIView {
+    private enum Recipe {
+        case hStripes([UInt32], [CGFloat]? = nil)
+        case vStripes([UInt32], [CGFloat]? = nil)
+        case nordic(bg: UInt32, cross: UInt32, border: UInt32? = nil)
+        case centeredCross(bg: UInt32, cross: UInt32, swiss: Bool = false)
+        case saltire(bg: UInt32, cross: UInt32)
+        case unionJack
+        case usa
+        case disc(bg: UInt32, circle: UInt32, offsetX: CGFloat = 0.5)
+        case triangleHoist(triangle: UInt32, top: UInt32, bottom: UInt32, mid: UInt32? = nil)
+        case crescentStar(bg: UInt32, fg: UInt32, hoistBar: UInt32? = nil)
+        case canada
+        case brazil
+        case eu
+        case israel
+        case greece
+        case chile
+        case singapore
+        case china
+        case vietnam
+        case taiwan
+        case korea
+        case kazakhstan
+        case southAfrica
+        case portugal
+        case panStripe(hoist: UInt32, top: UInt32, mid: UInt32, bottom: UInt32)
+        case australia(stars: UInt32)
+        case qatar(bg: UInt32)
+    }
+
+    private let recipe: Recipe?
+
+    private static func color(_ rgb: UInt32) -> UIColor {
+        UIColor(
+            red: CGFloat((rgb >> 16) & 0xff) / 255.0,
+            green: CGFloat((rgb >> 8) & 0xff) / 255.0,
+            blue: CGFloat(rgb & 0xff) / 255.0,
+            alpha: 1.0
+        )
+    }
+
+    private static func recipe(for code: String) -> Recipe? {
+        switch code {
+        // Original 9 ATunnel countries (exact crisp colors & proportions)
+        case "DE": return .hStripes([0x121212, 0xD6001F, 0xFFCC00])
+        case "FI": return .nordic(bg: 0xFFFFFF, cross: 0x003399)
+        case "SE": return .nordic(bg: 0x006BA6, cross: 0xFCCC00)
+        case "NL": return .hStripes([0xAD1C29, 0xFFFFFF, 0x21458C])
+        case "FR": return .vStripes([0x002494, 0xFFFFFF, 0xED2938])
+        case "RU": return .hStripes([0xFFFFFF, 0x0038A6, 0xD62B1F])
+        case "AT": return .hStripes([0xED2938, 0xFFFFFF, 0xED2938])
+        case "PL": return .hStripes([0xFFFFFF, 0xDC143C])
+        case "UA": return .hStripes([0x0057B8, 0xFFD700])
+        // Europe
+        case "GB": return .unionJack
+        case "EU": return .eu
+        case "CH": return .centeredCross(bg: 0xD52B1E, cross: 0xFFFFFF, swiss: true)
+        case "NO": return .nordic(bg: 0xBA0C2F, cross: 0x00205B, border: 0xFFFFFF)
+        case "DK": return .nordic(bg: 0xC8102E, cross: 0xFFFFFF)
+        case "IS": return .nordic(bg: 0x02529C, cross: 0xDC1E35, border: 0xFFFFFF)
+        case "FO": return .nordic(bg: 0xFFFFFF, cross: 0xED2939, border: 0x0065BD)
+        case "AX": return .nordic(bg: 0x0053A5, cross: 0xD21034, border: 0xFFCE00)
+        case "IT": return .vStripes([0x009246, 0xFFFFFF, 0xCE2B37])
+        case "ES": return .hStripes([0xAA151B, 0xF1BF00, 0xAA151B], [0.25, 0.50, 0.25])
+        case "BE": return .vStripes([0x121212, 0xFDDA24, 0xEF3340])
+        case "IE": return .vStripes([0x169B62, 0xFFFFFF, 0xFF883E])
+        case "RO", "TD": return .vStripes([0x002B7F, 0xFCD116, 0xCE1126])
+        case "HU": return .hStripes([0xCD2A3E, 0xFFFFFF, 0x436F4D])
+        case "BG": return .hStripes([0xFFFFFF, 0x00966E, 0xD62612])
+        case "EE": return .hStripes([0x0072CE, 0x121212, 0xFFFFFF])
+        case "LV": return .hStripes([0x9E3039, 0xFFFFFF, 0x9E3039], [0.40, 0.20, 0.40])
+        case "LT": return .hStripes([0xFDB913, 0x006A44, 0xC1272D])
+        case "LU": return .hStripes([0xEF3340, 0xFFFFFF, 0x00A3E0])
+        case "CZ": return .triangleHoist(triangle: 0x11457E, top: 0xFFFFFF, bottom: 0xD7141A)
+        case "SK": return .hStripes([0xFFFFFF, 0x0B4EA2, 0xEE1C25])
+        case "SI": return .hStripes([0xFFFFFF, 0x005CE6, 0xED1C24])
+        case "HR": return .hStripes([0xFF0000, 0xFFFFFF, 0x171796])
+        case "RS": return .hStripes([0xC6363C, 0x0C4076, 0xFFFFFF])
+        case "GR": return .greece
+        case "PT": return .portugal
+        case "MD": return .vStripes([0x0046AE, 0xFFD200, 0xCC092F])
+        case "BY": return .hStripes([0xD22730, 0x007A3D], [0.67, 0.33])
+        case "GE": return .centeredCross(bg: 0xFFFFFF, cross: 0xFF0000)
+        case "AM": return .hStripes([0xD90012, 0x0033A0, 0xF2A800])
+        case "AZ": return .hStripes([0x00B5E2, 0xEF3340, 0x509E2F])
+        case "MC", "ID": return .hStripes([0xCE1126, 0xFFFFFF])
+        case "MT": return .vStripes([0xFFFFFF, 0xCF142B])
+        case "TR": return .crescentStar(bg: 0xE30A17, fg: 0xFFFFFF)
+        case "AL": return .disc(bg: 0xE41E20, circle: 0x121212)
+        case "CY": return .disc(bg: 0xFFFFFF, circle: 0xD57800)
+        // Americas
+        case "US": return .usa
+        case "CA": return .canada
+        case "BR": return .brazil
+        case "AR": return .hStripes([0x74ACDF, 0xFFFFFF, 0x74ACDF])
+        case "CO": return .hStripes([0xFCD116, 0x003893, 0xCE1126], [0.50, 0.25, 0.25])
+        case "VE": return .hStripes([0xFFCC00, 0x00247D, 0xCF142B])
+        case "MX": return .vStripes([0x006847, 0xFFFFFF, 0xCE1126])
+        case "PE": return .vStripes([0xD91023, 0xFFFFFF, 0xD91023])
+        case "CL": return .chile
+        case "CR": return .hStripes([0x002B7F, 0xFFFFFF, 0xCE1126, 0xFFFFFF, 0x002B7F], [0.16, 0.16, 0.36, 0.16, 0.16])
+        case "BO": return .hStripes([0xD52B1E, 0xF9E300, 0x007934])
+        case "CU": return .triangleHoist(triangle: 0xCF142B, top: 0x002A8F, bottom: 0x002A8F, mid: 0xFFFFFF)
+        case "PR": return .triangleHoist(triangle: 0x0050F0, top: 0xED0000, bottom: 0xED0000, mid: 0xFFFFFF)
+        case "JM": return .saltire(bg: 0x009B3A, cross: 0xFED100)
+        // Asia-Pacific & MENA
+        case "JP": return .disc(bg: 0xFFFFFF, circle: 0xBC002D)
+        case "BD": return .disc(bg: 0x006A4E, circle: 0xF42A41, offsetX: 0.45)
+        case "PW": return .disc(bg: 0x4AADD6, circle: 0xFFDE00, offsetX: 0.44)
+        case "KR": return .korea
+        case "SG": return .singapore
+        case "HK": return .disc(bg: 0xDE2910, circle: 0xFFFFFF)
+        case "TW": return .taiwan
+        case "CN": return .china
+        case "VN": return .vietnam
+        case "TH": return .hStripes([0xA51931, 0xF4F5F8, 0x2D2A4A, 0xF4F5F8, 0xA51931], [0.17, 0.17, 0.32, 0.17, 0.17])
+        case "IN": return .hStripes([0xFF9933, 0xFFFFFF, 0x138808])
+        case "PK": return .crescentStar(bg: 0x01411C, fg: 0xFFFFFF, hoistBar: 0xFFFFFF)
+        case "KZ": return .kazakhstan
+        case "UZ": return .hStripes([0x0099B5, 0xFFFFFF, 0x1EB53A])
+        case "AE": return .panStripe(hoist: 0xFF0000, top: 0x00732F, mid: 0xFFFFFF, bottom: 0x121212)
+        case "KW": return .panStripe(hoist: 0x121212, top: 0x007A3D, mid: 0xFFFFFF, bottom: 0xCE1126)
+        case "JO", "PS": return .triangleHoist(triangle: 0xCE1126, top: 0x121212, bottom: 0x007A3D, mid: 0xFFFFFF)
+        case "SD": return .triangleHoist(triangle: 0x007229, top: 0xD21034, bottom: 0x121212, mid: 0xFFFFFF)
+        case "IL": return .israel
+        case "QA": return .qatar(bg: 0x8D1B3D)
+        case "BH": return .qatar(bg: 0xCE1126)
+        case "EG", "YE", "SY", "IQ": return .hStripes([0xCE1126, 0xFFFFFF, 0x121212])
+        case "TN": return .crescentStar(bg: 0xE70013, fg: 0xFFFFFF)
+        case "AU": return .australia(stars: 0xFFFFFF)
+        case "NZ": return .australia(stars: 0xCC142B)
+        case "PH": return .triangleHoist(triangle: 0xFFFFFF, top: 0x0038A8, bottom: 0xCE1126)
+        case "SA": return .disc(bg: 0x006C35, circle: 0xFFFFFF)
+        // Africa
+        case "ZA": return .southAfrica
+        case "NG": return .vStripes([0x008751, 0xFFFFFF, 0x008751])
+        case "CI": return .vStripes([0xF77F00, 0xFFFFFF, 0x009E60])
+        case "GN": return .vStripes([0xCE1126, 0xFCD116, 0x009460])
+        case "ML": return .vStripes([0x14B53A, 0xFCD116, 0xCE1126])
+        case "SN": return .vStripes([0x00853F, 0xFDEF42, 0xE31B23])
+        case "GA": return .hStripes([0x009E60, 0xFCD116, 0x3A75C4])
+        case "SL": return .hStripes([0x1EB53A, 0xFFFFFF, 0x0072C6])
+        case "GH": return .hStripes([0xCE1126, 0xFCD116, 0x006B3F])
+        case "CM": return .vStripes([0x007A5E, 0xCE1126, 0xFCD116])
+        case "DZ": return .crescentStar(bg: 0xFFFFFF, fg: 0xD21034, hoistBar: 0x006233)
+        default: return nil
+        }
+    }
+
+    init(regionCode: String?, palette: ATunnelPalette) {
+        self.recipe = regionCode.flatMap(Self.recipe(for:))
+        super.init(frame: .zero)
+        isOpaque = false
+        contentMode = .redraw
+        layer.cornerRadius = 3
+        layer.masksToBounds = true
+        if !palette.isDark {
+            // A white flag on a white card needs its edge drawn.
+            layer.borderWidth = 1.0 / UIScreen.main.scale
+            layer.borderColor = palette.separator.cgColor
+        } else if recipe == nil {
+            layer.borderWidth = 1.0 / UIScreen.main.scale
+            layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
+        }
+        if recipe == nil {
+            backgroundColor = palette.isDark ? UIColor(white: 0.20, alpha: 1.0) : UIColor(white: 0.91, alpha: 1.0)
+            if let code = regionCode, code.utf8.count == 2 {
+                // Any newly added server ISO country not in the vector table renders a crisp
+                // 2-letter ISO badge matching the exact 28x20 flag card geometry (never emoji).
+                let label = UILabel()
+                label.text = code
+                let baseFont = Font.semibold(10.5)
+                if let rounded = baseFont.fontDescriptor.withDesign(.rounded) {
+                    label.font = UIFont(descriptor: rounded, size: 10.5)
+                } else {
+                    label.font = baseFont
+                }
+                label.textColor = palette.primaryText
+                label.textAlignment = .center
+                label.translatesAutoresizingMaskIntoConstraints = false
+                addSubview(label)
+                NSLayoutConstraint.activate([
+                    label.centerXAnchor.constraint(equalTo: centerXAnchor),
+                    label.centerYAnchor.constraint(equalTo: centerYAnchor),
+                ])
+            } else {
+                let globe = UIImageView(image: UIImage(
+                    systemName: "globe.europe.africa.fill",
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+                ))
+                globe.tintColor = palette.isDark ? UIColor(white: 0.85, alpha: 1.0) : palette.detailText
+                globe.contentMode = .scaleAspectFit
+                globe.translatesAutoresizingMaskIntoConstraints = false
+                addSubview(globe)
+                NSLayoutConstraint.activate([
+                    globe.centerXAnchor.constraint(equalTo: centerXAnchor),
+                    globe.centerYAnchor.constraint(equalTo: centerYAnchor),
+                    globe.widthAnchor.constraint(equalToConstant: 16),
+                    globe.heightAnchor.constraint(equalToConstant: 16),
+                ])
+            }
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ rect: CGRect) {
+        guard let recipe, let ctx = UIGraphicsGetCurrentContext() else { return }
+        let drawRect = bounds
+        let w = drawRect.width
+        let h = drawRect.height
+
+        func fill(_ rgb: UInt32, _ r: CGRect) {
+            ctx.setFillColor(Self.color(rgb).cgColor)
+            ctx.fill(r)
+        }
+
+        func fillStar(cx: CGFloat, cy: CGFloat, radius: CGFloat, rgb: UInt32) {
+            let path = CGMutablePath()
+            let inner = radius * 0.42
+            for i in 0..<10 {
+                let angle = -CGFloat.pi / 2.0 + CGFloat(i) * CGFloat.pi / 5.0
+                let r = i % 2 == 0 ? radius : inner
+                let pt = CGPoint(x: cx + cos(angle) * r, y: cy + sin(angle) * r)
+                if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+            }
+            path.closeSubpath()
+            ctx.setFillColor(Self.color(rgb).cgColor)
+            ctx.addPath(path)
+            ctx.fillPath()
+        }
+
+        func fillCrescent(cx: CGFloat, cy: CGFloat, radius: CGFloat, rgb: UInt32) {
+            let r2 = radius * 0.80
+            let dx = radius * 0.30
+            let alpha = acos(CGFloat(0.75))
+            let beta = acos(CGFloat(0.5625))
+            let path = UIBezierPath()
+            path.addArc(withCenter: CGPoint(x: cx, y: cy), radius: radius, startAngle: alpha, endAngle: -alpha, clockwise: true)
+            path.addArc(withCenter: CGPoint(x: cx + dx, y: cy), radius: r2, startAngle: -beta, endAngle: beta, clockwise: false)
+            path.close()
+            Self.color(rgb).setFill()
+            path.fill()
+        }
+
+        switch recipe {
+        case let .hStripes(colors, weights):
+            let wts = weights ?? Array(repeating: 1.0 / CGFloat(colors.count), count: colors.count)
+            var y: CGFloat = 0
+            for (i, rgb) in colors.enumerated() {
+                let sh = h * wts[i]
+                fill(rgb, CGRect(x: 0, y: y, width: w, height: sh + 0.5))
+                y += sh
+            }
+        case let .vStripes(colors, weights):
+            let wts = weights ?? Array(repeating: 1.0 / CGFloat(colors.count), count: colors.count)
+            var x: CGFloat = 0
+            for (i, rgb) in colors.enumerated() {
+                let sw = w * wts[i]
+                fill(rgb, CGRect(x: x, y: 0, width: sw + 0.5, height: h))
+                x += sw
+            }
+        case let .nordic(bg, cross, border):
+            fill(bg, drawRect)
+            let cx = w * 0.34
+            let cy = h * 0.50
+            if let border {
+                let bw = h * 0.34
+                fill(border, CGRect(x: 0, y: cy - bw * 0.5, width: w, height: bw))
+                fill(border, CGRect(x: cx - bw * 0.5, y: 0, width: bw, height: h))
+            }
+            let cw = h * (border != nil ? 0.18 : 0.28)
+            fill(cross, CGRect(x: 0, y: cy - cw * 0.5, width: w, height: cw))
+            fill(cross, CGRect(x: cx - cw * 0.5, y: 0, width: cw, height: h))
+        case let .centeredCross(bg, cross, swiss):
+            fill(bg, drawRect)
+            if swiss {
+                let arm = h * 0.62
+                let thick = h * 0.20
+                fill(cross, CGRect(x: (w - arm) * 0.5, y: (h - thick) * 0.5, width: arm, height: thick))
+                fill(cross, CGRect(x: (w - thick) * 0.5, y: (h - arm) * 0.5, width: thick, height: arm))
+            } else {
+                let thick = h * 0.22
+                fill(cross, CGRect(x: 0, y: (h - thick) * 0.5, width: w, height: thick))
+                fill(cross, CGRect(x: (w - thick) * 0.5, y: 0, width: thick, height: h))
+            }
+        case let .saltire(bg, cross):
+            fill(bg, drawRect)
+            ctx.setStrokeColor(Self.color(cross).cgColor)
+            ctx.setLineWidth(h * 0.20)
+            ctx.move(to: CGPoint(x: 0, y: 0)); ctx.addLine(to: CGPoint(x: w, y: h))
+            ctx.move(to: CGPoint(x: w, y: 0)); ctx.addLine(to: CGPoint(x: 0, y: h))
+            ctx.strokePath()
+        case .unionJack:
+            fill(0x012169, drawRect)
+            ctx.setStrokeColor(Self.color(0xFFFFFF).cgColor)
+            ctx.setLineWidth(h * 0.22)
+            ctx.move(to: .zero); ctx.addLine(to: CGPoint(x: w, y: h))
+            ctx.move(to: CGPoint(x: w, y: 0)); ctx.addLine(to: CGPoint(x: 0, y: h))
+            ctx.strokePath()
+            ctx.setStrokeColor(Self.color(0xC8102E).cgColor)
+            ctx.setLineWidth(h * 0.10)
+            ctx.move(to: .zero); ctx.addLine(to: CGPoint(x: w, y: h))
+            ctx.move(to: CGPoint(x: w, y: 0)); ctx.addLine(to: CGPoint(x: 0, y: h))
+            ctx.strokePath()
+            fill(0xFFFFFF, CGRect(x: 0, y: h * 0.34, width: w, height: h * 0.32))
+            fill(0xFFFFFF, CGRect(x: w * 0.39, y: 0, width: w * 0.22, height: h))
+            fill(0xC8102E, CGRect(x: 0, y: h * 0.41, width: w, height: h * 0.18))
+            fill(0xC8102E, CGRect(x: w * 0.435, y: 0, width: w * 0.13, height: h))
+        case .usa:
+            let sh = h / 13.0
+            for i in 0..<13 {
+                fill(i % 2 == 0 ? 0xB22234 : 0xFFFFFF, CGRect(x: 0, y: CGFloat(i) * sh, width: w, height: sh + 0.4))
+            }
+            let cw = w * 0.44
+            let ch = sh * 7.0
+            fill(0x3C3B6E, CGRect(x: 0, y: 0, width: cw, height: ch))
+            ctx.setFillColor(UIColor.white.cgColor)
+            for row in 0..<3 {
+                for col in 0..<4 {
+                    let sx = cw * (0.16 + CGFloat(col) * 0.225)
+                    let sy = ch * (0.22 + CGFloat(row) * 0.28)
+                    ctx.fillEllipse(in: CGRect(x: sx - 0.8, y: sy - 0.8, width: 1.6, height: 1.6))
+                }
+            }
+        case let .disc(bg, circle, offsetX):
+            fill(bg, drawRect)
+            let r = h * 0.30
+            ctx.setFillColor(Self.color(circle).cgColor)
+            ctx.fillEllipse(in: CGRect(x: w * offsetX - r, y: h * 0.5 - r, width: r * 2, height: r * 2))
+        case let .triangleHoist(triangle, top, bottom, mid):
+            if let mid {
+                let sh = h / 3.0
+                fill(top, CGRect(x: 0, y: 0, width: w, height: sh + 0.5))
+                fill(mid, CGRect(x: 0, y: sh, width: w, height: sh + 0.5))
+                fill(bottom, CGRect(x: 0, y: sh * 2, width: w, height: sh + 0.5))
+            } else {
+                fill(top, CGRect(x: 0, y: 0, width: w, height: h * 0.5 + 0.5))
+                fill(bottom, CGRect(x: 0, y: h * 0.5, width: w, height: h * 0.5 + 0.5))
+            }
+            ctx.setFillColor(Self.color(triangle).cgColor)
+            ctx.beginPath()
+            ctx.move(to: .zero)
+            ctx.addLine(to: CGPoint(x: w * 0.48, y: h * 0.5))
+            ctx.addLine(to: CGPoint(x: 0, y: h))
+            ctx.closePath()
+            ctx.fillPath()
+        case let .crescentStar(bg, fg, hoistBar):
+            fill(bg, drawRect)
+            var cx = w * 0.44
+            if let hoistBar {
+                let bw = hoistBar == 0x006233 ? w * 0.50 : w * 0.28
+                fill(hoistBar, CGRect(x: 0, y: 0, width: bw, height: h))
+                cx = hoistBar == 0x006233 ? w * 0.50 : w * 0.62
+            }
+            let r = h * 0.27
+            fillCrescent(cx: cx, cy: h * 0.5, radius: r, rgb: fg)
+            fillStar(cx: cx + r * 0.85, cy: h * 0.5, radius: h * 0.13, rgb: fg)
+        case .canada:
+            fill(0xFFFFFF, drawRect)
+            fill(0xD80621, CGRect(x: 0, y: 0, width: w * 0.26, height: h))
+            fill(0xD80621, CGRect(x: w * 0.74, y: 0, width: w * 0.26, height: h))
+            fillStar(cx: w * 0.5, cy: h * 0.48, radius: h * 0.28, rgb: 0xD80621)
+        case .brazil:
+            fill(0x009C3B, drawRect)
+            ctx.setFillColor(Self.color(0xFFDF00).cgColor)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: w * 0.5, y: h * 0.14))
+            ctx.addLine(to: CGPoint(x: w * 0.86, y: h * 0.5))
+            ctx.addLine(to: CGPoint(x: w * 0.5, y: h * 0.86))
+            ctx.addLine(to: CGPoint(x: w * 0.14, y: h * 0.5))
+            ctx.closePath()
+            ctx.fillPath()
+            let r = h * 0.22
+            ctx.setFillColor(Self.color(0x002776).cgColor)
+            ctx.fillEllipse(in: CGRect(x: w * 0.5 - r, y: h * 0.5 - r, width: r * 2, height: r * 2))
+        case .eu:
+            fill(0x003399, drawRect)
+            let ringR = h * 0.32
+            for i in 0..<12 {
+                let ang = CGFloat(i) * (CGFloat.pi * 2.0 / 12.0) - CGFloat.pi / 2.0
+                let sx = w * 0.5 + cos(ang) * ringR
+                let sy = h * 0.5 + sin(ang) * ringR
+                ctx.setFillColor(Self.color(0xFFCC00).cgColor)
+                ctx.fillEllipse(in: CGRect(x: sx - 1.0, y: sy - 1.0, width: 2.0, height: 2.0))
+            }
+        case .israel:
+            fill(0xFFFFFF, drawRect)
+            fill(0x0038B8, CGRect(x: 0, y: h * 0.12, width: w, height: h * 0.14))
+            fill(0x0038B8, CGRect(x: 0, y: h * 0.74, width: w, height: h * 0.14))
+            ctx.setStrokeColor(Self.color(0x0038B8).cgColor)
+            ctx.setLineWidth(1.1)
+            ctx.setLineJoin(.miter)
+            let r = h * 0.19
+            for dir: CGFloat in [-1, 1] {
+                ctx.beginPath()
+                for k in 0..<3 {
+                    let ang = dir * CGFloat.pi / 2.0 + CGFloat(k) * (CGFloat.pi * 2.0 / 3.0)
+                    let pt = CGPoint(x: w * 0.5 + cos(ang) * r, y: h * 0.5 + sin(ang) * r)
+                    if k == 0 { ctx.move(to: pt) } else { ctx.addLine(to: pt) }
+                }
+                ctx.closePath()
+                ctx.strokePath()
+            }
+        case .greece:
+            let sh = h / 9.0
+            for i in 0..<9 {
+                fill(i % 2 == 0 ? 0x0D5EAF : 0xFFFFFF, CGRect(x: 0, y: CGFloat(i) * sh, width: w, height: sh + 0.4))
+            }
+            let cs = sh * 5.0
+            fill(0x0D5EAF, CGRect(x: 0, y: 0, width: cs, height: cs))
+            fill(0xFFFFFF, CGRect(x: 0, y: sh * 2.0, width: cs, height: sh))
+            fill(0xFFFFFF, CGRect(x: cs * 0.4, y: 0, width: cs * 0.2, height: cs))
+        case .chile:
+            fill(0xFFFFFF, CGRect(x: 0, y: 0, width: w, height: h * 0.5 + 0.5))
+            fill(0xD52B1E, CGRect(x: 0, y: h * 0.5, width: w, height: h * 0.5 + 0.5))
+            fill(0x0039A6, CGRect(x: 0, y: 0, width: h * 0.52, height: h * 0.52))
+            fillStar(cx: h * 0.26, cy: h * 0.26, radius: h * 0.16, rgb: 0xFFFFFF)
+        case .singapore:
+            fill(0xEF3340, CGRect(x: 0, y: 0, width: w, height: h * 0.5 + 0.5))
+            fill(0xFFFFFF, CGRect(x: 0, y: h * 0.5, width: w, height: h * 0.5 + 0.5))
+            fillCrescent(cx: w * 0.22, cy: h * 0.25, radius: h * 0.17, rgb: 0xFFFFFF)
+        case .china:
+            fill(0xDE2910, drawRect)
+            fillStar(cx: w * 0.22, cy: h * 0.32, radius: h * 0.18, rgb: 0xFFDE00)
+        case .vietnam:
+            fill(0xDA251D, drawRect)
+            fillStar(cx: w * 0.50, cy: h * 0.50, radius: h * 0.28, rgb: 0xFFFF00)
+        case .taiwan:
+            fill(0xFE0000, drawRect)
+            fill(0x000095, CGRect(x: 0, y: 0, width: w * 0.5, height: h * 0.5))
+            let r = h * 0.13
+            ctx.setFillColor(UIColor.white.cgColor)
+            ctx.fillEllipse(in: CGRect(x: w * 0.25 - r, y: h * 0.25 - r, width: r * 2, height: r * 2))
+        case .korea:
+            fill(0xFFFFFF, drawRect)
+            let r = h * 0.27
+            let center = CGPoint(x: w * 0.5, y: h * 0.5)
+            // UIBezierPath clockwise: true follows screen orientation (pi -> -pi/2 top -> 0).
+            let topHalf = UIBezierPath(arcCenter: center, radius: r, startAngle: .pi, endAngle: 0, clockwise: true)
+            topHalf.close()
+            Self.color(0xCD2E3A).setFill()
+            topHalf.fill()
+            let bottomHalf = UIBezierPath(arcCenter: center, radius: r, startAngle: 0, endAngle: .pi, clockwise: true)
+            bottomHalf.close()
+            Self.color(0x0047A0).setFill()
+            bottomHalf.fill()
+            let halfR = r * 0.5
+            ctx.setFillColor(Self.color(0xCD2E3A).cgColor)
+            ctx.fillEllipse(in: CGRect(x: center.x - r, y: center.y - halfR, width: r, height: r))
+            ctx.setFillColor(Self.color(0x0047A0).cgColor)
+            ctx.fillEllipse(in: CGRect(x: center.x, y: center.y - halfR, width: r, height: r))
+        case .kazakhstan:
+            fill(0x00AFCA, drawRect)
+            let r = h * 0.22
+            ctx.setFillColor(Self.color(0xFEC50C).cgColor)
+            ctx.fillEllipse(in: CGRect(x: w * 0.54 - r, y: h * 0.48 - r, width: r * 2, height: r * 2))
+            fill(0xFEC50C, CGRect(x: w * 0.08, y: h * 0.10, width: w * 0.07, height: h * 0.80))
+        case .southAfrica:
+            fill(0xE03C31, CGRect(x: 0, y: 0, width: w, height: h * 0.5 + 0.5))
+            fill(0x001489, CGRect(x: 0, y: h * 0.5, width: w, height: h * 0.5 + 0.5))
+            ctx.setStrokeColor(UIColor.white.cgColor)
+            ctx.setLineWidth(h * 0.30)
+            ctx.move(to: .zero); ctx.addLine(to: CGPoint(x: w * 0.42, y: h * 0.5)); ctx.addLine(to: CGPoint(x: 0, y: h))
+            ctx.move(to: CGPoint(x: w * 0.42, y: h * 0.5)); ctx.addLine(to: CGPoint(x: w, y: h * 0.5))
+            ctx.strokePath()
+            ctx.setStrokeColor(Self.color(0x007749).cgColor)
+            ctx.setLineWidth(h * 0.18)
+            ctx.move(to: .zero); ctx.addLine(to: CGPoint(x: w * 0.42, y: h * 0.5)); ctx.addLine(to: CGPoint(x: 0, y: h))
+            ctx.move(to: CGPoint(x: w * 0.42, y: h * 0.5)); ctx.addLine(to: CGPoint(x: w, y: h * 0.5))
+            ctx.strokePath()
+            ctx.setFillColor(Self.color(0x121212).cgColor)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: 0, y: h * 0.16))
+            ctx.addLine(to: CGPoint(x: w * 0.28, y: h * 0.5))
+            ctx.addLine(to: CGPoint(x: 0, y: h * 0.84))
+            ctx.closePath()
+            ctx.fillPath()
+        case .portugal:
+            fill(0xFF0000, drawRect)
+            fill(0x006600, CGRect(x: 0, y: 0, width: w * 0.40, height: h))
+            let r = h * 0.18
+            ctx.setFillColor(Self.color(0xFFCC00).cgColor)
+            ctx.fillEllipse(in: CGRect(x: w * 0.40 - r, y: h * 0.5 - r, width: r * 2, height: r * 2))
+        case let .panStripe(hoist, top, mid, bottom):
+            let sh = h / 3.0
+            fill(top, CGRect(x: 0, y: 0, width: w, height: sh + 0.5))
+            fill(mid, CGRect(x: 0, y: sh, width: w, height: sh + 0.5))
+            fill(bottom, CGRect(x: 0, y: sh * 2, width: w, height: sh + 0.5))
+            fill(hoist, CGRect(x: 0, y: 0, width: w * 0.26, height: h))
+        case let .australia(stars):
+            fill(0x012169, drawRect)
+            let cw = w * 0.50
+            let ch = h * 0.50
+            fill(0xFFFFFF, CGRect(x: 0, y: ch * 0.36, width: cw, height: ch * 0.28))
+            fill(0xFFFFFF, CGRect(x: cw * 0.39, y: 0, width: cw * 0.22, height: ch))
+            fill(0xC8102E, CGRect(x: 0, y: ch * 0.42, width: cw, height: ch * 0.16))
+            fill(0xC8102E, CGRect(x: cw * 0.44, y: 0, width: cw * 0.12, height: ch))
+            fillStar(cx: w * 0.74, cy: h * 0.30, radius: h * 0.11, rgb: stars)
+            fillStar(cx: w * 0.82, cy: h * 0.62, radius: h * 0.10, rgb: stars)
+            fillStar(cx: w * 0.64, cy: h * 0.74, radius: h * 0.10, rgb: stars)
+        case let .qatar(bg):
+            fill(bg, drawRect)
+            fill(0xFFFFFF, CGRect(x: 0, y: 0, width: w * 0.32, height: h))
+        }
     }
 }
 
@@ -1344,20 +1866,7 @@ final class ATunnelStatusViewController: UIViewController {
         card.layer.cornerCurve = .continuous
 
         let destination = ATunnelDestination(server)
-        let flag: UIView
-        if let symbol = destination.flag {
-            let icon = UILabel()
-            icon.text = symbol
-            icon.font = UIFont.systemFont(ofSize: 23)
-            icon.textAlignment = .center
-            icon.adjustsFontSizeToFitWidth = true
-            flag = icon
-        } else {
-            let globe = UIImageView(image: UIImage(systemName: "globe"))
-            globe.contentMode = .scaleAspectFit
-            globe.tintColor = palette.detailText
-            flag = globe
-        }
+        let flag = FlagView(regionCode: destination.code, palette: palette)
         flag.isAccessibilityElement = false
         flag.translatesAutoresizingMaskIntoConstraints = false
 
@@ -1412,9 +1921,9 @@ final class ATunnelStatusViewController: UIViewController {
             card.heightAnchor.constraint(equalToConstant: 148),
 
             flag.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
-            flag.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
+            flag.topAnchor.constraint(equalTo: card.topAnchor, constant: 18),
             flag.widthAnchor.constraint(equalToConstant: 28),
-            flag.heightAnchor.constraint(equalToConstant: 26),
+            flag.heightAnchor.constraint(equalToConstant: 20),
 
             regionLabel.centerYAnchor.constraint(equalTo: flag.centerYAnchor),
             regionLabel.leadingAnchor.constraint(equalTo: flag.trailingAnchor, constant: 10),
@@ -1423,7 +1932,7 @@ final class ATunnelStatusViewController: UIViewController {
             badge.centerYAnchor.constraint(equalTo: flag.centerYAnchor),
             badge.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
 
-            flow.topAnchor.constraint(equalTo: flag.bottomAnchor, constant: 8),
+            flow.topAnchor.constraint(equalTo: flag.bottomAnchor, constant: 12),
             flow.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
             flow.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
             flow.heightAnchor.constraint(equalToConstant: 52),

@@ -70,6 +70,8 @@ class RecentChangeTests(unittest.TestCase):
         self.assertNotIn("switch endpoint.priority", block(manager, "private func endpointLabel("))
         self.assertIn("ATunnelDestination(active).name", source)
         self.assertIn("ATunnelDestination(available).name", source)
+        self.assertIn("FlagView(regionCode: destination.code, palette: palette)", source)
+        self.assertNotIn("UnicodeScalar(127397", source)
         self.run_swift("""import Foundation
 enum AorusLang { static let current = AorusLangStub() }
 struct AorusLangStub { let localeIdentifier = "ru_RU" }
@@ -82,22 +84,24 @@ private func server(_ country: String?, _ id: String?, _ region: String = "", _ 
 }
 for value in ["Fr", " FR ", "fr_direct", "FRA", "France", "Франция"] {
     let france = ATunnelDestination(server(value, "de_direct", "DE"))
-    precondition(france.name == "Франция" && france.flag == "🇫🇷", value)
+    precondition(france.name == "Франция" && france.code == "FR", value)
 }
 precondition(ATunnelDestination(server(nil, "fr_direct", "DE")).name == "Франция")
 precondition(ATunnelDestination(server("", nil, "fr_direct")).name == "Франция")
 precondition(ATunnelDestination(server(nil, "fi_via_moscow", "RU", true)).name == "Финляндия через Москву")
 precondition(ATunnelDestination(server("de", nil), locale: Locale(identifier: "de")).name == "Deutschland")
-precondition(ATunnelDestination(server(nil, nil, "Frankfurt")).flag == "🇩🇪")
-precondition(ATunnelDestination(server(nil, nil, "Australia")).flag == "🇦🇺")
-precondition(ATunnelDestination(server("uk", nil)).flag == "🇬🇧")
-precondition(ATunnelDestination(server("?", "xx_direct", "Node 4")).flag == nil)
+precondition(ATunnelDestination(server(nil, nil, "Frankfurt")).code == "DE")
+precondition(ATunnelDestination(server(nil, nil, "Australia")).code == "AU")
+precondition(ATunnelDestination(server("uk", nil)).code == "GB")
+precondition(ATunnelDestination(server("?", "xx_direct", "Node 4")).code == nil)
+precondition(ATunnelDestination(server("ZZ", nil, "Node 4")).code == nil)
+precondition(ATunnelDestination(server("XA", nil, "Node 4")).code == nil)
 precondition(ATunnelDestination(server(nil, nil, "Node 4")).name == "Node 4")
-precondition(ATunnelDestination.regions.count >= 249)
+precondition(ATunnelDestination.regions.count >= 245)
 for code in ATunnelDestination.regions {
     let fromID = ATunnelDestination(server(nil, code.lowercased() + "_direct"))
     let fromCountry = ATunnelDestination(server(code, nil))
-    precondition(fromID.flag?.unicodeScalars.count == 2 && fromID.flag == fromCountry.flag, code)
+    precondition(fromID.code == code && fromID.code == fromCountry.code, code)
     precondition(fromID.name == fromCountry.name && !fromID.name.isEmpty, code)
 }
 """)
