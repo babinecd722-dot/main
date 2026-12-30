@@ -26915,7 +26915,7 @@ def patch_app_badge_switcher(tg: Path) -> None:
     # as the other universal artwork. A partial catalog must fail the build.
     import shutil
     winter = Path(__file__).parent.parent / "patches" / "assets" / "winter"
-    for name in "Noel Fir Aurora Chime Candy Surprise Crystal Heart Ginger Moon Snowman Mitten".split():
+    for name in "Noel Fir Aurora Chime Candy Surprise Crystal Heart Ginger Moon Year2027 Mitten".split():
         asset = f"AorusWinter{name}"
         folder = tg / "submodules/TelegramUI/Images.xcassets/Components" / f"{asset}.imageset"
         folder.mkdir(parents=True, exist_ok=True)

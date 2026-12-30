@@ -84,6 +84,9 @@ class RecentChangeTests(unittest.TestCase):
         self.assertIn("gifts?.loadMore()", winter)
         self.assertNotIn("AnimatedStickerNode(", winter)
         self.run_swift("""import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 struct TelegramMediaFile: Codable { let id: Int }
 struct Peer { let value: Int64; func toInt64() -> Int64 { value } }
 struct Message { let peerId: Peer; let namespace: Int32; let id: Int32 }
@@ -96,8 +99,24 @@ typealias Gift = StarGift
 enum ProfileGiftsContext { enum State { struct StarGift { let gift: Gift; let reference: Ref?; let date: Int32 } } }
 func aorusAILocalized(_ a: String, _ b: String) -> String { a }
 """ + block(winter, "struct AorusAIOrnament:") + "\n" + block(winter, "struct AorusAIWinterSelection {") + """
+""" + block(winter, "enum AorusAIThreadAnchors {") + """
+let n = AorusAIThreadAnchors.resolution
+var pixels = [UInt8](repeating: 0, count: n * n)
+func points() -> [CGPoint] { pixels.withUnsafeBufferPointer { AorusAIThreadAnchors.points(alpha: $0) } }
+precondition(points().isEmpty)
+for x in 9..<39 {
+    for y in (x < 24 ? 7 : 13)..<n { pixels[y * n + x] = 255 }
+}
+pixels[20] = 32
+let anchors = points()
+precondition(anchors.count == 2 && anchors[0].x < 0.5 && anchors[1].x > 0.5)
+precondition(anchors[0].y == 7.5 / CGFloat(n) && anchors[1].y == 13.5 / CGFloat(n))
 let toys = AorusAIOrnament.originals
 precondition(toys.count == 12 && Set(toys.map { $0.id }).count == 12)
+let old = AorusAIOrnament(id: "Snowman", file: nil, title: "Snowman")
+let saved = [toys[7], old, toys[1]].compactMap { $0.restoredOriginal(in: toys) }
+precondition(saved.map { $0.id } == ["Heart", "Year2027", "Fir"] && saved[1].title == "2027")
+precondition(!toys.contains { $0.id == "Snowman" })
 var choice = AorusAIWinterSelection([toys[0]] + toys)
 precondition(choice.items.map { $0.id } == toys.prefix(4).map { $0.id })
 let file = TelegramMediaFile(id: 42)
@@ -151,6 +170,8 @@ for height: CGFloat in [320, 390, 844, 1024] {
         originals = ROOT / "patches/assets/winter"
         images = list(originals.glob("*@3x.png"))
         self.assertEqual(len(images), 12)
+        self.assertIn(originals / "Year2027@3x.png", images)
+        self.assertNotIn(originals / "Snowman@3x.png", images)
         for png in images:
             asset = "AorusWinter" + png.name.split("@")[0]
             installed = tg / "Images.xcassets/Components" / (asset + ".imageset") / (asset + "@3x.png")

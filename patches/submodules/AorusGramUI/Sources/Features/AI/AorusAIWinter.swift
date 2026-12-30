@@ -20,9 +20,14 @@ struct AorusAIOrnament: Codable {
             ("Noel", "Колпак", "Santa hat"), ("Fir", "Ёлка", "Tree"), ("Aurora", "Аврора", "Aurora"),
             ("Chime", "Колокольчики", "Bells"), ("Candy", "Леденец", "Candy cane"), ("Surprise", "Подарок", "Present"),
             ("Crystal", "Снежинка", "Snowflake"), ("Heart", "Сердце", "Heart"), ("Ginger", "Пряник", "Gingerbread"),
-            ("Moon", "Месяц", "Moon"), ("Snowman", "Снеговик", "Snowman"), ("Mitten", "Варежка", "Mitten")
+            ("Moon", "Месяц", "Moon"), ("Year2027", "2027", "2027"), ("Mitten", "Варежка", "Mitten")
         ]
         return names.map { Self(id: $0.0, file: nil, title: aorusAILocalized($0.1, $0.2)) }
+    }
+
+    func restoredOriginal(in catalog: [Self]) -> Self? {
+        let key = id == "Snowman" ? "Year2027" : id
+        return catalog.first { $0.id == key }
     }
 
     static func gift(_ gift: StarGift, id: String) -> Self? {
@@ -99,7 +104,7 @@ enum AorusAIWinter {
             if item.file != nil {
                 return item.id.hasPrefix("local:") && !AorusFakeGiftsStore.isEnabled ? nil : item
             }
-            return catalog.first { $0.id == item.id }
+            return item.restoredOriginal(in: catalog)
         })
     }
 
@@ -264,11 +269,112 @@ private func ornamentView(_ item: AorusAIOrnament, context: AccountContext) -> U
     return artwork
 }
 
+// Evaluate only when the still image changes. Transparent margins vary between gifts.
+enum AorusAIThreadAnchors {
+    static let resolution = 48
+
+    static func points(alpha: UnsafeBufferPointer<UInt8>) -> [CGPoint] {
+        let n = resolution
+        guard alpha.count == n * n else { return [] }
+        return [n / 2 - 4, n / 2 + 4].compactMap { target in
+            var bestScore = Int.max
+            var best: CGPoint?
+            for y in 0..<n {
+                if y >= bestScore { break }
+                for x in 0..<n where alpha[y * n + x] >= 150 {
+                    let score = y + 3 * abs(x - target)
+                    if score < bestScore {
+                        bestScore = score
+                        best = CGPoint(x: (CGFloat(x) + 0.5) / CGFloat(n), y: (CGFloat(y) + 0.5) / CGFloat(n))
+                    }
+                }
+            }
+            return best
+        }
+    }
+}
+
+private final class AorusAIPendant: UIView {
+    private let artwork: UIView
+    private let threads = CAShapeLayer()
+    private var anchors: [CGPoint] = []
+    var threadColor: UIColor = .clear { didSet { setNeedsLayout() } }
+
+    init(artwork: UIView) {
+        self.artwork = artwork
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        // The artwork and both strands swing about the same point on the cable.
+        layer.anchorPoint = CGPoint(x: 0.5, y: 0)
+        threads.fillColor = nil
+        threads.lineCap = .round
+        threads.lineWidth = 1
+        layer.addSublayer(threads)
+        addSubview(artwork)
+        if let gift = artwork as? TransformImageView {
+            gift.imageUpdated = { [weak self] image in self?.attach(to: image) }
+            attach(to: gift.image)
+        } else {
+            attach(to: (artwork as? UIImageView)?.image)
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func attach(to image: UIImage?) {
+        let n = AorusAIThreadAnchors.resolution
+        anchors = []
+        defer { setNeedsLayout() }
+        guard let source = image?.cgImage,
+              let bitmap = CGContext(data: nil, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n,
+                                     space: nil, bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue),
+              let data = bitmap.data else { return }
+        let area = CGRect(x: 0, y: 0, width: n, height: n)
+        bitmap.clear(area)
+        bitmap.draw(source, in: area)
+        anchors = withExtendedLifetime(bitmap) {
+            AorusAIThreadAnchors.points(alpha: UnsafeBufferPointer(
+                start: data.assumingMemoryBound(to: UInt8.self), count: n * n))
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let side = bounds.width
+        artwork.frame = CGRect(x: 0, y: 6, width: side, height: side)
+        let path = UIBezierPath()
+        for (index, anchor) in anchors.enumerated() {
+            let direction: CGFloat = index == 0 ? -1 : 1
+            let start = CGPoint(x: bounds.midX + direction * 0.55, y: 0)
+            let end = CGPoint(x: side * anchor.x, y: 6 + side * anchor.y)
+            path.move(to: start)
+            path.addQuadCurve(to: end, controlPoint: CGPoint(
+                x: (start.x + end.x) * 0.5 + direction * 0.65, y: end.y * 0.5))
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        threads.frame = bounds
+        threads.strokeColor = threadColor.cgColor
+        threads.path = path.cgPath
+        CATransaction.commit()
+    }
+}
+
 final class AorusAIGarland: UIControl {
-    private var pendants: [UIView] = []
+    private var pendants: [AorusAIPendant] = []
     private var ids: [String] = []
     private var moving = false
-    var dark = false { didSet { if oldValue != dark { setNeedsDisplay() } } }
+    private var cableColor: UIColor {
+        dark ? UIColor(red: 1, green: 0.84, blue: 0.48, alpha: 1) : UIColor(red: 0.72, green: 0.44, blue: 0.18, alpha: 1)
+    }
+    var dark = false {
+        didSet {
+            if oldValue != dark {
+                pendants.forEach { $0.threadColor = cableColor }
+                setNeedsDisplay()
+            }
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -288,13 +394,8 @@ final class AorusAIGarland: UIControl {
         accessibilityValue = items.map { $0.title }.joined(separator: ", ")
         pendants.forEach { $0.removeFromSuperview() }
         pendants = items.map { item in
-            let holder = UIView()
-            holder.isUserInteractionEnabled = false
-            holder.layer.anchorPoint = CGPoint(x: 0.5, y: 0)
-            let thread = UIView()
-            thread.backgroundColor = UIColor(red: 1, green: 0.79, blue: 0.37, alpha: 1)
-            holder.addSubview(thread)
-            holder.addSubview(ornamentView(item, context: context))
+            let holder = AorusAIPendant(artwork: ornamentView(item, context: context))
+            holder.threadColor = cableColor
             addSubview(holder)
             return holder
         }
@@ -332,8 +433,6 @@ final class AorusAIGarland: UIControl {
             let anchor = point((CGFloat(i) + 0.5) / CGFloat(pendants.count))
             holder.bounds = CGRect(x: 0, y: 0, width: side, height: side + 6)
             holder.layer.position = anchor
-            holder.subviews[0].frame = CGRect(x: side / 2 - 0.65, y: 0, width: 1.3, height: 6 + side * 0.26)
-            holder.subviews[1].frame = CGRect(x: 0, y: 6, width: side, height: side)
         }
     }
 
@@ -347,7 +446,7 @@ final class AorusAIGarland: UIControl {
             cable.addQuadCurve(to: point(t + 0.5), controlPoint: CGPoint(x: (t + 0.25) * bounds.width, y: 6 + depth * 2))
         }
         cable.lineWidth = 1.65
-        (dark ? UIColor(red: 1, green: 0.84, blue: 0.48, alpha: 1) : UIColor(red: 0.72, green: 0.44, blue: 0.18, alpha: 1)).setStroke()
+        cableColor.setStroke()
         cable.stroke()
         let bulbs: [UIColor] = [.systemPink, .systemOrange, .systemMint, .systemTeal, .systemPurple]
         let count = max(8, Int(bounds.width / 24))
