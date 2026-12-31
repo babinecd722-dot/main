@@ -270,6 +270,9 @@ for side: CGFloat in [0, 16, 31.5, 39, 22] { holder.check(side) }
         self.assertIn("1.0 - innerBackgroundTransitionFraction : backgroundBannerAlpha", header)
         self.assertIn("self.backgroundBannerView.layer, alpha: aorusBannerOpacity", header)
         self.assertIn("self.buttonsContainerNode, alpha: backgroundBannerAlpha", header)
+        self.assertIn("let aorusHasPhotoTopFade = aorusOverlayPalette", header)
+        self.assertIn("alpha: aorusHasPhotoTopFade ? 0.0 : 0.75", header)
+        self.assertIn("self.aorusUpdateTopEdgeFade(peer: peer, size: edgeEffectFrame.size", header)
         self.assertIn("self.contentNode.view.subviews.first !== view", player)
         self.assertIn("UIBlurEffect(style: .systemUltraThinMaterialDark)", player)
         self.run_swift("""import Foundation

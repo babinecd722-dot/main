@@ -1937,6 +1937,7 @@ def _patch_avatar_tint_publish(tg: Path) -> None:
             "    // construction. Whatever error the model has left costs a gradient a hundred and eighty\n"
             "    // points tall instead of a step at one line, and only one of those two can be seen.\n"
             "    var aorusHeaderFadeView: AorusProfileHeaderFadeView?\n"
+            "    private var aorusTopEdgeFadeView: AorusProfileTopEdgeFadeView?\n"
             "    private var aorusBannerMask: CAGradientLayer?\n"
             "\n"
             "    private func aorusBlendBanner(size: CGSize, enabled: Bool) {\n"
@@ -1997,6 +1998,30 @@ def _patch_avatar_tint_publish(tg: Path) -> None:
             "        }\n"
             "        transition.updateFrame(view: fadeView, frame: CGRect(origin: CGPoint(), size: size))\n"
             "        fadeView.update(image: image, peerId: peer.id.id._internalGetInt64Value())\n"
+            "    }\n"
+            "\n"
+            "    private func aorusUpdateTopEdgeFade(peer: EnginePeer?, size: CGSize, edgeSize: CGFloat, enabled: Bool, transition: ContainedViewLayoutTransition) {\n"
+            "        guard enabled, let peer, size.width > 0.0, size.height > 0.0,\n"
+            "              let image = AorusGlassProfileTint.pageBackgroundImage(for: peer.id.id._internalGetInt64Value()) else {\n"
+            "            self.aorusTopEdgeFadeView?.removeFromSuperview()\n"
+            "            self.aorusTopEdgeFadeView = nil\n"
+            "            return\n"
+            "        }\n"
+            "        let fadeView: AorusProfileTopEdgeFadeView\n"
+            "        if let current = self.aorusTopEdgeFadeView {\n"
+            "            fadeView = current\n"
+            "        } else {\n"
+            "            fadeView = AorusProfileTopEdgeFadeView(frame: CGRect(origin: CGPoint(), size: size))\n"
+            "            self.aorusTopEdgeFadeView = fadeView\n"
+            "        }\n"
+            "        let edgeView = self.headerEdgeEffectView\n"
+            "        if fadeView.superview !== edgeView {\n"
+            "            edgeView.addSubview(fadeView)\n"
+            "        } else if edgeView.subviews.last !== fadeView {\n"
+            "            edgeView.bringSubviewToFront(fadeView)\n"
+            "        }\n"
+            "        transition.updateFrame(view: fadeView, frame: CGRect(origin: CGPoint(), size: size))\n"
+            "        fadeView.update(image: image, peerId: peer.id.id._internalGetInt64Value(), edgeSize: edgeSize)\n"
             "    }\n"
             "\n"
             "    func aorusPublishAvatarTint(peer: EnginePeer?) {\n",
@@ -7039,7 +7064,9 @@ def _patch_overlay_palette(tg: Path) -> None:
     text = _replace_once(
         text,
         "        self.headerEdgeEffectView.update(content: presentationData.theme.list.plainBackgroundColor, blur: true, rect: edgeEffectFrame, edge: .top, edgeSize: edgeEffectHeight, transition: ComponentTransition(transition))\n",
-        "        self.headerEdgeEffectView.update(content: aorusOverlayPalette ? aorusHeaderPage : presentationData.theme.list.plainBackgroundColor, blur: true, rect: edgeEffectFrame, edge: .top, edgeSize: edgeEffectHeight, transition: ComponentTransition(transition))\n",
+        "        let aorusHasPhotoTopFade = aorusOverlayPalette && peer.flatMap { AorusGlassProfileTint.pageBackgroundImage(for: $0.id.id._internalGetInt64Value()) } != nil\n"
+        "        self.headerEdgeEffectView.update(content: aorusOverlayPalette ? aorusHeaderPage : presentationData.theme.list.plainBackgroundColor, blur: true, alpha: aorusHasPhotoTopFade ? 0.0 : 0.75, rect: edgeEffectFrame, edge: .top, edgeSize: edgeEffectHeight, transition: ComponentTransition(transition))\n"
+        "        self.aorusUpdateTopEdgeFade(peer: peer, size: edgeEffectFrame.size, edgeSize: edgeEffectHeight, enabled: aorusHasPhotoTopFade, transition: transition)\n",
         "overlay palette top fade",
     )
     path.write_text(text, encoding="utf-8")

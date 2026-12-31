@@ -1426,6 +1426,95 @@ public final class AorusProfileHeaderFadeView: UIView {
     }
 }
 
+/// Top navigation edge veil for Interface 2.0 profiles backed by a horizontally-varying photo page.
+///
+/// `EdgeEffectView` defaults to compositing a flat single `UIColor` (`aorusHeaderPage`) at 0.75
+/// alpha over its progressive blur. When the page underneath is `AorusProfilePageImageView` (a
+/// 96x1 blurred avatar row that varies across X) and the expanded avatar scrolls up in front of
+/// `headerEdgeEffectView`, that flat average colour reads as a sharp horizontal brightness step
+/// right along the avatar's bottom edge. Painting the same `AorusProfilePageImageView` through an
+/// identical top-edge alpha gradient keeps both sides of the join equal pixel-for-pixel while
+/// preserving full title legibility over scrolled content and staying in lockstep with pager swipes.
+public final class AorusProfileTopEdgeFadeView: UIView {
+    private var imageView: AorusProfilePageImageView?
+    private let fade = CAGradientLayer()
+    private var edgeSize: CGFloat = 60.0
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+
+        self.isUserInteractionEnabled = false
+        self.layer.allowsGroupOpacity = false
+
+        self.fade.colors = [
+            UIColor(white: 1.0, alpha: 0.75).cgColor,
+            UIColor(white: 1.0, alpha: 0.75).cgColor,
+            UIColor(white: 1.0, alpha: 0.60).cgColor,
+            UIColor(white: 1.0, alpha: 0.36).cgColor,
+            UIColor(white: 1.0, alpha: 0.13).cgColor,
+            UIColor(white: 1.0, alpha: 0.0).cgColor,
+        ]
+        self.fade.startPoint = CGPoint(x: 0.5, y: 0.0)
+        self.fade.endPoint = CGPoint(x: 0.5, y: 1.0)
+        self.layer.mask = self.fade
+    }
+
+    required public init?(coder: NSCoder) {
+        preconditionFailure("AorusProfileTopEdgeFadeView is not built from a coder")
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        self.imageView?.frame = self.bounds
+        self.updateFadeMask()
+    }
+
+    private func updateFadeMask() {
+        let size = self.bounds.size
+        guard size.width > 0.0, size.height > 0.0 else {
+            return
+        }
+        let height = size.height
+        let fadeHeight = min(max(0.0, self.edgeSize), height)
+        let solidEnd = max(0.0, min(1.0, (height - fadeHeight) / height))
+        let span = 1.0 - solidEnd
+        let locations: [NSNumber] = [
+            NSNumber(value: 0.0),
+            NSNumber(value: Double(solidEnd)),
+            NSNumber(value: Double(solidEnd + span * 0.22)),
+            NSNumber(value: Double(solidEnd + span * 0.48)),
+            NSNumber(value: Double(solidEnd + span * 0.74)),
+            NSNumber(value: 1.0),
+        ]
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        self.fade.frame = self.bounds
+        self.fade.locations = locations
+        CATransaction.commit()
+    }
+
+    public func update(image: UIImage?, peerId: Int64, edgeSize: CGFloat) {
+        let imageView: AorusProfilePageImageView
+        if let current = self.imageView, current.peerId == peerId {
+            imageView = current
+        } else {
+            self.imageView?.removeFromSuperview()
+            imageView = AorusProfilePageImageView(peerId: peerId)
+            imageView.frame = self.bounds
+            self.addSubview(imageView)
+            self.imageView = imageView
+        }
+        if imageView.image !== image {
+            imageView.image = image
+        }
+        self.isHidden = image == nil
+        if self.edgeSize != edgeSize || self.fade.bounds.size != self.bounds.size {
+            self.edgeSize = edgeSize
+            self.updateFadeMask()
+        }
+    }
+}
+
 /// The page's row as it is drawn behind a profile: the screen's backdrop, the fade under the
 /// header and the page inside every pane are each one of these, so a photo paged to repaints all
 /// of them the same way at the same moment.
