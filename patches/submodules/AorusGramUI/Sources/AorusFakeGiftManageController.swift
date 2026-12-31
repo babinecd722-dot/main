@@ -11,13 +11,14 @@ import ItemListDatePickerItem
 
 // MARK: - Fake gift management screen
 //
-// Edits one local fake gift: its displayed sender, received date, comment and whether
+// Edits one local fake gift: its displayed sender, received date, wallet, comment and whether
 // it is shown on the profile — plus a Remove action. Everything is local; edits update
 // the AorusFakeGiftsStore entry in place (the original gift media is preserved).
 
 private enum ManageSection: Int32 {
     case sender
     case date
+    case wallet
     case comment
     case visibility
     case delete
@@ -27,6 +28,7 @@ private struct ManageState: Equatable {
     var senderPeerId: Int64
     var senderName: String
     var date: Int32
+    var wallet: String?
     var comment: String
     var showInProfile: Bool
     var displayingDateSelection: Bool
@@ -39,16 +41,22 @@ private final class ManageArguments {
     let toggleDateSelection: () -> Void
     let toggleTimeSelection: () -> Void
     let setDate: (Int32) -> Void
+    let toggleWallet: (Bool) -> Void
+    let setWallet: (String) -> Void
+    let finishWallet: () -> Void
     let setComment: (String) -> Void
     let setShowInProfile: (Bool) -> Void
     let delete: () -> Void
 
-    init(pickSender: @escaping () -> Void, makeAnonymous: @escaping () -> Void, toggleDateSelection: @escaping () -> Void, toggleTimeSelection: @escaping () -> Void, setDate: @escaping (Int32) -> Void, setComment: @escaping (String) -> Void, setShowInProfile: @escaping (Bool) -> Void, delete: @escaping () -> Void) {
+    init(pickSender: @escaping () -> Void, makeAnonymous: @escaping () -> Void, toggleDateSelection: @escaping () -> Void, toggleTimeSelection: @escaping () -> Void, setDate: @escaping (Int32) -> Void, toggleWallet: @escaping (Bool) -> Void, setWallet: @escaping (String) -> Void, finishWallet: @escaping () -> Void, setComment: @escaping (String) -> Void, setShowInProfile: @escaping (Bool) -> Void, delete: @escaping () -> Void) {
         self.pickSender = pickSender
         self.makeAnonymous = makeAnonymous
         self.toggleDateSelection = toggleDateSelection
         self.toggleTimeSelection = toggleTimeSelection
         self.setDate = setDate
+        self.toggleWallet = toggleWallet
+        self.setWallet = setWallet
+        self.finishWallet = finishWallet
         self.setComment = setComment
         self.setShowInProfile = setShowInProfile
         self.delete = delete
@@ -61,6 +69,9 @@ private enum ManageEntry: ItemListNodeEntry {
     case makeAnonymous(PresentationTheme, String, Bool)
     case dateHeader(PresentationTheme, String)
     case date(PresentationTheme, String, Int32, Bool, Bool)
+    case walletSwitch(PresentationTheme, String, Bool)
+    case walletInput(PresentationTheme, String)
+    case walletError(PresentationTheme)
     case commentHeader(PresentationTheme, String)
     case comment(PresentationTheme, String, String)
     case visibility(PresentationTheme, String, Bool)
@@ -72,6 +83,8 @@ private enum ManageEntry: ItemListNodeEntry {
             return ManageSection.sender.rawValue
         case .dateHeader, .date:
             return ManageSection.date.rawValue
+        case .walletSwitch, .walletInput, .walletError:
+            return ManageSection.wallet.rawValue
         case .commentHeader, .comment:
             return ManageSection.comment.rawValue
         case .visibility:
@@ -88,6 +101,9 @@ private enum ManageEntry: ItemListNodeEntry {
         case .makeAnonymous:     return 2
         case .dateHeader:        return 10
         case .date:              return 11
+        case .walletSwitch:      return 12
+        case .walletInput:       return 13
+        case .walletError:       return 14
         case .commentHeader:     return 20
         case .comment:           return 21
         case .visibility:        return 100000
@@ -111,6 +127,12 @@ private enum ManageEntry: ItemListNodeEntry {
             if case let .dateHeader(rt, rs) = rhs { return lt === rt && ls == rs }
         case let .date(lt, ls, ld, ldd, ldt):
             if case let .date(rt, rs, rd, rdd, rdt) = rhs { return lt === rt && ls == rs && ld == rd && ldd == rdd && ldt == rdt }
+        case let .walletSwitch(lt, ls, lv):
+            if case let .walletSwitch(rt, rs, rv) = rhs { return lt === rt && ls == rs && lv == rv }
+        case let .walletInput(lt, lv):
+            if case let .walletInput(rt, rv) = rhs { return lt === rt && lv == rv }
+        case let .walletError(lt):
+            if case let .walletError(rt) = rhs { return lt === rt }
         case let .commentHeader(lt, ls):
             if case let .commentHeader(rt, rs) = rhs { return lt === rt && ls == rs }
         case let .comment(lt, ls, lv):
@@ -136,6 +158,18 @@ private enum ManageEntry: ItemListNodeEntry {
             return ItemListSectionHeaderItem(presentationData: presentationData, text: text, sectionId: section)
         case let .date(_, title, date, displayingDate, displayingTime):
             return ItemListDatePickerItem(presentationData: presentationData, systemStyle: .glass, dateTimeFormat: presentationData.dateTimeFormat, date: date, title: title, displayingDateSelection: displayingDate, displayingTimeSelection: displayingTime, sectionId: section, style: .blocks, toggleDateSelection: { args.toggleDateSelection() }, toggleTimeSelection: { args.toggleTimeSelection() }, updated: { value in args.setDate(value) })
+        case let .walletSwitch(_, title, enabled):
+            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: title, value: enabled, sectionId: section, style: .blocks, updated: args.toggleWallet)
+        case let .walletInput(_, value):
+            return ItemListSingleLineInputItem(
+                presentationData: presentationData, systemStyle: .glass, title: NSAttributedString(string: ""),
+                text: value, placeholder: presentationData.strings.Wallet_Recipient_Placeholder,
+                type: .regular(capitalization: false, autocorrection: false), returnKeyType: .done,
+                clearType: .onFocus, maxLength: 253, sectionId: section, textUpdated: args.setWallet,
+                action: args.finishWallet
+            )
+        case .walletError:
+            return ItemListTextItem(presentationData: presentationData, text: .plain(presentationData.strings.Wallet_Recipient_InvalidAddressText), sectionId: section)
         case let .commentHeader(_, text):
             return ItemListSectionHeaderItem(presentationData: presentationData, text: text, sectionId: section)
         case let .comment(_, placeholder, value):
@@ -161,6 +195,14 @@ private func manageEntries(state: ManageState, theme: PresentationTheme) -> [Man
     entries.append(.dateHeader(theme, aorusL("ДАТА ПОЛУЧЕНИЯ", "DATE RECEIVED")))
     entries.append(.date(theme, aorusL("Дата и время", "Date & time"), state.date, state.displayingDateSelection, state.displayingTimeSelection))
 
+    entries.append(.walletSwitch(theme, aorusL("Владелец в блокчейне", "Blockchain owner"), state.wallet != nil))
+    if let wallet = state.wallet {
+        entries.append(.walletInput(theme, wallet))
+        if !wallet.isEmpty && AorusStoredGift.normalizedWalletOwner(wallet) == nil {
+            entries.append(.walletError(theme))
+        }
+    }
+
     entries.append(.commentHeader(theme, aorusL("ОПИСАНИЕ", "DESCRIPTION")))
     entries.append(.comment(theme, aorusL("Комментарий", "Comment"), state.comment))
 
@@ -178,7 +220,7 @@ public func aorusFakeGiftManageController(context: AccountContext, stored: Aorus
     if initialDate <= 0 {
         initialDate = Int32(Date().timeIntervalSince1970)
     }
-    let initialState = ManageState(senderPeerId: stored.senderPeerId, senderName: "", date: initialDate, comment: stored.comment, showInProfile: stored.showInProfile, displayingDateSelection: false, displayingTimeSelection: false)
+    let initialState = ManageState(senderPeerId: stored.senderPeerId, senderName: "", date: initialDate, wallet: stored.walletOwner, comment: stored.comment, showInProfile: stored.showInProfile, displayingDateSelection: false, displayingTimeSelection: false)
     let statePromise = ValuePromise(initialState, ignoreRepeated: true)
     let stateValue = Atomic(value: initialState)
     let updateState: ((ManageState) -> ManageState) -> Void = { f in
@@ -193,18 +235,28 @@ public func aorusFakeGiftManageController(context: AccountContext, stored: Aorus
     // Persist edits while preserving the gift's pin / worn / pin-order / resale / media
     // state, which this screen does not edit (rebuilding the whole struct from scratch
     // would reset them).
-    var pendingCommentWork: DispatchWorkItem?
-    var commentDirty = false
+    var pendingEditWork: DispatchWorkItem?
+    var editsDirty = false
 
     let persist: () -> Void = {
-        pendingCommentWork?.cancel()
-        pendingCommentWork = nil
-        commentDirty = false
+        pendingEditWork?.cancel()
+        pendingEditWork = nil
+        editsDirty = false
         let current = stateValue.with { $0 }
         // Start from the freshest stored copy so collection membership changed natively
         // (from the profile's collection tabs) while this screen is open is preserved —
-        // this screen only edits sender / date / comment / visibility.
-        var updated = AorusFakeGiftsStore.ownProfileGifts().first(where: { $0.instanceId == giftInstanceId }) ?? stored
+        // never revive a gift removed or transferred while editing.
+        guard var updated = AorusFakeGiftsStore.ownProfileGifts().first(where: { $0.instanceId == giftInstanceId }) else { return }
+        if let draft = current.wallet {
+            // Keep the last valid value during incomplete edits, including on back.
+            if draft.isEmpty {
+                updated.walletOwner = ""
+            } else if let wallet = AorusStoredGift.normalizedWalletOwner(draft) {
+                updated.walletOwner = wallet
+            }
+        } else {
+            updated.walletOwner = nil
+        }
         updated.senderPeerId = current.senderPeerId
         updated.date = current.date
         updated.comment = current.comment
@@ -213,13 +265,13 @@ public func aorusFakeGiftManageController(context: AccountContext, stored: Aorus
         onChanged()
     }
 
-    let scheduleCommentPersist: () -> Void = {
-        commentDirty = true
-        pendingCommentWork?.cancel()
+    let schedulePersist: () -> Void = {
+        editsDirty = true
+        pendingEditWork?.cancel()
         let work = DispatchWorkItem {
             persist()
         }
-        pendingCommentWork = work
+        pendingEditWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
 
@@ -299,13 +351,44 @@ public func aorusFakeGiftManageController(context: AccountContext, stored: Aorus
             }
             persist()
         },
+        toggleWallet: { enabled in
+            weakController?.view.endEditing(true)
+            updateState { current in
+                var next = current
+                next.wallet = enabled ? (current.wallet ?? "") : nil
+                return next
+            }
+            persist()
+        },
+        setWallet: { value in
+            guard stateValue.with({ $0.wallet != nil }) else { return }
+            updateState { current in
+                var next = current
+                next.wallet = value
+                return next
+            }
+            if value.isEmpty || AorusStoredGift.normalizedWalletOwner(value) != nil {
+                schedulePersist()
+            }
+        },
+        finishWallet: {
+            updateState { current in
+                var next = current
+                if let draft = current.wallet, let normalized = AorusStoredGift.normalizedWalletOwner(draft) {
+                    next.wallet = normalized
+                }
+                return next
+            }
+            if editsDirty { persist() }
+            weakController?.view.endEditing(true)
+        },
         setComment: { value in
             updateState { current in
                 var next = current
                 next.comment = value
                 return next
             }
-            scheduleCommentPersist()
+            schedulePersist()
         },
         setShowInProfile: { value in
             updateState { current in
@@ -316,9 +399,9 @@ public func aorusFakeGiftManageController(context: AccountContext, stored: Aorus
             persist()
         },
         delete: {
-            pendingCommentWork?.cancel()
-            pendingCommentWork = nil
-            commentDirty = false
+            pendingEditWork?.cancel()
+            pendingEditWork = nil
+            editsDirty = false
             AorusFakeGiftsStore.remove(instanceId: giftInstanceId)
             onChanged()
             if let navigationController = weakController?.navigationController as? NavigationController {
@@ -349,9 +432,9 @@ public func aorusFakeGiftManageController(context: AccountContext, stored: Aorus
             return (controllerState, (listState, arguments))
         }
         |> afterDisposed {
-            if commentDirty {
+            if editsDirty {
                 DispatchQueue.main.async {
-                    if commentDirty {
+                    if editsDirty {
                         persist()
                     }
                 }

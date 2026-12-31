@@ -11439,6 +11439,8 @@ public struct AorusStoredGift: Codable, Equatable {
     public var collectionIds: [Int32]   // ids of the user's gift collections this fake gift belongs to
     public var collectionOrders: [String: Int32] // stable local order inside each collection
     public var displayPositions: [String: Int] = [:] // positions in the combined local and server list
+    // Display only. Never change StarGift.owner, the transaction data or export status.
+    public var walletOwner: String? = nil // nil = disabled, empty = waiting for input
 
     public init(giftData: Data, instanceId: Int64 = Int64.random(in: 1 ... Int64.max), referencePeerId: Int64 = 0, purchasedLocally: Bool = false, convertedLocally: Bool = false, ownerPeerId: Int64 = 0, senderPeerId: Int64, date: Int32, comment: String, commentEntities: [MessageTextEntity] = [], showInProfile: Bool, pinnedToTop: Bool = false, worn: Bool = false, pinnedOrder: Int32 = 0, resellStars: Int64 = 0, resellCurrency: Int32 = 0, collectionIds: [Int32] = [], collectionOrders: [String: Int32] = [:]) {
         self.giftData = giftData
@@ -11462,7 +11464,7 @@ public struct AorusStoredGift: Codable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case giftData, instanceId, referencePeerId, purchasedLocally, convertedLocally, ownerPeerId, senderPeerId, date, comment, commentEntities, showInProfile, pinnedToTop, worn, pinnedOrder, resellStars, resellCurrency, collectionIds, collectionOrders, displayPositions
+        case giftData, instanceId, referencePeerId, purchasedLocally, convertedLocally, ownerPeerId, senderPeerId, date, comment, commentEntities, showInProfile, pinnedToTop, worn, pinnedOrder, resellStars, resellCurrency, collectionIds, collectionOrders, displayPositions, walletOwner
     }
 
     // Tolerant decode so gifts stored before pinnedToTop/worn/pinnedOrder/resellStars/collectionIds existed still load.
@@ -11487,6 +11489,43 @@ public struct AorusStoredGift: Codable, Equatable {
         self.collectionIds = try c.decodeIfPresent([Int32].self, forKey: .collectionIds) ?? []
         self.collectionOrders = try c.decodeIfPresent([String: Int32].self, forKey: .collectionOrders) ?? [:]
         self.displayPositions = try c.decodeIfPresent([String: Int].self, forKey: .displayPositions) ?? [:]
+        if let value = try? c.decode(String.self, forKey: .walletOwner) {
+            self.walletOwner = value.isEmpty ? "" : Self.normalizedWalletOwner(value)
+        }
+    }
+
+    // Offline syntax checks only. TON DNS names, raw accounts and user-friendly
+    // addresses (standard or URL-safe base64 with a CRC16-XMODEM checksum).
+    public static func normalizedWalletOwner(_ input: String) -> String? {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, value.utf8.count <= 253, value.utf8.allSatisfy({ $0 < 128 }) else { return nil }
+        if value.lowercased().hasSuffix(".ton") {
+            let domain = value.lowercased()
+            for label in domain.split(separator: ".", omittingEmptySubsequences: false) {
+                guard !label.isEmpty, label.utf8.count <= 63, label.first != "-", label.last != "-",
+                      label.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else { return nil }
+            }
+            return domain
+        }
+        if let colon = value.firstIndex(of: ":") {
+            let chain = value[..<colon]
+            let account = value[value.index(after: colon)...]
+            guard chain == "0" || chain == "-1", account.count == 64, account.allSatisfy({ $0.isHexDigit }) else { return nil }
+            return value
+        }
+        guard value.utf8.count == 48 else { return nil }
+        let base64 = value.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        guard let data = Data(base64Encoded: base64), data.count == 36,
+              data[0] == 0x11 || data[0] == 0x51, data[1] == 0 || data[1] == 0xff else { return nil }
+        var crc: UInt16 = 0
+        for byte in data.prefix(34) {
+            crc ^= UInt16(byte) << 8
+            for _ in 0 ..< 8 {
+                crc = crc & 0x8000 == 0 ? crc << 1 : (crc << 1) ^ 0x1021
+            }
+        }
+        guard crc == (UInt16(data[34]) << 8 | UInt16(data[35])) else { return nil }
+        return value
     }
 
     public var gift: StarGift? {
@@ -11805,6 +11844,14 @@ public enum AorusFakeGiftsStore {
         default:
             return nil
         }
+    }
+
+    public static func displayedWalletOwner(for gift: StarGift, reference: StarGiftReference?, accountPeerId: PeerId) -> String? {
+        guard isEnabled, let reference, let stored = stored(reference: reference),
+              !stored.convertedLocally, let wallet = stored.walletOwner, !wallet.isEmpty,
+              stored.referencePeerId == 0 || stored.referencePeerId == accountPeerId.toInt64(),
+              profileOrderReference(stored) == reference, stored.key == key(for: gift) else { return nil }
+        return wallet
     }
 
     public static func contains(reference: StarGiftReference) -> Bool {
@@ -13845,6 +13892,38 @@ def _patch_gifts_list_tap_identity(gl: Path) -> None:
     print("FakeGifts: GiftsListView opens a tapped gift by its identity")
 
 
+def patch_local_wallet_owner(text: str) -> str:
+    """Share Telegram's copyable address row, without marking a local gift exported."""
+    if "AorusFakeGiftsStore.displayedWalletOwner(" in text:
+        return text
+    anchor = """                if !soldOut {
+                    if let uniqueGift {
+                        switch uniqueGift.owner {"""
+    row = '                            tableItems.append(.init(\n                                id: "address_owner",'
+    if text.count(anchor) != 1 or text.count(row) != 1:
+        raise RuntimeError("FakeGifts: native owner table changed")
+    start = text.index(row)
+    end = text.index("                        default:", start)
+    native = text[start:end]
+    if "state?.copyAddress(address)" not in native or "exported =" in native:
+        raise RuntimeError("FakeGifts: native TON address action changed")
+    text = text[:start] + "                            aorusAppendWalletOwner(address)\n" + text[end:]
+    return text.replace(anchor, """                if !soldOut {
+                    func aorusAppendWalletOwner(_ address: String) {
+""" + "".join(line[4:] for line in native.splitlines(keepends=True)) + """                    }
+                    let aorusWalletOwner: String?
+                    if case let .profileGift(profileId, profileItem) = subject, profileId == component.context.account.peerId {
+                        aorusWalletOwner = AorusFakeGiftsStore.displayedWalletOwner(for: profileItem.gift, reference: profileItem.reference, accountPeerId: profileId)
+                    } else {
+                        aorusWalletOwner = nil
+                    }
+                    if let address = aorusWalletOwner {
+                        aorusAppendWalletOwner(address)
+                    }
+                    if let uniqueGift {
+                        switch (aorusWalletOwner == nil ? uniqueGift.owner : nil) {""", 1)
+
+
 def patch_fake_gifts(tg: Path) -> None:
     """Local "fake gifts" pinned to the user's own profile.
 
@@ -13874,6 +13953,7 @@ def patch_fake_gifts(tg: Path) -> None:
     if gv.is_file():
         t = gv.read_text(encoding="utf-8")
         if "AorusFakeGiftsStore.addGift" in t:
+            gv.write_text(patch_local_wallet_owner(t), encoding="utf-8")
             print("FakeGifts: GiftViewScreen already patched")
         else:
             # 2a) Pin/Unpin — injected BEFORE the native Copy Link item so it appears
@@ -14005,7 +14085,7 @@ def patch_fake_gifts(tg: Path) -> None:
                 print("FakeGifts: WARNING GiftViewScreen native pin anchor not found")
 
             if ok:
-                gv.write_text(t, encoding="utf-8")
+                gv.write_text(patch_local_wallet_owner(t), encoding="utf-8")
                 print("FakeGifts: patched GiftViewScreen (Pin/Unpin/Transfer + Add to Profile)")
     else:
         print("FakeGifts: GiftViewScreen.swift not found — skip menu item")

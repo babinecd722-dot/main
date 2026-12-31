@@ -237,7 +237,9 @@ private final class FlagView: UIView {
         case vStripes([UInt32], [CGFloat]? = nil)
         case nordic(bg: UInt32, cross: UInt32, border: UInt32? = nil)
         case centeredCross(bg: UInt32, cross: UInt32, swiss: Bool = false)
-        case saltire(bg: UInt32, cross: UInt32)
+        case jamaica
+        case caribbean(stripe: UInt32, triangle: UInt32)
+        case syria
         case unionJack
         case usa
         case disc(bg: UInt32, circle: UInt32, offsetX: CGFloat = 0.5)
@@ -259,7 +261,7 @@ private final class FlagView: UIView {
         case portugal
         case panStripe(hoist: UInt32, top: UInt32, mid: UInt32, bottom: UInt32)
         case australia(stars: UInt32)
-        case qatar(bg: UInt32)
+        case serrated(bg: UInt32, teeth: Int)
     }
 
     private let recipe: Recipe?
@@ -334,9 +336,9 @@ private final class FlagView: UIView {
         case "CL": return .chile
         case "CR": return .hStripes([0x002B7F, 0xFFFFFF, 0xCE1126, 0xFFFFFF, 0x002B7F], [0.16, 0.16, 0.36, 0.16, 0.16])
         case "BO": return .hStripes([0xD52B1E, 0xF9E300, 0x007934])
-        case "CU": return .triangleHoist(triangle: 0xCF142B, top: 0x002A8F, bottom: 0x002A8F, mid: 0xFFFFFF)
-        case "PR": return .triangleHoist(triangle: 0x0050F0, top: 0xED0000, bottom: 0xED0000, mid: 0xFFFFFF)
-        case "JM": return .saltire(bg: 0x009B3A, cross: 0xFED100)
+        case "CU": return .caribbean(stripe: 0x002A8F, triangle: 0xCF142B)
+        case "PR": return .caribbean(stripe: 0xED0000, triangle: 0x0050F0)
+        case "JM": return .jamaica
         // Asia-Pacific & MENA
         case "JP": return .disc(bg: 0xFFFFFF, circle: 0xBC002D)
         case "BD": return .disc(bg: 0x006A4E, circle: 0xF42A41, offsetX: 0.45)
@@ -357,9 +359,10 @@ private final class FlagView: UIView {
         case "JO", "PS": return .triangleHoist(triangle: 0xCE1126, top: 0x121212, bottom: 0x007A3D, mid: 0xFFFFFF)
         case "SD": return .triangleHoist(triangle: 0x007229, top: 0xD21034, bottom: 0x121212, mid: 0xFFFFFF)
         case "IL": return .israel
-        case "QA": return .qatar(bg: 0x8D1B3D)
-        case "BH": return .qatar(bg: 0xCE1126)
-        case "EG", "YE", "SY", "IQ": return .hStripes([0xCE1126, 0xFFFFFF, 0x121212])
+        case "QA": return .serrated(bg: 0x8D1B3D, teeth: 9)
+        case "BH": return .serrated(bg: 0xCE1126, teeth: 5)
+        case "SY": return .syria
+        case "EG", "YE", "IQ": return .hStripes([0xCE1126, 0xFFFFFF, 0x121212])
         case "TN": return .crescentStar(bg: 0xE70013, fg: 0xFFFFFF)
         case "AU": return .australia(stars: 0xFFFFFF)
         case "NZ": return .australia(stars: 0xCC142B)
@@ -517,9 +520,36 @@ private final class FlagView: UIView {
                 fill(cross, CGRect(x: 0, y: (h - thick) * 0.5, width: w, height: thick))
                 fill(cross, CGRect(x: (w - thick) * 0.5, y: 0, width: thick, height: h))
             }
-        case let .saltire(bg, cross):
-            fill(bg, drawRect)
-            ctx.setStrokeColor(Self.color(cross).cgColor)
+        case .syria:
+            fill(0x007A3D, drawRect)
+            fill(0xFFFFFF, CGRect(x: 0, y: h / 3, width: w, height: h / 3 + 0.5))
+            fill(0x121212, CGRect(x: 0, y: h * 2 / 3, width: w, height: h / 3))
+            for index in 1...3 {
+                fillStar(cx: w * CGFloat(index) / 4, cy: h * 0.5, radius: h * 0.13, rgb: 0xCE1126)
+            }
+        case let .caribbean(stripe, triangle):
+            fill(stripe, drawRect)
+            for index in [1, 3] {
+                fill(0xFFFFFF, CGRect(x: 0, y: h * CGFloat(index) / 5, width: w, height: h / 5))
+            }
+            ctx.setFillColor(Self.color(triangle).cgColor)
+            ctx.beginPath()
+            ctx.move(to: .zero)
+            ctx.addLine(to: CGPoint(x: w * 0.54, y: h * 0.5))
+            ctx.addLine(to: CGPoint(x: 0, y: h))
+            ctx.fillPath()
+            fillStar(cx: w * 0.18, cy: h * 0.5, radius: h * 0.16, rgb: 0xFFFFFF)
+        case .jamaica:
+            fill(0x009B3A, drawRect)
+            ctx.setFillColor(Self.color(0x121212).cgColor)
+            for side in [CGFloat.zero, w] {
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: side, y: 0))
+                ctx.addLine(to: CGPoint(x: w * 0.5, y: h * 0.5))
+                ctx.addLine(to: CGPoint(x: side, y: h))
+                ctx.fillPath()
+            }
+            ctx.setStrokeColor(Self.color(0xFED100).cgColor)
             ctx.setLineWidth(h * 0.20)
             ctx.move(to: CGPoint(x: 0, y: 0)); ctx.addLine(to: CGPoint(x: w, y: h))
             ctx.move(to: CGPoint(x: w, y: 0)); ctx.addLine(to: CGPoint(x: 0, y: h))
@@ -732,9 +762,19 @@ private final class FlagView: UIView {
             fillStar(cx: w * 0.74, cy: h * 0.30, radius: h * 0.11, rgb: stars)
             fillStar(cx: w * 0.82, cy: h * 0.62, radius: h * 0.10, rgb: stars)
             fillStar(cx: w * 0.64, cy: h * 0.74, radius: h * 0.10, rgb: stars)
-        case let .qatar(bg):
+        case let .serrated(bg, teeth):
             fill(bg, drawRect)
-            fill(0xFFFFFF, CGRect(x: 0, y: 0, width: w * 0.32, height: h))
+            ctx.setFillColor(UIColor.white.cgColor)
+            ctx.beginPath()
+            ctx.move(to: .zero)
+            ctx.addLine(to: CGPoint(x: w * 0.28, y: 0))
+            let pitch = h / CGFloat(teeth)
+            for index in 0 ..< teeth {
+                ctx.addLine(to: CGPoint(x: w * 0.41, y: (CGFloat(index) + 0.5) * pitch))
+                ctx.addLine(to: CGPoint(x: w * 0.28, y: CGFloat(index + 1) * pitch))
+            }
+            ctx.addLine(to: CGPoint(x: 0, y: h))
+            ctx.fillPath()
         }
     }
 }

@@ -31,6 +31,7 @@ def gift_source(tg):
         'public static func localProfileReferences(', 'public static var hasPinnedProfileGifts:',
         'public static func mergeProfileGifts(', 'private static func mergeOrderedGifts(',
         'public static func updateCollectionOrder(', 'public static func stored(reference:',
+        'public static func displayedWalletOwner(',
         'public static func setProfileVisibility(reference:', 'public static func removeFromCollection(reference:'))
     grid = (tg / 'submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift').read_text()
     reorder = '\n'.join(block(grid, marker) for marker in (
@@ -227,6 +228,44 @@ let serverOneRef = serverOne.reference!, serverTwoRef = serverTwo.reference!
 let server = [serverOne, serverTwo]
 let localRecords = [localOne, localTwo, legacy, duplicatePurchase, foreign]
 let Store = AorusFakeGiftsStore.self
+let friendly = "EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM9c"
+let raw = "0:" + String(repeating: "ab", count: 32)
+let normalize = AorusStoredGift.normalizedWalletOwner
+for address in [friendly, "UQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJKZ", raw, "-1:" + raw.dropFirst(2), "wallet-1.ton"] {
+    expect(normalize(address) == address, "valid wallet format")
+}
+expect(normalize("  Gift.ONE.TON  ") == "gift.one.ton", "trim and canonicalize TON DNS")
+for invalid in ["", ".ton", "one..ton", "one.ton.", "a b.ton", "-a.ton", "b-.ton", "a.ton.com", "https://a.ton",
+                "example.тоn", String(repeating: "x", count: 64) + ".ton", String(raw.dropLast()), raw + "0",
+                "0:" + String(repeating: "x", count: 64), String(friendly.dropLast()) + "A"] {
+    expect(normalize(invalid) == nil, "invalid wallet rejected")
+}
+let oldGift = try JSONDecoder().decode(AorusStoredGift.self, from: JSONEncoder().encode(localOne))
+expect(oldGift.walletOwner == nil, "legacy gift does not override its owner")
+var decorated = localOne
+decorated.walletOwner = friendly
+let restored = try JSONDecoder().decode(AorusStoredGift.self, from: JSONEncoder().encode(decorated))
+expect(restored == decorated && restored.giftData == localOne.giftData, "local wallet preserves native ownership and metadata")
+var regular = duplicatePurchase
+regular.walletOwner = "gift.ton"
+Store.values = [restored, regular, legacy]
+let displayOwner = Store.displayedWalletOwner
+expect(displayOwner(unique, localOneRef, sender) == friendly, "collectible wallet")
+expect(displayOwner(generic, duplicateRef, sender) == "gift.ton", "regular wallet")
+expect(displayOwner(generic, legacyRef, sender) == nil, "identical gift has no wallet")
+expect(displayOwner(generic, .peer(peerId: PeerId(2), id: regular.instanceId), sender) == nil, "reference peer must match")
+expect(displayOwner(unique, nil, sender) == nil && displayOwner(unique, localOneRef, PeerId(2)) == nil, "no wallet on unrelated account or missing reference")
+expect(displayOwner(listed, localOneRef, sender) == nil && displayOwner(generic, serverOneRef, sender) == nil, "unrelated gift untouched")
+Store.isEnabled = false
+expect(displayOwner(unique, localOneRef, sender) == nil, "disabled feature")
+Store.isEnabled = true
+Store.values[0].convertedLocally = true
+expect(displayOwner(unique, localOneRef, sender) == nil, "converted collectible")
+for draft in ["", "damaged", nil] {
+    decorated.walletOwner = draft
+    Store.values = [try JSONDecoder().decode(AorusStoredGift.self, from: JSONEncoder().encode(decorated))]
+    expect(displayOwner(unique, localOneRef, sender) == nil, "empty, malformed or disabled owner falls back to native row")
+}
 Store.values = localRecords
 expect(Store.hasPinnedProfileGifts, "local-only pins enable the native reorder menu")
 let baseline = Store.mergeProfileGifts(local: [wrapped(localOne), wrapped(localTwo), wrapped(legacy)], server: server)

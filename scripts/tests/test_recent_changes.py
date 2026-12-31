@@ -8,7 +8,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
-from aorus_branding import _AORUS_PROXY_SNIPPET, patch_block_ads
+from aorus_branding import _AORUS_PROXY_SNIPPET, patch_block_ads, patch_local_wallet_owner
 from telegram13_list_check import block
 
 
@@ -103,6 +103,60 @@ for code in ATunnelDestination.regions {
     let fromCountry = ATunnelDestination(server(code, nil))
     precondition(fromID.code == code && fromID.code == fromCountry.code, code)
     precondition(fromID.name == fromCountry.name && !fromID.name.isEmpty, code)
+}
+""")
+
+    def test_atunnel_flag_recipes(self):
+        source = (ROOT / "patches/submodules/AorusGramUI/Sources/ATunnelStatusViewController.swift").read_text()
+        self.run_swift("""import Foundation
+private enum Flags {
+""" + block(source, "private enum Recipe {") + "\n" + block(source, "private static func recipe(for code:") + """
+    static func check() {
+        guard case .vStripes([0x002494, 0xFFFFFF, 0xED2938], _)? = recipe(for: "FR"),
+              case .jamaica? = recipe(for: "JM"),
+              case .caribbean(0x002A8F, 0xCF142B)? = recipe(for: "CU"),
+              case .caribbean(0xED0000, 0x0050F0)? = recipe(for: "PR"),
+              case .syria? = recipe(for: "SY"),
+              case .serrated(_, 9)? = recipe(for: "QA"),
+              case .serrated(_, 5)? = recipe(for: "BH"),
+              recipe(for: "ZZ") == nil else { fatalError("wrong flag") }
+    }
+}
+Flags.check()
+""")
+
+    def test_local_wallet_editor(self):
+        editor = (ROOT / "patches/submodules/AorusGramUI/Sources/AorusFakeGiftManageController.swift").read_text()
+        store = Path("telegram-ios/submodules/TelegramCore/Sources/AorusFakeGiftsStore.swift")
+        if not store.exists():
+            self.skipTest("requires prepared Telegram sources")
+        view = Path("telegram-ios/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewScreen.swift").read_text()
+        self.assertEqual(patch_local_wallet_owner(view), view)
+        self.assertEqual(view.count('id: "address_owner"'), 1)
+        self.assertNotIn("exported =", block(view, "func aorusAppendWalletOwner("))
+        self.assertIn("state?.copyAddress(address)", block(view, "func aorusAppendWalletOwner("))
+        entries = block(editor, "private enum ManageEntry:").split("    func item(")[0] + "}"
+        self.run_swift("""import Foundation
+final class PresentationTheme {}
+typealias ItemListSectionId = Int32
+protocol ItemListNodeEntry: Comparable {}
+func aorusL(_ ru: String, _ en: String) -> String { en }
+enum AorusStoredGift {
+""" + block(store.read_text(), "public static func normalizedWalletOwner(") + """
+}
+""" + "\n".join([block(editor, "private enum ManageSection:"), block(editor, "private struct ManageState:"),
+                 entries, block(editor, "private func manageEntries(")]) + """
+private let theme = PresentationTheme()
+private var state = ManageState(senderPeerId: 0, senderName: "", date: 1, wallet: nil, comment: "", showInProfile: true,
+                                displayingDateSelection: false, displayingTimeSelection: false)
+for value: String? in [nil, "", "one.ton", "bad", nil] {
+    state.wallet = value
+    let rows = manageEntries(state: state, theme: theme)
+    let ids = rows.map { $0.stableId }
+    precondition(ids == ids.sorted() && Set(ids).count == rows.count)
+    precondition(ids.firstIndex(of: 11)! < ids.firstIndex(of: 12)! && ids.firstIndex(of: 12)! < ids.firstIndex(of: 20)!)
+    precondition(ids.contains(13) == (value != nil) && ids.contains(14) == (value == "bad"))
+    precondition(rows == manageEntries(state: state, theme: theme))
 }
 """)
 

@@ -880,6 +880,13 @@ def main() -> None:
             / "GiftViewScreen.swift"
         )
         fake_gift_view_text = fake_gift_view.read_text(encoding="utf-8") if fake_gift_view.is_file() else ""
+        if not all(token in fake_gift_view_text for token in (
+            "if case let .profileGift(profileId, profileItem) = subject, profileId == component.context.account.peerId",
+            "AorusFakeGiftsStore.displayedWalletOwner(for: profileItem.gift, reference: profileItem.reference",
+            "switch (aorusWalletOwner == nil ? uniqueGift.owner : nil)",
+            "state?.copyAddress(address)",
+        )) or fake_gift_view_text.count("aorusAppendWalletOwner(address)") != 2:
+            err.append("FakeGifts: missing scoped, native copyable TON owner row")
         # Opened from the profile, a local Pin goes through the profile's own toggle; opened from
         # anywhere else it goes through aorusPinLocalGift, which keeps the same limit and the same
         # replacement sheet. Neither may pin straight into the store.

@@ -53,6 +53,7 @@ enum AorusL10nTable {
     ]
 
     private static let it: [String: String] = [
+        "Blockchain owner": "Proprietario sulla blockchain",
         "Password": "Password",
         "Check the password.": "Controlla la password.",
         "Legacy backups restore appearance only.": "I vecchi backup ripristinano solo l’aspetto.",
@@ -1328,6 +1329,7 @@ enum AorusL10nTable {
     ]
 
     private static let pl: [String: String] = [
+        "Blockchain owner": "Właściciel w blockchainie",
         "Password": "Hasło",
         "Check the password.": "Sprawdź hasło.",
         "Legacy backups restore appearance only.": "Starsze kopie przywracają tylko wygląd.",
@@ -2603,6 +2605,7 @@ enum AorusL10nTable {
     ]
 
     private static let nl: [String: String] = [
+        "Blockchain owner": "Eigenaar op de blockchain",
         "Password": "Wachtwoord",
         "Check the password.": "Controleer het wachtwoord.",
         "Legacy backups restore appearance only.": "Oude back-ups herstellen alleen de weergave.",
@@ -3878,6 +3881,7 @@ enum AorusL10nTable {
     ]
 
     private static let ca: [String: String] = [
+        "Blockchain owner": "Propietari a la cadena de blocs",
         "Password": "Contrasenya",
         "Check the password.": "Comprova la contrasenya.",
         "Legacy backups restore appearance only.": "Les còpies antigues només restauren l’aspecte.",
@@ -5153,6 +5157,7 @@ enum AorusL10nTable {
     ]
 
     private static let id: [String: String] = [
+        "Blockchain owner": "Pemilik di blockchain",
         "Password": "Kata sandi",
         "Check the password.": "Periksa kata sandi.",
         "Legacy backups restore appearance only.": "Cadangan lama hanya memulihkan tampilan.",
@@ -6428,6 +6433,7 @@ enum AorusL10nTable {
     ]
 
     private static let ms: [String: String] = [
+        "Blockchain owner": "Pemilik di rantaian blok",
         "Password": "Kata laluan",
         "Check the password.": "Semak kata laluan.",
         "Legacy backups restore appearance only.": "Sandaran lama hanya memulihkan rupa.",
@@ -7703,6 +7709,7 @@ enum AorusL10nTable {
     ]
 
     private static let be: [String: String] = [
+        "Blockchain owner": "Уладальнік у блокчэйне",
         "Password": "Пароль",
         "Check the password.": "Праверце пароль.",
         "Legacy backups restore appearance only.": "Старыя копіі аднаўляюць толькі афармленне.",
@@ -8978,6 +8985,7 @@ enum AorusL10nTable {
     ]
 
     private static let uz: [String: String] = [
+        "Blockchain owner": "Blokcheyndagi egasi",
         "Password": "Parol",
         "Check the password.": "Parolni tekshiring.",
         "Legacy backups restore appearance only.": "Eski nusxalar faqat ko‘rinishni tiklaydi.",
@@ -10253,6 +10261,7 @@ enum AorusL10nTable {
     ]
 
     private static let ko: [String: String] = [
+        "Blockchain owner": "블록체인 소유자",
         "Password": "암호",
         "Check the password.": "암호를 확인하세요.",
         "Legacy backups restore appearance only.": "이전 백업은 외관만 복원합니다.",
@@ -11528,6 +11537,7 @@ enum AorusL10nTable {
     ]
 
     private static let ar: [String: String] = [
+        "Blockchain owner": "المالك على البلوك تشين",
         "Password": "كلمة المرور",
         "Check the password.": "تحقق من كلمة المرور.",
         "Legacy backups restore appearance only.": "النسخ القديمة تستعيد المظهر فقط.",
@@ -12803,6 +12813,7 @@ enum AorusL10nTable {
     ]
 
     private static let fa: [String: String] = [
+        "Blockchain owner": "مالک در بلاک‌چین",
         "Password": "گذرواژه",
         "Check the password.": "گذرواژه را بررسی کنید.",
         "Legacy backups restore appearance only.": "نسخه‌های قدیمی فقط ظاهر را بازیابی می‌کنند.",
@@ -14078,6 +14089,7 @@ enum AorusL10nTable {
     ]
 
     private static let kk: [String: String] = [
+        "Blockchain owner": "Блокчейндегі иесі",
         "Password": "Құпиясөз",
         "Check the password.": "Құпиясөзді тексеріңіз.",
         "Legacy backups restore appearance only.": "Ескі көшірмелер тек безендіруді қалпына келтіреді.",
@@ -15353,6 +15365,7 @@ enum AorusL10nTable {
     ]
 
     private static let zhHans: [String: String] = [
+        "Blockchain owner": "链上所有者",
         "Password": "密码",
         "Check the password.": "请检查密码。",
         "Legacy backups restore appearance only.": "旧备份只能恢复外观设置。",
@@ -16629,6 +16642,7 @@ enum AorusL10nTable {
 
 
     private static let zhHant: [String: String] = [
+        "Blockchain owner": "鏈上擁有者",
         "Password": "密碼",
         "Check the password.": "請檢查密碼。",
         "Legacy backups restore appearance only.": "舊備份只能還原外觀設定。",
@@ -17904,6 +17918,7 @@ enum AorusL10nTable {
     ]
 
     private static let ja: [String: String] = [
+        "Blockchain owner": "ブロックチェーン上の所有者",
         "Password": "パスワード",
         "Check the password.": "パスワードを確認してください。",
         "Legacy backups restore appearance only.": "旧形式のバックアップは外観のみ復元します。",
@@ -19179,6 +19194,7 @@ enum AorusL10nTable {
     ]
 
     private static let fi: [String: String] = [
+        "Blockchain owner": "Omistaja lohkoketjussa",
         "Password": "Salasana",
         "Check the password.": "Tarkista salasana.",
         "Legacy backups restore appearance only.": "Vanhat varmuuskopiot palauttavat vain ulkoasun.",
@@ -20454,6 +20470,7 @@ enum AorusL10nTable {
     ]
 
     private static let he: [String: String] = [
+        "Blockchain owner": "בעלים בבלוקצ׳יין",
         "Password": "סיסמה",
         "Check the password.": "יש לבדוק את הסיסמה.",
         "Legacy backups restore appearance only.": "גיבויים ישנים משחזרים את המראה בלבד.",
@@ -21729,6 +21746,7 @@ enum AorusL10nTable {
     ]
 
     private static let hr: [String: String] = [
+        "Blockchain owner": "Vlasnik na blockchainu",
         "Password": "Lozinka",
         "Check the password.": "Provjerite lozinku.",
         "Legacy backups restore appearance only.": "Stare kopije vraćaju samo izgled.",
@@ -23004,6 +23022,7 @@ enum AorusL10nTable {
     ]
 
     private static let sr: [String: String] = [
+        "Blockchain owner": "Власник на блокчејну",
         "Password": "Лозинка",
         "Check the password.": "Проверите лозинку.",
         "Legacy backups restore appearance only.": "Старе копије враћају само изглед.",
@@ -24279,6 +24298,7 @@ enum AorusL10nTable {
     ]
 
     private static let cs: [String: String] = [
+        "Blockchain owner": "Vlastník v blockchainu",
         "Password": "Heslo",
         "Check the password.": "Zkontrolujte heslo.",
         "Legacy backups restore appearance only.": "Starší zálohy obnoví pouze vzhled.",
@@ -25554,6 +25574,7 @@ enum AorusL10nTable {
     ]
 
     private static let sk: [String: String] = [
+        "Blockchain owner": "Vlastník v blockchaine",
         "Password": "Heslo",
         "Check the password.": "Skontrolujte heslo.",
         "Legacy backups restore appearance only.": "Staršie zálohy obnovia iba vzhľad.",
@@ -26829,6 +26850,7 @@ enum AorusL10nTable {
     ]
 
     private static let ro: [String: String] = [
+        "Blockchain owner": "Proprietar pe blockchain",
         "Password": "Parolă",
         "Check the password.": "Verifică parola.",
         "Legacy backups restore appearance only.": "Copiile vechi restabilesc doar aspectul.",
@@ -28104,6 +28126,7 @@ enum AorusL10nTable {
     ]
 
     private static let hu: [String: String] = [
+        "Blockchain owner": "Tulajdonos a blokkláncon",
         "Password": "Jelszó",
         "Check the password.": "Ellenőrizd a jelszót.",
         "Legacy backups restore appearance only.": "A régi mentések csak a megjelenést állítják vissza.",
@@ -29379,6 +29402,7 @@ enum AorusL10nTable {
     ]
 
     private static let nb: [String: String] = [
+        "Blockchain owner": "Eier på blokkjeden",
         "Password": "Passord",
         "Check the password.": "Sjekk passordet.",
         "Legacy backups restore appearance only.": "Eldre sikkerhetskopier gjenoppretter bare utseendet.",
@@ -30654,6 +30678,7 @@ enum AorusL10nTable {
     ]
 
     private static let sv: [String: String] = [
+        "Blockchain owner": "Ägare i blockkedjan",
         "Password": "Lösenord",
         "Check the password.": "Kontrollera lösenordet.",
         "Legacy backups restore appearance only.": "Äldre säkerhetskopior återställer bara utseendet.",
@@ -31929,6 +31954,7 @@ enum AorusL10nTable {
     ]
 
     private static let vi: [String: String] = [
+        "Blockchain owner": "Chủ sở hữu trên blockchain",
         "Password": "Mật khẩu",
         "Check the password.": "Kiểm tra mật khẩu.",
         "Legacy backups restore appearance only.": "Bản sao lưu cũ chỉ khôi phục giao diện.",
@@ -33204,6 +33230,7 @@ enum AorusL10nTable {
     ]
 
     private static let uk: [String: String] = [
+        "Blockchain owner": "Власник у блокчейні",
         "Password": "Пароль",
         "Check the password.": "Перевірте пароль.",
         "Legacy backups restore appearance only.": "Старі копії відновлюють лише оформлення.",
@@ -34488,6 +34515,7 @@ enum AorusL10nTable {
     ]
 
     private static let es: [String: String] = [
+        "Blockchain owner": "Propietario en la blockchain",
         "Password": "Contraseña",
         "Check the password.": "Comprueba la contraseña.",
         "Legacy backups restore appearance only.": "Las copias antiguas solo restauran la apariencia.",
@@ -35772,6 +35800,7 @@ enum AorusL10nTable {
     ]
 
     private static let pt: [String: String] = [
+        "Blockchain owner": "Proprietário na blockchain",
         "Password": "Palavra-passe",
         "Check the password.": "Verifique a palavra-passe.",
         "Legacy backups restore appearance only.": "As cópias antigas restauram apenas a aparência.",
@@ -37056,6 +37085,7 @@ enum AorusL10nTable {
     ]
 
     private static let de: [String: String] = [
+        "Blockchain owner": "Eigentümer auf der Blockchain",
         "Password": "Passwort",
         "Check the password.": "Passwort prüfen.",
         "Legacy backups restore appearance only.": "Ältere Sicherungen stellen nur das Aussehen wieder her.",
@@ -38340,6 +38370,7 @@ enum AorusL10nTable {
     ]
 
     private static let fr: [String: String] = [
+        "Blockchain owner": "Propriétaire sur la blockchain",
         "Password": "Mot de passe",
         "Check the password.": "Vérifiez le mot de passe.",
         "Legacy backups restore appearance only.": "Les anciennes sauvegardes ne restaurent que l’apparence.",
@@ -39624,6 +39655,7 @@ enum AorusL10nTable {
     ]
 
     private static let tr: [String: String] = [
+        "Blockchain owner": "Blok zincirindeki sahibi",
         "Password": "Parola",
         "Check the password.": "Parolayı kontrol et.",
         "Legacy backups restore appearance only.": "Eski yedekler yalnızca görünümü geri yükler.",
