@@ -2,12 +2,51 @@
 import json
 from pathlib import Path
 import subprocess
+import tempfile
 import sys
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from plugin_icons_check import prepare_uikit_simulator, simulator_inventory, uikit_devices
+from plugin_icons_check import compile_uikit_app, prepare_uikit_simulator, simulator_inventory, uikit_devices
+
+
+class UIKitBuildTests(unittest.TestCase):
+    def test_multi_file_swift_app_links_native_object(self):
+        # Exercise the same number of Swift inputs as the simulator app on both
+        # Linux and macOS. The entry point depends on every source and the C object.
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            native = work / "native.o"
+            subprocess.run(["clang", "-x", "c", "-c", "-", "-o", str(native)],
+                           input="int nativeValue(void) { return 7; }", text=True, check=True)
+            sources = [work / f"Fixture{i}.swift" for i in range(36)]
+            sources[0].write_text("""
+                @_silgen_name("nativeValue") func nativeValue() -> Int32
+                @main struct App {
+                    static func main() { print(nativeValue() + value1()) }
+                }
+            """)
+            for index, source in enumerate(sources[1:], 1):
+                rest = f"value{index + 1}()" if index + 1 < len(sources) else "0"
+                source.write_text(f"func value{index}() -> Int32 {{ 1 + {rest} }}")
+            app = work / "test-app"
+            compile_uikit_app(["swiftc"], sources, [native], work / "fixtures.o", app, None)
+            self.assertEqual(subprocess.check_output([str(app)], text=True).strip(), "42")
+
+    @patch("plugin_icons_check.checked_compile")
+    def test_missing_or_empty_object_stops_before_link(self, compile_command):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            obj = work / "fixtures.o"
+            native = work / "native.o"
+            native.touch()
+            for missing in (obj, native):
+                with self.assertRaisesRegex(RuntimeError, missing.name):
+                    compile_uikit_app(["swiftc"], [work / "Test.swift"], [native], obj, work / "app", None)
+                compile_command.assert_called_once()
+                compile_command.reset_mock()
+                obj.write_bytes(b"object")
 
 
 class UIKitSimulatorTests(unittest.TestCase):

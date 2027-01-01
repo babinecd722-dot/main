@@ -45,6 +45,27 @@ def checked_compile(command, **kwargs):
     return result
 
 
+def compile_uikit_app(compiler, swift_sources, native_objects, swift_object, executable, env):
+    # One frontend and one named output. Keep assertions enabled and avoid the
+    # driver's per-source temporary files when mixing Swift and native objects.
+    uikit_progress(f"Compiling {len(swift_sources)} Swift fixtures into {swift_object.name}")
+    checked_compile(compiler + [
+        "-parse-as-library", "-whole-module-optimization", "-Onone", "-emit-object",
+        "-module-name", "UIKitRegression", *map(str, swift_sources), "-o", str(swift_object),
+    ], env=env, timeout=900)
+    objects = [swift_object, *map(Path, native_objects)]
+    for obj in objects:
+        if not obj.is_file() or not obj.stat().st_size:
+            raise RuntimeError(f"Missing or empty UIKit object before linking: {obj.name}")
+
+    uikit_progress(f"Linking UIKit regression app from {len(objects)} objects")
+    checked_compile(compiler + ["-emit-executable", *map(str, objects), "-o", str(executable)],
+                    env=env, timeout=180)
+    if not executable.is_file() or not executable.stat().st_size:
+        raise RuntimeError("Missing or empty UIKit executable before signing")
+    uikit_progress("UIKit regression app linked")
+
+
 def delete_uikit_simulator(device_id: str) -> None:
     """Best-effort teardown of a device created by this check only."""
     for action in ("shutdown", "delete"):
@@ -415,10 +436,27 @@ def main():
                 draft_transition.write_text(draft_transition_source(args.telegram_source))
                 draft_transition_object = work / "NativeDraftTransition.o"
                 subprocess.run(["xcrun", "clang", "-fobjc-arc", "-Werror", "-I", str(signal_root), "-isysroot", simulator_sdk, "-target", platform.machine() + "-apple-ios15.0-simulator", "-c", str(draft_transition), "-o", str(draft_transition_object)], check=True)
-                # Batch the Swift fixtures to avoid parsing the whole module in a
-                # separate concurrent frontend for every file on a large runner.
-                uikit_progress("Compiling UIKit regression app with two Swift jobs")
-                checked_compile(common + ["-j", "2", "-enable-batch-mode", "-parse-as-library", "-sdk", simulator_sdk, "-target", platform.machine() + "-apple-ios15.0-simulator", str(stub), str(renderer), str(swiftui), str(toolbar), str(navigation), str(theme), str(tabs), str(avatar_dismiss), str(profile_transition), str(share_preview), str(ai_message_layout), str(username_keyboard), str(classic_interaction), str(light_page), str(tab_model), str(tab_identity), str(rgb), str(bubbles), str(quotes), str(countdown), str(badges), str(classic), str(args.repo / "scripts/tests/AorusClassicUIKitTests.swift"), str(args.repo / "scripts/tests/AorusMediaDraftUIKitTests.swift"), str(editor_object), str(draft_transition_object), *signal_objects, str(args.repo / "scripts/tests/AorusBadgeMetricsTests.swift"), str(args.repo / "scripts/tests/AorusRoundVideoUIKitTests.swift"), str(args.repo / "scripts/tests/AorusBubbleBitmapUIKitTests.swift"), str(args.repo / "scripts/tests/AorusRGBUIKitTests.swift"), str(args.repo / "scripts/tests/AorusPluginIconsUIKitTests.swift"), str(interface_controls), str(personal_badge), str(personal_name), str(swipe_row), str(grouped_table), str(entitlement), str(args.repo / "scripts/tests/AorusInterfaceControlsUIKitTests.swift"), "-o", str(executable)], env=simulator_environment, timeout=900)
+                tests = args.repo / "scripts/tests"
+                swift_sources = [
+                    stub, renderer, swiftui, toolbar, navigation, theme, tabs, avatar_dismiss,
+                    profile_transition, share_preview, ai_message_layout, username_keyboard,
+                    classic_interaction, light_page, tab_model, tab_identity, rgb, bubbles,
+                    quotes, countdown, badges, classic,
+                    tests / "AorusClassicUIKitTests.swift",
+                    tests / "AorusMediaDraftUIKitTests.swift",
+                    tests / "AorusBadgeMetricsTests.swift",
+                    tests / "AorusRoundVideoUIKitTests.swift",
+                    tests / "AorusBubbleBitmapUIKitTests.swift",
+                    tests / "AorusRGBUIKitTests.swift",
+                    tests / "AorusPluginIconsUIKitTests.swift",
+                    interface_controls, personal_badge, personal_name, swipe_row, grouped_table,
+                    entitlement, tests / "AorusInterfaceControlsUIKitTests.swift",
+                ]
+                compile_uikit_app(
+                    common + ["-sdk", simulator_sdk, "-target", platform.machine() + "-apple-ios15.0-simulator"],
+                    swift_sources, [editor_object, draft_transition_object, *signal_objects],
+                    work / "UIKitRegression.o", executable, simulator_environment,
+                )
                 subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
                 device_id, data_container = prepare_uikit_simulator(
                     "AorusUIKit-" + work.name, selected, app, bundle_id
