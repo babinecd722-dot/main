@@ -87,9 +87,23 @@ public enum AorusTabBarFeedback {
     }
 }
 
-/// Intrinsically coloured plugin icons keep their colours until a custom ink is chosen.
-public func aorusTabBarImage(_ image: UIImage?, customInk: Bool) -> UIImage? {
-    return customInk ? image?.withRenderingMode(.alwaysTemplate) : image
+/// Photos and generated initials carry their own colours. Only glyphs use the tab tint.
+public func aorusTabBarImage(_ image: UIImage?, customInk: Bool, isAvatar: Bool = false) -> UIImage? {
+    guard let image else { return nil }
+    if isAvatar {
+        return image.renderingMode == .alwaysOriginal ? image : image.withRenderingMode(.alwaysOriginal)
+    }
+    return customInk ? image.withRenderingMode(.alwaysTemplate) : image
+}
+
+/// The flat bar has no selection lens. Use the transparent inset of Telegram's
+/// avatar for the selection ring and clear it when the view shows the gear again.
+public func aorusUpdateTabAvatarRing(_ view: UIView, size: CGSize, color: UIColor?) {
+    let layer = view.layer
+    guard color != nil || layer.borderWidth != 0 else { return }
+    layer.cornerRadius = color == nil ? 0.0 : min(size.width, size.height) * 0.5
+    layer.borderColor = color?.cgColor
+    layer.borderWidth = color == nil ? 0.0 : 1.5
 }
 
 /// The Wall tab's icon is the still house it has always been. When its tab is tapped it plays the

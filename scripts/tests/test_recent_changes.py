@@ -354,6 +354,71 @@ for height: CGFloat in [320, 390, 844, 1024] {
             self.assertEqual(installed.read_bytes(), png.read_bytes())
             self.assertEqual(png.read_bytes()[25], 6, "expected RGBA artwork")
 
+    def test_tab_account_avatar(self):
+        modules = Path("telegram-ios/submodules")
+        if not modules.is_dir():
+            self.skipTest("requires the prepared tab bar")
+        components = modules / "TelegramUI/Components"
+        for rel, item in (("PeerInfoScreen/Sources/PeerInfoScreen.swift", "strongSelf"),
+                          ("ProfileScreen/Sources/Settings/SettingsScreen.swift", "self")):
+            source = (components / "PeerInfo" / rel).read_text()
+            prefix = item + ".tabBarItem."
+            # Image setters notify the bar immediately, the two mode setters do not.
+            for mode in ("animationName", "ringSelection"):
+                for image in ("image", "selectedImage"):
+                    self.assertLess(source.index(prefix + mode + " = "), source.index(prefix + image + " = "))
+        classic = (modules / "TabBarUI/Sources/TabBarNode.swift").read_text()
+        self.assertIn("node.aorusGlyphInk = item.item.ringSelection ? nil :", classic)
+        for line in classic.splitlines():
+            if "aorusTabBarImage(" in line:
+                self.assertIn("isAvatar: item.item.ringSelection", line)
+        bar = (components / "TabBarComponent/Sources/TabBarComponent.swift").read_text()
+        identity = (modules / "Display/Source/AorusTabBarIdentity.swift").read_text()
+        selection = bar[bar.index("let aorusRawIcon ="):bar.index("let aorusScaledImageSize:")]
+        self.assertIn("tintColor: iconImage?.renderingMode == .alwaysTemplate ? iconTintColor : nil", bar)
+        self.assertIn("let selectedAvatar = tabBarItem.ringSelection && component.isSelected", bar)
+        self.run_swift("""
+final class UIImage {
+    enum Mode { case alwaysOriginal, alwaysTemplate }
+    let renderingMode: Mode
+    init(_ mode: Mode = .alwaysOriginal) { self.renderingMode = mode }
+    func withRenderingMode(_ mode: Mode) -> UIImage { UIImage(mode) }
+}
+struct Item {
+    var image: UIImage?
+    var selectedImage: UIImage?
+    var ringSelection: Bool
+    var aorusTabIdentifier: String
+}
+struct Component { let isSelected: Bool }
+""" + block(identity, "public func aorusTabBarImage(").replace("public func", "func") + """
+func icon(_ tabBarItem: Item, _ component: Component, _ aorusV2BlurBar: Bool, _ aorusHasCustomInk: Bool, _ aorusStillImage: UIImage? = nil) -> UIImage? {
+""" + selection + """
+    return iconImage
+}
+let photo = UIImage(), initials = UIImage(), gear = UIImage()
+for v2 in [false, true] {
+    for tinted in [false, true] {
+        for selected in [false, true] {
+            let state = Component(isSelected: selected)
+            var tab = Item(image: photo, selectedImage: initials, ringSelection: true, aorusTabIdentifier: "settings")
+            precondition(icon(tab, state, v2, tinted) === (selected ? initials : photo))
+            tab.selectedImage = nil
+            precondition(icon(tab, state, v2, tinted) === photo)
+            tab.image = nil
+            precondition(icon(tab, state, v2, tinted) == nil)
+            tab = Item(image: gear, selectedImage: gear, ringSelection: false, aorusTabIdentifier: "settings")
+            let mode: UIImage.Mode = (v2 || tinted) ? .alwaysTemplate : .alwaysOriginal
+            precondition(icon(tab, state, v2, tinted)?.renderingMode == mode)
+            tab.aorusTabIdentifier = "wall"
+            precondition(icon(tab, state, v2, tinted)?.renderingMode == mode)
+            tab.aorusTabIdentifier = "plugin:test"
+            precondition(icon(tab, state, v2, tinted, gear)?.renderingMode == mode)
+        }
+    }
+}
+""")
+
     def test_v2_tab_bar_fade(self):
         source = Path("telegram-ios/submodules/TabBarUI/Sources/TabBarContollerNode.swift")
         if not source.is_file():

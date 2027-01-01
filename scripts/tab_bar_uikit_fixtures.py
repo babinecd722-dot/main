@@ -241,6 +241,31 @@ private final class TabPreviewHoldFixture: UILongPressGestureRecognizer {
     imageView.image = aorusTabBarImage(glyph, customInk: false)
     AorusRGBColors.tintImage(imageView, color: .white)
     expect(imageView.subviews.isEmpty && imageView.image?.renderingMode == .alwaysOriginal, "reset removes RGB and restores the original icon")
+    // Switch an already tinted tab to a two-colour photo, then back to the gear.
+    let accountPhoto = UIGraphicsImageRenderer(size: CGSize(width: 31, height: 31)).image { renderer in
+        UIColor.systemBlue.setFill()
+        renderer.cgContext.fillEllipse(in: CGRect(x: 3, y: 3, width: 25, height: 25))
+        UIColor.systemOrange.setFill()
+        renderer.cgContext.fillEllipse(in: CGRect(x: 10, y: 10, width: 11, height: 11))
+    }.withRenderingMode(.alwaysOriginal)
+    imageView.image = coloured
+    AorusRGBColors.tintImage(imageView, color: rgb)
+    let originalPhoto = aorusTabBarImage(accountPhoto, customInk: true, isAvatar: true)
+    expect(originalPhoto === accountPhoto, "the flat bar must not recolour or redraw a photo")
+    imageView.image = originalPhoto
+    AorusRGBColors.tintImage(imageView, color: .white)
+    expect(imageView.subviews.isEmpty && imageView.image?.renderingMode == .alwaysOriginal, "avatar clears the old RGB mask")
+    let photoSize = CGSize(width: 35, height: 35)
+    imageView.frame = CGRect(origin: .zero, size: photoSize)
+    for ink in [UIColor.white, UIColor.black, UIColor.systemBlue] {
+        aorusUpdateTabAvatarRing(imageView, size: photoSize, color: ink)
+        expect(imageView.layer.cornerRadius == 17.5 && imageView.layer.borderWidth > 0 && imageView.layer.borderWidth < 3, "selection stays inside the avatar inset")
+        expect(imageView.layer.borderColor == ink.cgColor, "avatar ring follows the selected tint")
+        aorusUpdateTabAvatarRing(imageView, size: photoSize, color: nil)
+        expect(imageView.layer.borderWidth == 0 && imageView.layer.cornerRadius == 0, "deselection clears the ring")
+    }
+    imageView.image = aorusTabBarImage(glyph, customInk: true, isAvatar: false)
+    expect(imageView.image?.renderingMode == .alwaysTemplate && imageView.layer.borderWidth == 0, "single-account gear can be tinted again")
     let owner = NSObject()
     let items = ["contacts", "chats", "settings"].map { id -> UITabBarItem in let item = UITabBarItem(title: id, image: nil, tag: 0); item.aorusTabIdentifier = id; return item }
     AorusTabBarCatalogue.publish(owner: owner, account: -12345, items: items)

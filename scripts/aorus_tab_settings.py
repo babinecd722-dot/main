@@ -65,7 +65,24 @@ def patch_theme_tab_colours(s: str) -> str:
     return s
 
 
+def _patch_avatar_updates(tg: Path) -> None:
+    # UIKitRuntimeUtils notifies listeners synchronously for both images, but not
+    # for animationName or ringSelection. Publish the new mode before either image.
+    peer = tg / 'submodules/TelegramUI/Components/PeerInfo'
+    for rel, target, value, indent in (
+        ('PeerInfoScreen/Sources/PeerInfoScreen.swift', 'strongSelf', '', 20),
+        ('ProfileScreen/Sources/Settings/SettingsScreen.swift', 'self', 'value.', 12),
+    ):
+        path = peer / rel
+        item = ' ' * indent + target + '.tabBarItem.'
+        images = f'{item}image = {value}image\n{item}selectedImage = {value}selectedImage\n'
+        mode = (f'{item}animationName = {value}isAvatar || {value}reduceMotion ? nil : "TabSettings"\n'
+                f'{item}ringSelection = {value}isAvatar\n')
+        path.write_text(edit(path.read_text(), images + mode, mode + images, f'{rel} avatar mode before image callbacks'))
+
+
 def patch_tab_settings(tg: Path) -> None:
+    _patch_avatar_updates(tg)
     repo = Path(__file__).resolve().parents[1]
     for rel in ('Display/Source/AorusTabBarLayout.swift', 'Display/Source/AorusTabBarIdentity.swift', 'Display/Source/AorusPluginTabTitleView.swift', 'TelegramPresentationData/Sources/AorusTabBarTheme.swift', 'TabBarUI/Sources/AorusTabBarPreviewView.swift', 'TelegramUI/Sources/AorusTabSettings.swift'):
         target = tg / 'submodules' / rel
@@ -112,7 +129,7 @@ def patch_tab_settings(tg: Path) -> None:
     # A native still image is precoloured. Only a chosen colour makes it a template.
     s = edit(s, '            let iconTintColor = (component.isSelected', '            let aorusAppearance = AorusTabBarSettings.current.appearance(dark: component.theme.overallDarkAppearance)\n            let aorusHasCustomInk = !component.aorusUsesNativeAppearance && (component.isSelected ? aorusAppearance.active : aorusAppearance.inactive) != nil\n            let iconTintColor = (component.isSelected', 'chosen tab icon colour')
     # A template is tinted by the item itself (13.1.1), so a chosen colour only has to make one.
-    s = edit(s, 'let iconImage = aorusStillImage ?? (component.isSelected ? tabBarItem.selectedImage : tabBarItem.image)\n', 'let iconImage = aorusTabBarImage(aorusStillImage ?? (component.isSelected ? tabBarItem.selectedImage : tabBarItem.image), customInk: aorusHasCustomInk)\n', 'static tab icon template')
+    s = edit(s, 'let iconImage = aorusStillImage ?? (component.isSelected ? tabBarItem.selectedImage : tabBarItem.image)\n', 'let iconImage = aorusTabBarImage(aorusStillImage ?? (component.isSelected ? tabBarItem.selectedImage : tabBarItem.image), customInk: aorusHasCustomInk, isAvatar: tabBarItem.ringSelection)\n', 'static tab icon template')
     s = patch_theme_tab_colours(s)
     # The Wall's still icon springs when its tab is tapped, as the animated icons play.
     s = edit(s, '        func playSelectionAnimation() {\n            if let animationIconView = self.animationIcon?.view as? LottieComponent.View {\n                animationIconView.playOnce()\n            }\n        }',
@@ -142,7 +159,7 @@ def patch_tab_settings(tg: Path) -> None:
         else: after = part
     s = before + '    private func updateNodeImage(_ index: Int, layout: Bool)' + after
     for image, state in (('selectedImage', 'active'), ('image', 'inactive')):
-        s = s.replace('tabBarItemImage(item.item.' + image + ', title:', 'tabBarItemImage(aorusTabBarImage(item.item.' + image + ', customInk: AorusTabBarSettings.current.appearance(dark: self.theme.overallDarkAppearance).' + state + ' != nil), title:')
+        s = s.replace('tabBarItemImage(item.item.' + image + ', title:', 'tabBarItemImage(aorusTabBarImage(item.item.' + image + ', customInk: AorusTabBarSettings.current.appearance(dark: self.theme.overallDarkAppearance).' + state + ' != nil, isAvatar: item.item.ringSelection), title:')
     s = edit(s, '''                if container.badgeValue != container.appliedBadgeValue {
                     container.appliedBadgeValue = container.badgeValue
                     if let badgeValue = container.badgeValue, !badgeValue.isEmpty {''', '''                let aorusBadge = AorusTabBarSettings.current.badge(container.badgeValue)
@@ -236,7 +253,7 @@ def patch_tab_settings(tg: Path) -> None:
             prefix = 'selected' if selected == 'true' else ''
             icon = 'selectedIconColor' if prefix else 'iconColor'
             text = 'selectedTextColor' if prefix else 'textColor'
-            new = old + '\n                node.aorusGlyphImage = image\n                node.aorusTitleImage = textImage\n                node.aorusGlyphInk = self.theme.rootController.tabBar.' + icon + '\n                node.aorusTitleInk = self.theme.rootController.tabBar.' + text
+            new = old + '\n                node.aorusGlyphImage = image\n                node.aorusTitleImage = textImage\n                node.aorusGlyphInk = item.item.ringSelection ? nil : self.theme.rootController.tabBar.' + icon + '\n                node.aorusTitleInk = self.theme.rootController.tabBar.' + text
             s = edit(s, old, new, 'classic tab ink ' + selected, count=2)
         s = s.replace('node.imageNode.image?.size', 'node.aorusGlyphImage?.size').replace('node.textImageNode.image?.size', 'node.aorusTitleImage?.size')
         s = s.replace('if let _ = item.item.animationName {', 'if let _ = item.item.animationName, !AorusRGBColors.isAnimated(self.theme.rootController.tabBar.selectedIconColor) {')

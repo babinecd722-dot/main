@@ -10463,7 +10463,7 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
             )
             text = _replace_once(
                 text,
-                "let iconImage = aorusTabBarImage(aorusStillImage ?? (component.isSelected ? tabBarItem.selectedImage : tabBarItem.image), customInk: aorusHasCustomInk)\n"
+                "let iconImage = aorusTabBarImage(aorusStillImage ?? (component.isSelected ? tabBarItem.selectedImage : tabBarItem.image), customInk: aorusHasCustomInk, isAvatar: tabBarItem.ringSelection)\n"
                 "                    let iconSize = imageIcon.update(\n"
                 "                        transition: iconTransition,\n"
                 "                        component: AnyComponent(Image(\n"
@@ -10472,7 +10472,7 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "                            contentMode: .center\n"
                 "                        )),\n",
                 "let aorusRawIcon = aorusStillImage ?? ((component.isSelected || (aorusV2BlurBar && tabBarItem.aorusTabIdentifier == \"wall\")) ? (tabBarItem.selectedImage ?? tabBarItem.image) : tabBarItem.image)\n"
-                "                    let iconImage = aorusTabBarImage(aorusRawIcon, customInk: aorusHasCustomInk || aorusV2BlurBar)\n"
+                "                    let iconImage = aorusTabBarImage(aorusRawIcon, customInk: aorusHasCustomInk || aorusV2BlurBar, isAvatar: tabBarItem.ringSelection)\n"
                 "                    let aorusScaledImageSize: CGSize? = aorusV2BlurBar ? iconImage.map { CGSize(width: round($0.size.width * aorusV2IconScale), height: round($0.size.height * aorusV2IconScale)) } : nil\n"
                 "                    let iconSize = imageIcon.update(\n"
                 "                        transition: aorusV2BlurBar ? .immediate : iconTransition,\n"
@@ -10483,6 +10483,16 @@ def _patch_v2_tab_bar_and_transitions(tg: Path) -> None:
                 "                            contentMode: aorusV2BlurBar ? .scaleAspectFit : .center\n"
                 "                        )),\n",
                 "TabBarComponent V2 crisp static template icons (including Wall) with instant tint",
+            )
+            text = _replace_once(
+                text,
+                "                        iconTransition.setFrame(view: imageIconView, frame: iconFrame)\n",
+                "                        iconTransition.setFrame(view: imageIconView, frame: iconFrame)\n"
+                "                        if aorusV2BlurBar {\n"
+                "                            let selectedAvatar = tabBarItem.ringSelection && component.isSelected\n"
+                "                            aorusUpdateTabAvatarRing(imageIconView, size: iconSize, color: selectedAvatar ? aorusSelectedColor : nil)\n"
+                "                        }\n",
+                "TabBarComponent V2 avatar selection ring",
             )
             text = _replace_once(
                 text,
