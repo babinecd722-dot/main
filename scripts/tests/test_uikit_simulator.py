@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from plugin_icons_check import prepare_uikit_simulator, uikit_devices
+from plugin_icons_check import prepare_uikit_simulator, simulator_inventory, uikit_devices
 
 
 class UIKitSimulatorTests(unittest.TestCase):
@@ -47,6 +47,15 @@ class UIKitSimulatorTests(unittest.TestCase):
         with patch.object(subprocess, "check_output", self.query), patch.object(subprocess, "run", self.simulate):
             device = {"deviceTypeIdentifier": "iPhone", "aorusRuntime": "runtime"}
             return prepare_uikit_simulator("test", (device, device), "Test.app", "test.bundle")
+
+    def test_inventory_filters_and_timeout(self):
+        for kind, extra in (("devices", ["available"]), ("devicetypes", [])):
+            with patch.object(subprocess, "check_output", return_value=json.dumps({kind: ["test"]})) as query:
+                self.assertEqual(simulator_inventory(kind), ["test"])
+                query.assert_called_once_with(["xcrun", "simctl", "list", kind, *extra, "--json"], text=True, timeout=180)
+        with patch.object(subprocess, "check_output", side_effect=subprocess.TimeoutExpired("simctl", 180)):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                simulator_inventory("devices")
 
     def test_prefer_sdk_over_device_specific_image(self):
         phone = {"name": "iPhone 16", "isAvailable": True}

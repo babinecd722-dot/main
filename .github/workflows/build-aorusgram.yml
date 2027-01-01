@@ -1444,12 +1444,8 @@ jobs:
           PY
 
       - name: Plugin icons and UIKit preflight
-        run: |
-          PYTHONPATH=aorusgram/scripts python3 - <<'PY'
-          import sys
-          from client_work_check import checked
-          checked([sys.executable, "aorusgram/scripts/plugin_icons_check.py", "aorusgram", "--telegram-source", "telegram-ios"])
-          PY
+        # Stream phase markers while the hosted Mac is still connected.
+        run: python3 -u aorusgram/scripts/plugin_icons_check.py aorusgram --telegram-source telegram-ios
 
       - name: Untrusted profile and sticker content preflight
         run: python3 aorusgram/scripts/content_safety_check.py telegram-ios --native-gzip

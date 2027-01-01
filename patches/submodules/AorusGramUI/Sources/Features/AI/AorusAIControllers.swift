@@ -1212,19 +1212,24 @@ private final class AorusAIConversationListController: ViewController, UITableVi
         winterLayout = layout
         let bottom = max(layout.intrinsicInsets.bottom, layout.inputHeight ?? 0)
         let available = layout.size.height - bottom - top - 50
-        let preferredBanner: CGFloat = layout.size.height < 440 ? 48 : 68
-        let bannerHeight: CGFloat = flurry.enabled && available >= preferredBanner + 66 ? preferredBanner : 0
+        listHeader.sideSafeInsets = (leftInset, rightInset)
+        emptyView.sideSafeInsets = (leftInset, rightInset)
+        let measured = listHeader.height(forWidth: layout.size.width)
+        let landscape = layout.size.width > layout.size.height
+        let regularHeight: CGFloat = layout.size.height < 440 ? 48 : 68
+        let preferredHeight: CGFloat = landscape ? min(96, max(72, floor(layout.size.width * 0.10))) : regularHeight
+        // Keep the greeting whenever it fit before. Always reserve space for a result.
+        let reserve: CGFloat = available >= regularHeight + measured + 90 ? measured + 90 : 66
+        let bannerHeight: CGFloat = flurry.enabled && available >= regularHeight + reserve ? min(preferredHeight, available - reserve) : 0
         garland.isHidden = bannerHeight == 0
-        let bannerWidth = min(520, max(0, layout.size.width - leftInset - rightInset - 32))
-        transition.updateFrame(view: garland, frame: CGRect(x: (layout.size.width + leftInset - rightInset - bannerWidth) / 2, y: top, width: bannerWidth, height: bannerHeight))
+        // Only the cord and the lights bleed under the side cutouts.
+        let bannerWidth = landscape ? layout.size.width : min(520, max(0, layout.size.width - leftInset - rightInset - 32))
+        let bannerX: CGFloat = landscape ? 0 : (layout.size.width + leftInset - rightInset - bannerWidth) / 2
+        garland.ornamentInsets = landscape ? UIEdgeInsets(top: 0, left: leftInset, bottom: 0, right: rightInset) : .zero
+        transition.updateFrame(view: garland, frame: CGRect(x: bannerX, y: top, width: bannerWidth, height: bannerHeight))
         transition.updateFrame(view: flurry, frame: CGRect(origin: .zero, size: layout.size))
         let searchFrame = CGRect(x: 16.0 + leftInset, y: top + bannerHeight, width: max(0.0, layout.size.width - 32.0 - leftInset - rightInset), height: 38.0)
         transition.updateFrame(view: searchField, frame: searchFrame)
-        listHeader.sideSafeInsets = (leftInset, rightInset)
-        emptyView.sideSafeInsets = (leftInset, rightInset)
-        // Keep the greeting outside the table. In compact landscape leave room
-        // for results even with the keyboard up and a two-line greeting.
-        let measured = listHeader.height(forWidth: layout.size.width)
         let headerHeight: CGFloat = available - bannerHeight >= measured + 90 ? measured : 0
         listHeader.isHidden = headerHeight == 0
         let headerFrame = CGRect(x: 0, y: searchFrame.maxY + 12, width: layout.size.width, height: headerHeight)

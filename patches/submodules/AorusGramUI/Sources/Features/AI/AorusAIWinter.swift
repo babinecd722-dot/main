@@ -398,7 +398,63 @@ private final class AorusAIPendant: UIView {
     }
 }
 
+// The cable, light centres and suspension points use the same two parabolas.
+struct AorusAIGarlandGeometry {
+    let size: CGSize
+    let insets: UIEdgeInsets
+
+    var depth: CGFloat { min(16, size.height * 0.16) }
+    private var safeWidth: CGFloat { max(0, size.width - insets.left - insets.right) }
+
+    var side: CGFloat {
+        // Top edge 6 pt, cord drop 6 pt, and 6 pt for swing and search clearance.
+        max(0, min(64, floor(size.height - depth - 18), safeWidth / 6))
+    }
+
+    func point(_ fraction: CGFloat) -> CGPoint {
+        let t = fraction < 0.5 ? fraction * 2 : (fraction - 0.5) * 2
+        return CGPoint(x: size.width * fraction, y: 6 + 4 * t * (1 - t) * depth)
+    }
+
+    func pivot(index: Int, count: Int) -> CGPoint {
+        guard count > 0, size.width > 0 else { return .zero }
+        let x = insets.left + (CGFloat(index) + 0.5) * safeWidth / CGFloat(count)
+        return point(x / size.width)
+    }
+
+    var bulbRadius: CGFloat { min(4, max(3, size.height / 23)) }
+
+    // Space the lights between knots, including when a single gift hangs at the peak.
+    func lights(ornamentCount: Int) -> [CGPoint] {
+        guard size.width > 0 else { return [] }
+        let spacing = bulbRadius * 8
+        var result: [CGPoint] = []
+        var start: CGFloat = 0
+        for index in 0...ornamentCount {
+            let end = index == ornamentCount ? size.width : pivot(index: index, count: ornamentCount).x
+            let span = end - start
+            let count = Int((span / spacing).rounded())
+            if count > 0 {
+                for slot in 0..<count {
+                    let x = start + span * (CGFloat(slot) + 0.5) / CGFloat(count)
+                    result.append(point(x / size.width))
+                }
+            }
+            start = end
+        }
+        return result
+    }
+}
+
 final class AorusAIGarland: UIControl {
+    var ornamentInsets: UIEdgeInsets = .zero {
+        didSet {
+            if oldValue != ornamentInsets {
+                setNeedsLayout()
+                setNeedsDisplay()
+            }
+        }
+    }
     private var pendants: [AorusAIPendant] = []
     private var ids: [String] = []
     private var moving = false
@@ -432,6 +488,7 @@ final class AorusAIGarland: UIControl {
     func show(_ items: [AorusAIOrnament], context: AccountContext) {
         let newIds = items.map { $0.id }
         guard newIds != ids else { return }
+        if newIds.count != ids.count { setNeedsDisplay() }
         ids = newIds
         accessibilityValue = items.map { $0.title }.joined(separator: ", ")
         pendants.forEach { $0.removeFromSuperview() }
@@ -462,41 +519,34 @@ final class AorusAIGarland: UIControl {
         }
     }
 
-    private func point(_ fraction: CGFloat) -> CGPoint {
-        let t = fraction < 0.5 ? fraction * 2 : (fraction - 0.5) * 2
-        return CGPoint(x: bounds.width * fraction, y: 6 + 4 * t * (1 - t) * min(11, bounds.height * 0.16))
-    }
-
     override func layoutSubviews() {
         super.layoutSubviews()
-        let side = max(0, min(39, bounds.height - 26, bounds.width / 6))
+        let geometry = AorusAIGarlandGeometry(size: bounds.size, insets: ornamentInsets)
         for (i, holder) in pendants.enumerated() {
-            let anchor = point((CGFloat(i) + 0.5) / CGFloat(pendants.count))
-            holder.place(at: anchor, side: side)
+            holder.place(at: geometry.pivot(index: i, count: pendants.count), side: geometry.side)
         }
     }
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let geometry = AorusAIGarlandGeometry(size: bounds.size, insets: ornamentInsets)
         let cable = UIBezierPath()
-        cable.move(to: point(0))
-        let depth = min(11, bounds.height * 0.16)
+        cable.move(to: geometry.point(0))
         for i in 0..<2 {
             let t = CGFloat(i) * 0.5
-            cable.addQuadCurve(to: point(t + 0.5), controlPoint: CGPoint(x: (t + 0.25) * bounds.width, y: 6 + depth * 2))
+            cable.addQuadCurve(to: geometry.point(t + 0.5), controlPoint: CGPoint(x: (t + 0.25) * bounds.width, y: 6 + geometry.depth * 2))
         }
         cable.lineWidth = 1.65
         cableColor.setStroke()
         cable.stroke()
         let bulbs: [UIColor] = [.systemPink, .systemOrange, .systemMint, .systemTeal, .systemPurple]
-        let count = max(8, Int(bounds.width / 24))
-        for i in 0...count {
-            let p = point((CGFloat(i) + 0.5) / CGFloat(count + 1))
+        let radius = geometry.bulbRadius
+        for (i, p) in geometry.lights(ornamentCount: pendants.count).enumerated() {
             let color = bulbs[i % bulbs.count]
             ctx.saveGState()
             ctx.setShadow(offset: .zero, blur: 5, color: color.cgColor)
             ctx.setFillColor(color.cgColor)
-            ctx.fillEllipse(in: CGRect(x: p.x - 3, y: p.y - 3, width: 6, height: 6))
+            ctx.fillEllipse(in: CGRect(x: p.x - radius, y: p.y - radius, width: radius * 2, height: radius * 2))
             ctx.restoreGState()
             ctx.setFillColor(UIColor.white.withAlphaComponent(0.82).cgColor)
             ctx.fillEllipse(in: CGRect(x: p.x - 1.8, y: p.y - 2, width: 2.4, height: 2.4))

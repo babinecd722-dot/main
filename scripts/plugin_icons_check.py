@@ -19,6 +19,21 @@ def annotate_failure(title, detail):
             print(f"::error title={title} {offset // 3000 + 1}::" + message, flush=True)
 
 
+def uikit_progress(message):
+    # A hosted runner can disconnect before the final job log is archived.
+    prefix = "::notice title=UIKit preflight::" if os.environ.get("GITHUB_ACTIONS") else ""
+    print(prefix + message, flush=True)
+
+
+def simulator_inventory(kind):
+    args = ["xcrun", "simctl", "list", kind]
+    if kind == "devices":
+        args.append("available")
+    uikit_progress(f"Reading CoreSimulator {kind}")
+    raw = subprocess.check_output([*args, "--json"], text=True, timeout=180)
+    return json.loads(raw)[kind]
+
+
 def checked_compile(command, **kwargs):
     """Retain SDK errors so a failed simulator preflight can annotate its cause."""
     result = subprocess.run(command, capture_output=True, text=True, **kwargs)
@@ -79,7 +94,7 @@ def prepare_uikit_simulator(name, selected, app, bundle_id):
     for attempt, device in enumerate(selected):
         runtime = device["aorusRuntime"]
         device_type = device["deviceTypeIdentifier"]
-        print(f"UIKit regression runtime: {runtime}, {device_type}", flush=True)
+        uikit_progress(f"Creating simulator {attempt + 1} on {runtime}, {device_type}")
         device_id = None
         ready = False
         try:
@@ -89,7 +104,7 @@ def prepare_uikit_simulator(name, selected, app, bundle_id):
             ).strip()
             if not device_id:
                 raise RuntimeError("simctl create returned an empty device id")
-            print("Owned UIKit simulator: " + device_id, flush=True)
+            uikit_progress("Booting owned UIKit simulator " + device_id)
             # Run 944 completed every UIKit assertion after "Data Migration Failed".
             # Run 945 reported the same text but actually shut down. Check this
             # device's live state, allowing CoreSimulator time to answer on cold boot.
@@ -101,6 +116,7 @@ def prepare_uikit_simulator(name, selected, app, bundle_id):
                           if item["udid"] == device_id), "missing")
             if state != "Booted":
                 raise RuntimeError(f"UIKit simulator state after boot: {state}")
+            uikit_progress("Installing UIKit test application")
             checked_compile(["xcrun", "simctl", "install", device_id, str(app)], timeout=360)
             container = checked_compile(
                 ["xcrun", "simctl", "get_app_container", device_id, bundle_id, "data"], timeout=120
@@ -349,13 +365,13 @@ def main():
             print("Icon resolver UIKit SDK type-check passed", flush=True)
             # Exercise Objective-C dispatch and all three UIKit initializers, rather than
             # trusting a type-check to establish that method exchange actually runs.
-            devices = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"], text=True))["devices"]
+            devices = simulator_inventory("devices")
             sdk_version = subprocess.check_output(
                 ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"], text=True
             ).strip()
             selected = uikit_devices(devices, sdk_version)
             if any(not item.get("deviceTypeIdentifier") for item in selected):
-                types = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devicetypes", "--json"], text=True))["devicetypes"]
+                types = simulator_inventory("devicetypes")
                 for item in selected:
                     if not item.get("deviceTypeIdentifier"):
                         item["deviceTypeIdentifier"] = next(t["identifier"] for t in types if t["name"] == item["name"])
@@ -399,12 +415,16 @@ def main():
                 draft_transition.write_text(draft_transition_source(args.telegram_source))
                 draft_transition_object = work / "NativeDraftTransition.o"
                 subprocess.run(["xcrun", "clang", "-fobjc-arc", "-Werror", "-I", str(signal_root), "-isysroot", simulator_sdk, "-target", platform.machine() + "-apple-ios15.0-simulator", "-c", str(draft_transition), "-o", str(draft_transition_object)], check=True)
-                checked_compile(common + ["-parse-as-library", "-sdk", simulator_sdk, "-target", platform.machine() + "-apple-ios15.0-simulator", str(stub), str(renderer), str(swiftui), str(toolbar), str(navigation), str(theme), str(tabs), str(avatar_dismiss), str(profile_transition), str(share_preview), str(ai_message_layout), str(username_keyboard), str(classic_interaction), str(light_page), str(tab_model), str(tab_identity), str(rgb), str(bubbles), str(quotes), str(countdown), str(badges), str(classic), str(args.repo / "scripts/tests/AorusClassicUIKitTests.swift"), str(args.repo / "scripts/tests/AorusMediaDraftUIKitTests.swift"), str(editor_object), str(draft_transition_object), *signal_objects, str(args.repo / "scripts/tests/AorusBadgeMetricsTests.swift"), str(args.repo / "scripts/tests/AorusRoundVideoUIKitTests.swift"), str(args.repo / "scripts/tests/AorusBubbleBitmapUIKitTests.swift"), str(args.repo / "scripts/tests/AorusRGBUIKitTests.swift"), str(args.repo / "scripts/tests/AorusPluginIconsUIKitTests.swift"), str(interface_controls), str(personal_badge), str(personal_name), str(swipe_row), str(grouped_table), str(entitlement), str(args.repo / "scripts/tests/AorusInterfaceControlsUIKitTests.swift"), "-o", str(executable)], env=simulator_environment)
+                # Batch the Swift fixtures to avoid parsing the whole module in a
+                # separate concurrent frontend for every file on a large runner.
+                uikit_progress("Compiling UIKit regression app with two Swift jobs")
+                checked_compile(common + ["-j", "2", "-enable-batch-mode", "-parse-as-library", "-sdk", simulator_sdk, "-target", platform.machine() + "-apple-ios15.0-simulator", str(stub), str(renderer), str(swiftui), str(toolbar), str(navigation), str(theme), str(tabs), str(avatar_dismiss), str(profile_transition), str(share_preview), str(ai_message_layout), str(username_keyboard), str(classic_interaction), str(light_page), str(tab_model), str(tab_identity), str(rgb), str(bubbles), str(quotes), str(countdown), str(badges), str(classic), str(args.repo / "scripts/tests/AorusClassicUIKitTests.swift"), str(args.repo / "scripts/tests/AorusMediaDraftUIKitTests.swift"), str(editor_object), str(draft_transition_object), *signal_objects, str(args.repo / "scripts/tests/AorusBadgeMetricsTests.swift"), str(args.repo / "scripts/tests/AorusRoundVideoUIKitTests.swift"), str(args.repo / "scripts/tests/AorusBubbleBitmapUIKitTests.swift"), str(args.repo / "scripts/tests/AorusRGBUIKitTests.swift"), str(args.repo / "scripts/tests/AorusPluginIconsUIKitTests.swift"), str(interface_controls), str(personal_badge), str(personal_name), str(swipe_row), str(grouped_table), str(entitlement), str(args.repo / "scripts/tests/AorusInterfaceControlsUIKitTests.swift"), "-o", str(executable)], env=simulator_environment, timeout=900)
                 subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
                 device_id, data_container = prepare_uikit_simulator(
                     "AorusUIKit-" + work.name, selected, app, bundle_id
                 )
                 completion_path = Path(data_container) / "Documents/uikit-tests-completed.json"
+                uikit_progress("Running UIKit assertions")
                 launched_at = time.time()
                 try:
                     # UIKit's screen configuration requires a real application launch;
@@ -430,7 +450,7 @@ def main():
                             if started or attempt == 1:
                                 raise
                             print("The simulator did not start the UIKit test application; launching it again", flush=True)
-                            subprocess.run(["xcrun", "simctl", "terminate", device_id, bundle_id], check=False)
+                            subprocess.run(["xcrun", "simctl", "terminate", device_id, bundle_id], timeout=30, check=False)
                     print(result.stdout, end="", flush=True)
                     print(result.stderr, end="", flush=True)
                     print("UIKit simulator launcher exit status: " + str(result.returncode), flush=True)
@@ -464,7 +484,10 @@ def main():
                     simulator_failure_diagnostics(device_id, launched_at)
                     raise
                 finally:
-                    subprocess.run(["xcrun", "simctl", "uninstall", device_id, bundle_id], check=False)
+                    try:
+                        subprocess.run(["xcrun", "simctl", "uninstall", device_id, bundle_id], timeout=30, check=False)
+                    except subprocess.TimeoutExpired:
+                        print("UIKit uninstall timed out. Removing the owned simulator.", flush=True)
             finally:
                 if device_id is not None:
                     delete_uikit_simulator(device_id)
@@ -479,4 +502,7 @@ if __name__ == "__main__":
             if isinstance(details, bytes):
                 details = details.decode(errors="replace")
             annotate_failure("UIKit regression", details[-16000:])
+            if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+                with open(summary, "a") as report:
+                    report.write("## UIKit regression failure\n\n````text\n" + details[-16000:] + "\n````\n")
         raise
