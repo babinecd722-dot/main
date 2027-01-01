@@ -870,7 +870,7 @@ private func aorusPageEntries(_ page: AorusPage, state: AorusState, l10n: AorusL
         // The old interface has no glass: the glass effects do nothing there, so they are not
         // offered. Their value is kept for when it is turned off. MAX draws no glass either.
         if !state.oldInterface && !state.maxInterface {
-            b.toggle("glassUI", icon("drop.fill"), l10n.glassUI, aorusL("Стеклянные панели и кнопки", "Glass bars and buttons"), \.glassUI, state)
+            b.toggle("glassUI", icon("drop.fill"), l10n.glassUI, aorusL("Стеклянные панели и кнопки", "Glass bars and buttons") + ". " + aorusL("Необходим перезапуск", "Restart required"), \.glassUI, state)
         }
         // MAX is one look: every other change to how the app looks steps aside while it is on,
         // and its row slides away with it. What was chosen is kept for when MAX is turned off.

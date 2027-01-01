@@ -143,15 +143,9 @@ public enum AorusGlassSnapshot {
     private static func freeze() {
         guard self.frozen.isEmpty else { return }
         guard UIApplication.shared.applicationState != .background else { return }
-        // Nothing to preserve when there is no glass to begin with. Interface 2.0 is one way to
-        // have some; the fork's own glass switch is the other. The first is read by its key, the
-        // way the patched Telegram code reads it, because the switch itself lives in the UI
-        // module and this runs from the core one — but the entitlement behind it is asked the
-        // same way every feature asks it, since a stored key on its own has never been
-        // permission to do anything in this fork.
-        let interfaceV2 = AorusLicenseAccess.isAllowed
-            && UserDefaults.standard.bool(forKey: "aorusgram_interface_v2")
-        guard interfaceV2 || AorusGramConfig.isEnabled(.glassUI) else { return }
+        // Interface 2.0 controls layout. Its saved switch may even refer to the
+        // next launch. Only active glass needs a synchronous backdrop capture.
+        guard AorusGramConfig.isEnabled(.glassUI) else { return }
         // Under the capture protection the switcher's card is the protection's branding, never
         // the app: a photograph would be taken for nothing, and of a canvas capture leaves blank.
         guard !AntiScreenshotManager.shared.protectsCapture else { return }

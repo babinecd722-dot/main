@@ -126,6 +126,17 @@ public struct AorusGlassStyle: Equatable {
         return self.material == .solid || self.material == .pixel
     }
 
+    /// A clear backing is only readable while a material is actually drawn.
+    /// Keep explicit non-glass designs intact and never mutate the cached style.
+    public func applyingGlassPreference(_ enabled: Bool, dark: Bool) -> AorusGlassStyle {
+        guard !enabled, !self.replacesGlass else { return self }
+        var plate = AorusGlassStyle()
+        plate.material = .solid
+        plate.isDark = dark
+        plate.roundness = self.roundness
+        return plate
+    }
+
     public var isPixel: Bool {
         return self.material == .pixel
     }
@@ -1174,12 +1185,12 @@ public final class AorusGlassSurface: NSObject {
             NotificationCenter.default.addObserver(self, selector: #selector(self.styleDidChange), name: AorusPluginAppearanceValues.didChangeNotification, object: nil)
             NotificationCenter.default.addObserver(self, selector: #selector(self.styleDidChange), name: Notification.Name("aorusgram_settings_changed"), object: nil)
         }
-        self.style = self.resolvedStyle()
         self.appliedGlassEnabled = (UserDefaults.standard.object(forKey: "aorusgram_feature_glass_ui") as? Bool) ?? true
+        self.style = self.resolvedStyle(glassEnabled: self.appliedGlassEnabled)
     }
 
     /// The style this pane is drawn with.
-    private func resolvedStyle() -> AorusGlassStyle {
+    private func resolvedStyle(glassEnabled: Bool) -> AorusGlassStyle {
         if self.keepsTelegramLook && AorusOldInterface.isEnabled {
             var style = AorusGlassStyle()
             style.isDark = self.isDark
@@ -1188,13 +1199,13 @@ public final class AorusGlassSurface: NSObject {
         if self.classicMenu && AorusOldInterface.isEnabled {
             return AorusGlassStyle.classic(dark: self.isDark, menu: true)
         }
-        return AorusGlassStyle.current(dark: self.isDark)
+        return AorusGlassStyle.current(dark: self.isDark).applyingGlassPreference(glassEnabled, dark: self.isDark)
     }
 
     /// Reads the style again for the appearance the pane is drawn in; answers it.
     @discardableResult
     public func refreshStyle() -> AorusGlassStyle {
-        self.style = self.resolvedStyle()
+        self.style = self.resolvedStyle(glassEnabled: self.appliedGlassEnabled)
         return self.style
     }
 
@@ -1465,8 +1476,8 @@ public final class AorusGlassSurface: NSObject {
             guard let self else {
                 return
             }
-            let style = self.resolvedStyle()
             let glassEnabled = (UserDefaults.standard.object(forKey: "aorusgram_feature_glass_ui") as? Bool) ?? true
+            let style = self.resolvedStyle(glassEnabled: glassEnabled)
             if style == self.style && glassEnabled == self.appliedGlassEnabled {
                 return
             }

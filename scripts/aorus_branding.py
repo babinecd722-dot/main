@@ -19771,10 +19771,27 @@ def patch_glass_global_toggle(tg: Path) -> None:
         )
         if anchor in t:
             t = t.replace(anchor, inject, 1)
+            # Alpha zero alone still generates the fallback glass and its 40 pt
+            # blurred shadow. Keep layout and fade-out intact, skip hidden work.
+            for old, new in (
+                ("glassHighlightRecognizer.isEnabled = isInteractive",
+                 "glassHighlightRecognizer.isEnabled = isInteractive && isVisible"),
+                ("legacyView.update(size: size, shape: shape, style: style, transition: transition)",
+                 "if isVisible { legacyView.update(size: size, shape: shape, style: style, transition: transition) }"),
+                ("if shadowShape != self.shadowImageShape || shadowView.image == nil {",
+                 "if isVisible && (shadowShape != self.shadowImageShape || shadowView.image == nil) {"),
+                ("if let foregroundView = self.foregroundView {\n                let fillColor: UIColor",
+                 "if let foregroundView = self.foregroundView, !isVisible {\n"
+                 "                transition.setAlpha(view: foregroundView, alpha: 0.0)\n"
+                 "            } else if let foregroundView = self.foregroundView {\n                let fillColor: UIColor"),
+            ):
+                if t.count(old) != 1:
+                    raise RuntimeError("GlassToggle: unexpected legacy glass renderer at " + old)
+                t = t.replace(old, new, 1)
             path.write_text(t, encoding="utf-8")
             print("GlassToggle: global glass gate injected into GlassBackgroundView.update")
         else:
-            print("GlassToggle: WARNING GlassBackgroundView.update anchor not found — glass NOT globally gated")
+            raise RuntimeError("GlassToggle: GlassBackgroundView.update anchor not found")
 
     # Context menus apply UIGlassEffect DIRECTLY (LensTransitionContainerEffectViewImpl),
     # bypassing GlassBackgroundView, so the global gate above does not reach them. Gate
@@ -23228,6 +23245,12 @@ _AORUS_GLASS_UPDATE_WRAPPER = r'''    // AorusGram: the glass as the person chos
                 self.params = nil
             }
             self.aorusTelegramUpdate(size: request.size, shape: request.shape, isDark: request.isDark, tintColor: request.tintColor, isInteractive: request.isInteractive, isVisible: request.isVisible, transition: transition)
+            // Native profile controls opt out of custom styles, but still need a
+            // backing while the material is off. Remove it on the same live toggle.
+            if !glassEnabled || self.aorusDecorationView != nil {
+                let style = AorusGlassStyle().applyingGlassPreference(glassEnabled, dark: request.isDark)
+                self.aorusUpdateDecoration(style: style, request: request, transition: transition, styleChanged: styleChanged)
+            }
             return
         }
         if AorusMaxInterface.isEnabled, case let .roundedRect(cornerRadius) = request.shape {
@@ -23301,7 +23324,7 @@ _AORUS_GLASS_UPDATE_WRAPPER = r'''    // AorusGram: the glass as the person chos
             NotificationCenter.default.addObserver(self, selector: #selector(self.aorusStyleDidChange), name: Notification.Name("aorusgram_settings_changed"), object: nil)
         }
         self.aorusRequest = request
-        let style = AorusGlassStyle.current(dark: request.isDark)
+        let style = AorusGlassStyle.current(dark: request.isDark).applyingGlassPreference(glassEnabled, dark: request.isDark)
         if self.aorusAppliedStyle != style || self.aorusAppliedGlassEnabled != glassEnabled {
             // Telegram applies its glass again only when what it is asked for changes.
             self.aorusAppliedStyle = style
@@ -23444,7 +23467,7 @@ _AORUS_GLASS_UPDATE_WRAPPER = r'''    // AorusGram: the glass as the person chos
                 if glassEnabled == self.aorusAppliedGlassEnabled {
                     return
                 }
-            } else if AorusGlassStyle.current(dark: request.isDark) == self.aorusAppliedStyle && glassEnabled == self.aorusAppliedGlassEnabled {
+            } else if glassEnabled == self.aorusAppliedGlassEnabled && AorusGlassStyle.current(dark: request.isDark).applyingGlassPreference(glassEnabled, dark: request.isDark) == self.aorusAppliedStyle {
                 return
             }
             self.aorusUpdate(request, transition: .easeInOut(duration: 0.25), styleChanged: true)

@@ -527,9 +527,128 @@ final class Host {
 Host().exercise()
 """)
 
+    def test_interface_switches_preserve_glass_choice(self):
+        sources = ROOT / "patches/submodules"
+        ui = sources / "AorusGramUI/Sources"
+        switches = (ui / "UI/GlassMorphism/AorusInterfaceV2.swift").read_text()
+        maximum = (ui / "Features/MaxInterface/AorusMaxInterfaceSwitch.swift").read_text()
+        # Exercise the actual writers against a private preferences domain.
+        writers = []
+        for mode, source, setter in (
+            ("AorusInterfaceV2", switches, "setEnabled"),
+            ("AorusOldInterface", switches, "setRequested"),
+            ("AorusMaxInterface", maximum, "setRequested"),
+        ):
+            definition = switches if mode == "AorusInterfaceV2" else (sources / f"Display/Source/{mode}.swift").read_text()
+            key = next(line for line in definition.splitlines() if "static let key =" in line)
+            write = block(source, f"public static func {setter}(")
+            write = write.replace("UserDefaults.standard", "testDefaults")
+            write = write.replace("CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)", "")
+            notice = 'static let changedNotification = Notification.Name("test")' if mode == "AorusInterfaceV2" else ""
+            writers.append(f"enum {mode} {{\n{key}\n{notice}\n{write}\n}}")
+        self.run_swift("""import Foundation
+enum AorusLicenseAccess { static var isAllowed = true }
+let domain = UUID().uuidString
+let testDefaults = UserDefaults(suiteName: domain)!
+defer { testDefaults.removePersistentDomain(forName: domain) }
+""" + "\n".join(writers) + """
+let keys = [AorusInterfaceV2.key, AorusOldInterface.key, AorusMaxInterface.key]
+let writes = [AorusInterfaceV2.setEnabled, AorusOldInterface.setRequested, AorusMaxInterface.setRequested]
+let glass = "aorusgram_feature_glass_ui"
+for enabled in [false, true] {
+    testDefaults.set(enabled, forKey: glass)
+    for from in writes.indices {
+        for to in writes.indices {
+            writes[from](true)
+            writes[to](true)
+            precondition(keys.indices.allSatisfy { testDefaults.bool(forKey: keys[$0]) == ($0 == to) })
+            writes[to](false)
+            precondition(keys.allSatisfy { !testDefaults.bool(forKey: $0) })
+            precondition(testDefaults.object(forKey: glass) as? Bool == enabled)
+        }
+    }
+}
+""")
+
+    def test_installed_glass_switch(self):
+        root = Path("telegram-ios/submodules")
+        if not root.is_dir():
+            self.skipTest("requires prepared Telegram sources")
+        engine = (root / "TelegramUI/Components/GlassBackgroundComponent/Sources/GlassBackgroundComponent.swift").read_text()
+        update = block(engine, "private func aorusUpdate(_ request:")
+        native = block(engine, "private func aorusTelegramUpdate(")
+        self.assertIn('boolPreference("aorusgram_feature_glass_ui", default: true)', native)
+        self.assertIn("glassHighlightRecognizer.isEnabled = isInteractive && isVisible", native)
+        self.assertIn("if isVisible { legacyView.update(", native)
+        self.assertIn("if isVisible && (shadowShape !=", native)
+        self.assertIn("if let foregroundView = self.foregroundView, !isVisible", native)
+        self.assertIn("applyingGlassPreference", block(update, "if self.aorusUsesNativeAppearance"))
+        self.assertIn("AorusGlassStyle.current(dark: request.isDark).applyingGlassPreference", update)
+        display = (root / "Display/Source/AorusGlassStyle.swift").read_text()
+        self.assertIn("applyingGlassPreference", block(display, "private func resolvedStyle("))
+        self.assertIn("self.resolvedStyle(glassEnabled: glassEnabled)", block(display, "func styleDidChange()"))
+
+    def test_glass_material_and_appearance_settings(self):
+        sources = ROOT / "patches/submodules"
+        style = (sources / "Display/Source/AorusGlassStyle.swift").read_text()
+        # Use the real value type, preference resolver and fill, without allocating UIKit views.
+        model = style[style.index("public struct AorusGlassStyle:"):style.index("    public var isPixel:")]
+        model += block(style, "public func plate(clear:") + "\n}"
+        self.run_swift("""import Foundation
+public struct UIColor: Equatable { let white: CGFloat; let alpha: CGFloat }
+""" + model + """
+for dark in [false, true] {
+    for material: AorusGlassStyle.Material? in [nil, .regular, .clear, .solid, .pixel] {
+        var custom = AorusGlassStyle()
+        custom.material = material
+        custom.roundness = 0.6
+        custom.isDark = dark
+        custom.shine = 0.4
+        custom.shadow = 0.7
+        custom.glow = UIColor(white: 0.4, alpha: 1.0)
+        custom.fill = [UIColor(white: 0.5, alpha: 0.2)]
+        let original = custom
+        let off = custom.applyingGlassPreference(false, dark: dark)
+        precondition(off.isDark == dark && off.roundness == custom.roundness)
+        precondition(off.replacesGlass)
+        if material == .solid || material == .pixel {
+            precondition(off == original)
+        } else {
+            precondition(off.material == .solid && !off.classicBlur)
+            precondition(off.tint == nil && off.glow == nil && off.shadow == 0 && off.shine == 0)
+            for clear in [false, true] {
+                let fill = off.plate(clear: clear, isDark: dark)
+                precondition(fill.count == 1 && fill[0].alpha > 0)
+                precondition((fill[0].white < 0.5) == dark)
+            }
+        }
+        precondition(custom.applyingGlassPreference(true, dark: dark) == original)
+    }
+}
+""")
+        ui = sources / "AorusGramUI/Sources"
+        settings = (ui / "AorusGramController.swift").read_text()
+        appearance = settings.split("case .appearance:\n        b.block", 1)[1].split("case .tabs:", 1)[0]
+        for key in ("interfaceV2", "oldInterface", "maxInterface", "glassUI", "amoledMode",
+                    "squareAvatars", "showStories", "profileReportButton", "subscriptionBanner"):
+            self.assertEqual(appearance.count(f'b.toggle("{key}"'), 1)
+            self.assertIn(fr"\.{key}, state", appearance)
+            if key in ("interfaceV2", "oldInterface", "maxInterface"):
+                self.assertIn(fr"keyPath == \AorusState.{key}", settings)
+            else:
+                self.assertIn(fr"\.{key}: {{", settings)
+        for key in ("font", "bubbles", "messageSettings", "appBadge", "animatedWallpapers", "animatedBanner"):
+            self.assertEqual(appearance.count(f'b.screen("{key}"'), 1)
+        self.assertIn('b.toggle("glassUI"', block(appearance, "if !state.oldInterface && !state.maxInterface"))
+        for root in (ui, ROOT / "AorusGram/Sources"):
+            swiftui = (root / "UI/GlassMorphism/GlassMorphismComponents.swift").read_text()
+            self.assertIn("!AorusOldInterface.isEnabled", block(swiftui, "private static func currentValue()"))
+
     def test_snapshot_media_layers(self):
         text = (ROOT / "AorusGram/Sources/Features/UI/AorusGlassSnapshot.swift").read_text()
         freeze = block(text, "private static func freeze()")
+        self.assertNotIn("aorusgram_interface_v2", freeze)
+        self.assertLess(freeze.index("guard AorusGramConfig.isEnabled(.glassUI) else"), freeze.index("self.windows()"))
         self.assertLess(freeze.index("self.canCapture(window.layer"), freeze.index("self.capture(window: window)"))
         self.assertIn('"AVPlayerLayer"', text)
         self.assertIn('"AVSampleBufferDisplayLayer"', text)

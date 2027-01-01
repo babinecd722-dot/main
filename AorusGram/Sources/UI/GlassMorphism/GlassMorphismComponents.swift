@@ -29,7 +29,7 @@ private final class AorusGlassEffectsPreference: ObservableObject {
     }
 
     private static func currentValue() -> Bool {
-        return AorusLicenseAccess.isAllowed
+        return AorusLicenseAccess.isAllowed && !AorusOldInterface.isEnabled
             && (UserDefaults.standard.object(forKey: "aorusgram_feature_glass_ui") as? Bool ?? true)
     }
 }

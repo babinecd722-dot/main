@@ -211,6 +211,7 @@ private final class AorusPerformanceHUDView: UIView {
     }
 
     private func updateGlassAppearance(enabled: Bool) {
+        let enabled = enabled && !AorusOldInterface.isEnabled
         guard glassEffectsEnabled != enabled else { return }
         glassEffectsEnabled = enabled
         if enabled {
