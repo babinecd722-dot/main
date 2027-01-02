@@ -167,17 +167,23 @@ for value: String? in [nil, "", "one.ton", "bad", nil] {
         self.assertIn("AorusAIToyLayout.sheet(in: bounds", (ai / "AorusAIWorkTrailSheet.swift").read_text())
         self.assertIn("closeButton.addTarget(self, action: #selector(closeSheet)", winter)
         self.assertIn("override func accessibilityPerformEscape()", winter)
-        self.run_swift("import Foundation\n" + block(winter, "enum AorusAIToyLayout") + """
+        self.run_swift("""import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
+""" + block(winter, "enum AorusAIToyLayout") + """
 let cases: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
     (568, 320, 0, 0), (844, 390, 47, 21), (932, 430, 59, 21), (1024, 768, 0, 20)
 ]
 for (w, h, inset, bottom) in cases {
     for expanded in [false, true] {
         for landscape in [false, true, false] {
-            let bounds = CGRect(x: 2, y: 3, width: landscape ? w : h, height: landscape ? h : w)
+            let size = CGSize(width: landscape ? w : h, height: landscape ? h : w)
+            let bounds = CGRect(origin: CGPoint(x: 2, y: 3), size: size)
             let frame = AorusAIToyLayout.sheet(in: bounds, topInset: 44, expanded: expanded)
-            precondition(frame.minX == bounds.minX && frame.width == bounds.width && frame.maxY == bounds.maxY)
-            precondition(frame.height == (landscape || !expanded ? floor(bounds.height / 2) : bounds.height - 52))
+            let expectedHeight: CGFloat = landscape || !expanded ? floor(size.height / 2) : size.height - 52
+            precondition(frame.minX == bounds.minX && frame.width == size.width)
+            precondition(frame.maxY == bounds.maxY && frame.height == expectedHeight)
             for lift in [CGFloat(35), 1000] {
                 let pulled = AorusAIToyLayout.sheet(in: bounds, topInset: 44, expanded: expanded, lift: lift)
                 precondition(pulled.maxY == frame.maxY && pulled.minY >= bounds.minY + 52)

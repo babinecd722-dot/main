@@ -1381,8 +1381,9 @@ jobs:
 
       - name: Verify chat startup, dictation and video recording lifecycle
         run: |
-          python3 aorusgram/scripts/tests/test_recent_changes.py
-          python3 aorusgram/scripts/tests/test_round_video_fixes.py
+          set -o pipefail
+          python3 aorusgram/scripts/tests/test_recent_changes.py -v 2>&1 | tee "$RUNNER_TEMP/build.log"
+          python3 aorusgram/scripts/tests/test_round_video_fixes.py -v 2>&1 | tee -a "$RUNNER_TEMP/build.log"
 
       - name: Verify Share extension URL handoff and MAX companion colors
         run: |
@@ -1810,7 +1811,7 @@ jobs:
             --buildNumber=${{ github.run_number }} \
             --configuration=release_arm64 \
             --outputBuildArtifactsPath $RUNNER_TEMP/artifacts \
-            2>&1 | tee "$RUNNER_TEMP/build.log" | tail -100
+            2>&1 | tee -a "$RUNNER_TEMP/build.log" | tail -100
           exit "${PIPESTATUS[0]}"
 
       - name: Show compile errors
