@@ -9,10 +9,29 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from aorus_branding import _AORUS_PROXY_SNIPPET, patch_block_ads, patch_local_wallet_owner
+from compiler_warnings_report import report
 from telegram13_list_check import block
 
 
 class RecentChangeTests(unittest.TestCase):
+    def test_build_diagnostic_counts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "build.log"
+            log.write_text("""CMake Warning (dev) at ConfigureChecks.cmake:37 (INCLUDE):
+This warning is for project developers.
+CMake Deprecation Warning at CMakeLists.txt:1 (cmake_minimum_required):
+rm: conftest.dSYM: is a directory
+warning: linker stderr: clang: overriding deployment target
+warning: 1 warning emitted
+Proofs/World.lean:42:8: warning: unused variable
+models.fbs:4:1: warning: invalid field name
+AorusTest.swift:12:3: warning: unused constant
+""")
+            result = report(log, None)
+        self.assertIn("1 unique; in AorusGram's code: 1", result)
+        for entry in ("2  CMake", "1  Configure cleanup", "1  Build tools", "1  Lean", "1  FlatBuffers"):
+            self.assertIn(entry, [line.strip() for line in result.splitlines()])
+
     def test_activation_migrations(self):
         relative = Path("submodules/TelegramCore/Sources/TelegramEngine/Messages/AdMessages.swift")
         source = Path("telegram-ios-pristine") / relative

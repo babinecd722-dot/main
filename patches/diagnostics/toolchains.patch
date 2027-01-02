@@ -158,14 +158,26 @@
      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/auto
 --- a/third-party/opus/build-opus-bazel.sh
 +++ b/third-party/opus/build-opus-bazel.sh
-@@ -7,5 +7,5 @@
+@@ -7,9 +7,9 @@
  SOURCE_CODE_ARCHIVE="$3"
 
 -MINIOSVERSION="13.0"
 +MINIOSVERSION="15.0"
 
  # USE_WEIGHTS_FILE: no neural weights in the library (about 2 MB); DRED and the deep concealment load them from the
-@@ -68,5 +68,13 @@
+ # blob :opus_dnn_weights at run time (OPUS_SET_DNN_BLOB), and are off without it.
+-OPT_CFLAGS="-Os -g -DUSE_WEIGHTS_FILE"
++OPT_CFLAGS="-Os -DUSE_WEIGHTS_FILE"
+ OPT_LDFLAGS=""
+ OPT_CONFIG_ARGS=""
+@@ -44,5 +44,5 @@
+     ${OPT_CONFIG_ARGS} \
+     --prefix="${INTERDIR}" \
+-    CFLAGS="$CFLAGS ${OPT_CFLAGS} -fPIC" \
++    CFLAGS="$CFLAGS ${OPT_CFLAGS} -g -fPIC" \
+     LDFLAGS="$LDFLAGS ${OPT_LDFLAGS}"
+
+@@ -68,5 +68,61 @@
  fi
 
 -SDK_PATH="$(xcrun --sdk $PLATFORM --show-sdk-path 2>/dev/null)"
@@ -177,12 +189,154 @@
 +NM="$(xcrun --sdk "$PLATFORM" --find nm)"
 +RANLIB="$(xcrun --sdk "$PLATFORM" --find ranlib)"
 +STRIP="$(xcrun --sdk "$PLATFORM" --find strip)"
-+export CC CXX AR NM RANLIB STRIP
++FILECMD="$(command -v file)"
++OBJDUMP="$(xcrun --sdk "$PLATFORM" --find objdump)"
++DSYMUTIL="$(xcrun --sdk "$PLATFORM" --find dsymutil)"
++NMEDIT="$(xcrun --sdk "$PLATFORM" --find nmedit)"
++LIPO="$(xcrun --sdk "$PLATFORM" --find lipo)"
++OTOOL="$(xcrun --sdk "$PLATFORM" --find otool)"
++export CC CXX AR NM RANLIB STRIP FILECMD OBJDUMP DSYMUTIL NMEDIT LIPO OTOOL
++
++# Modern Apple linkers use a single module by default. Check the SDK's
++# actual dylib link and exported symbol instead of passing the obsolete
++# -single_module switch from Opus 1.6.1's bundled Libtool.
++python3 - <<'PY'
++from pathlib import Path
++path = Path("configure")
++source = path.read_text()
++def probe_start(option):
++    diagnostic = source.index("checking for " + option + " linker flag")
++    return source.rindex("\n", 0, diagnostic) + 1
++
++start = probe_start("-single_module")
++end = probe_start("-exported_symbols_list")
++source = source[:start] + """
++    echo "checking Darwin default dylib linkage"
++    echo "int opus_link_probe(void) { return 1; }" > conftest.c
++    if $LTCC $LTCFLAGS $LDFLAGS -dynamiclib -o libconftest.dylib conftest.c &&
++       test -s libconftest.dylib &&
++       "$NM" -gU libconftest.dylib | grep -q '_opus_link_probe$'; then
++      echo "Darwin dylib linkage and export verified"
++    else
++      as_fn_error 1 "Darwin dylib link or export failed" "$LINENO" 5
++    fi
++    rm -f libconftest.dylib conftest.c
++
++""" + source[end:]
++start = source.index('    if test yes = "$lt_cv_apple_cc_single_mod"; then')
++end = source.index('    if test yes = "$lt_cv_ld_exported_symbols_list"; then', start)
++path.write_text(source[:start] + source[end:])
++PY
++
++# Pass the same target and SDK to the link probes and the actual compiler.
++case "$PLATFORM" in
++  iphoneos) DEPLOYMENT="-miphoneos-version-min=$MINIOSVERSION" ;;
++  iphonesimulator) DEPLOYMENT="-mios-simulator-version-min=$MINIOSVERSION" ;;
++  macosx) DEPLOYMENT="-mmacosx-version-min=14.0" ;;
++esac
++TARGET_FLAGS="$EXTRA_CFLAGS $DEPLOYMENT -isysroot $SDK_PATH"
++# Keep debug info for the library. Linking temporary Autoconf programs with
++# -g also creates conftest.dSYM directories that its cleanup cannot remove.
++BUILD_FLAGS="$CFLAGS $TARGET_FLAGS $OPT_CFLAGS -fPIE"
 
  mkdir -p "${INTERDIR}"
-@@ -77,4 +85,4 @@
-   CFLAGS="$CFLAGS ${EXTRA_CFLAGS} ${OPT_CFLAGS} -fPIE -miphoneos-version-min=${MINIOSVERSION} -I${OUTPUTDIR}/include -isysroot ${SDK_PATH}" \
+@@ -74,7 +130,9 @@
+ ./configure --disable-shared --enable-static --with-pic --disable-extra-programs --disable-doc --disable-asm --enable-intrinsics --enable-dred ${EXTRA_CONFIG} \
+   --prefix="${INTERDIR}" \
+-  LDFLAGS="$LDFLAGS ${OPT_LDFLAGS} -fPIE -miphoneos-version-min=${MINIOSVERSION} -L${OUTPUTDIR}/lib" \
+-  CFLAGS="$CFLAGS ${EXTRA_CFLAGS} ${OPT_CFLAGS} -fPIE -miphoneos-version-min=${MINIOSVERSION} -I${OUTPUTDIR}/include -isysroot ${SDK_PATH}" \
++  LDFLAGS="$LDFLAGS ${OPT_LDFLAGS} -fPIE" \
++  CFLAGS="$BUILD_FLAGS"
 
 -make -j
++# Append to the flags chosen by configure, including stack protection.
++printf '\nCFLAGS += -g\n' >> Makefile
 +make -j"$(/usr/sbin/sysctl -n hw.ncpu || echo 2)"
  make install
+--- a/submodules/TelegramUI/Components/Calls/VoiceChatActionButton/BUILD
++++ b/submodules/TelegramUI/Components/Calls/VoiceChatActionButton/BUILD
+@@ -42,7 +42,15 @@
+ )
+
++# The current catalog contains only the root and namespace descriptors.
++# Bundle the entire catalog as soon as an actual resource is added.
++voice_assets = glob(["VoiceChatActionButtonAssets.xcassets/**"])
++voice_payload = [path for path in voice_assets if path not in [
++    "VoiceChatActionButtonAssets.xcassets/Contents.json",
++    "VoiceChatActionButtonAssets.xcassets/VoiceChatActionButton/Contents.json",
++]]
++
+ filegroup(
+     name = "Assets",
+-    srcs = glob(["VoiceChatActionButtonAssets.xcassets/**"]),
++    srcs = voice_assets,
+     visibility = ["//visibility:public"],
+ )
+@@ -59,6 +67,5 @@
+     data = [
+         ":VoiceChatActionButtonMetalSourcesBundle",
+-        ":Assets",
+-    ],
++    ] + ([":Assets"] if voice_payload else []),
+     deps = [
+         "//submodules/Display",
+--- a/third-party/yasm/BUILD
++++ b/third-party/yasm/BUILD
+@@ -43,5 +43,5 @@
+     mkdir build
+     cd build
+-    "$$CMAKE_BIN" .. -DYASM_BUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DPYTHON_EXECUTABLE="$$(which python3)"
++    "$$CMAKE_BIN" .. -DYASM_BUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DPython3_EXECUTABLE="$$(which python3)"
+     make -j $$core_count
+     popd
+--- a/third-party/yasm/yasm-1.3.0/CMakeLists.txt
++++ b/third-party/yasm/yasm-1.3.0/CMakeLists.txt
+@@ -1,4 +1,4 @@
++CMAKE_MINIMUM_REQUIRED(VERSION 3.12)
+ PROJECT(yasm)
+-CMAKE_MINIMUM_REQUIRED(VERSION 3.5)
+ if (COMMAND cmake_policy)
+     cmake_policy(SET CMP0003 NEW)
+--- a/third-party/yasm/yasm-1.3.0/ConfigureChecks.cmake
++++ b/third-party/yasm/yasm-1.3.0/ConfigureChecks.cmake
+@@ -35,8 +35,6 @@
+ ADD_DEFINITIONS(-DHAVE_CONFIG_H)
+
+-INCLUDE(FindPythonInterp)
+-IF (NOT PYTHON_EXECUTABLE)
+-    MESSAGE(FATAL_ERROR "Could not find Python executable")
+-ENDIF (NOT PYTHON_EXECUTABLE)
++FIND_PACKAGE(Python3 REQUIRED COMPONENTS Interpreter)
++SET(PYTHON_EXECUTABLE "${Python3_EXECUTABLE}")
+
+ IF (CMAKE_COMPILER_IS_GNUCXX)
+--- a/third-party/mozjpeg/mozjpeg/CMakeLists.txt
++++ b/third-party/mozjpeg/mozjpeg/CMakeLists.txt
+@@ -1,3 +1,3 @@
+-cmake_minimum_required(VERSION 2.8.12)
++cmake_minimum_required(VERSION 3.10)
+ # When using CMake 3.4 and later, don't export symbols from executables unless
+ # the CMAKE_ENABLE_EXPORTS variable is set.
+--- a/third-party/mozjpeg/build-mozjpeg-bazel.sh
++++ b/third-party/mozjpeg/build-mozjpeg-bazel.sh
+@@ -22,5 +22,5 @@
+   echo "set(CMAKE_C_COMPILER $(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang)" >> toolchain.cmake
+
+-  cmake -G"Unix Makefiles" -DCMAKE_TOOLCHAIN_FILE=toolchain.cmake -DCMAKE_OSX_SYSROOT=${IOS_SYSROOT[0]} -DPNG_SUPPORTED=FALSE -DENABLE_SHARED=FALSE -DWITH_JPEG8=1 -DBUILD=10000 -DCMAKE_POLICY_VERSION_MINIMUM=3.5 ../mozjpeg
++  cmake -G"Unix Makefiles" -DCMAKE_TOOLCHAIN_FILE=toolchain.cmake -DCMAKE_OSX_SYSROOT=${IOS_SYSROOT[0]} -DPNG_SUPPORTED=FALSE -DENABLE_SHARED=FALSE -DWITH_JPEG8=1 -DBUILD=10000 ../mozjpeg
+   make
+ elif [ "$ARCH" = "sim_arm64" ]; then
+@@ -38,5 +38,5 @@
+   echo "set(CMAKE_C_COMPILER $(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang)" >> toolchain.cmake
+
+-  cmake -G"Unix Makefiles" -DCMAKE_TOOLCHAIN_FILE=toolchain.cmake -DCMAKE_OSX_SYSROOT=${IOS_SYSROOT[0]} -DPNG_SUPPORTED=FALSE -DENABLE_SHARED=FALSE -DWITH_JPEG8=1 -DBUILD=10000 -DCMAKE_POLICY_VERSION_MINIMUM=3.5 ../mozjpeg
++  cmake -G"Unix Makefiles" -DCMAKE_TOOLCHAIN_FILE=toolchain.cmake -DCMAKE_OSX_SYSROOT=${IOS_SYSROOT[0]} -DPNG_SUPPORTED=FALSE -DENABLE_SHARED=FALSE -DWITH_JPEG8=1 -DBUILD=10000 ../mozjpeg
+   make
+ elif [ "$ARCH" = "macos_arm64" ]; then
+@@ -54,5 +54,5 @@
+   echo "set(CMAKE_C_COMPILER $(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang)" >> toolchain.cmake
+
+-  cmake -G"Unix Makefiles" -DCMAKE_TOOLCHAIN_FILE=toolchain.cmake -DCMAKE_OSX_SYSROOT=${IOS_SYSROOT[0]} -DPNG_SUPPORTED=FALSE -DENABLE_SHARED=FALSE -DWITH_JPEG8=1 -DBUILD=10000 -DCMAKE_POLICY_VERSION_MINIMUM=3.5 ../mozjpeg
++  cmake -G"Unix Makefiles" -DCMAKE_TOOLCHAIN_FILE=toolchain.cmake -DCMAKE_OSX_SYSROOT=${IOS_SYSROOT[0]} -DPNG_SUPPORTED=FALSE -DENABLE_SHARED=FALSE -DWITH_JPEG8=1 -DBUILD=10000 ../mozjpeg
+   make
+ else

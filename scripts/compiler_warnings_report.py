@@ -74,6 +74,14 @@ def report(log: Path, tree: Path | None, pristine: Path | None = None) -> str:
     seen: dict[tuple[str, int, str], None] = {}
     other = Counter()
     for raw in log.read_text(encoding="utf-8", errors="replace").splitlines():
+        # CMake can put "(dev) at ..." or "at ..." after Warning, with
+        # no colon. Count the header only, not the advice printed below it.
+        if re.match(r"^\s*CMake (?:Deprecation )?Warning\b", raw):
+            other["CMake"] += 1
+            continue
+        if raw.lstrip().startswith("rm: conftest."):
+            other["Configure cleanup"] += 1
+            continue
         if "warning:" not in raw.lower() and "command not found" not in raw:
             continue
         match = WARNING.search(raw) if ": warning: " in raw else None

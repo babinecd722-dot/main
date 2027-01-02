@@ -22,6 +22,11 @@
 -    rw [if_pos (by simp [hview])]
 +    rw [ite_eq_left (by simp [hview])]
      dsimp only
+@@ -664,3 +664,3 @@
+   · simp only [hb, ↓reduceIte]; exact hpush _ (hfold _ _ (h0 _).1 (h0 _).2).1
+-  · simp only [hb, ↓reduceIte]; exact (hfold _ _ (h0 _).1 (h0 _).2).1
++  · simp only [hb]; exact (hfold _ _ (h0 _).1 (h0 _).2).1
+
 --- a/submodules/TelegramCore/SyncCore/Proofs/Channels/Keeps.lean
 +++ b/submodules/TelegramCore/SyncCore/Proofs/Channels/Keeps.lean
 @@ -41,3 +41,3 @@
@@ -46,13 +51,16 @@
 -  simp [State.run, State.set, State.token, List.filter_cons, List.filter_filter]
 +  simp [State.run, State.set, State.token, List.filter_filter]
 
-@@ -306,4 +306,4 @@
+@@ -306,6 +306,6 @@
    · rename_i h
 -    rw [if_pos (by simpa [State.set] using h)]
 -    simp [State.set, State.token, List.filter_cons, List.filter_filter]
 +    rw [ite_eq_left (by simpa [State.set] using h)]
 +    simp [State.set, State.token, List.filter_filter]
    · rename_i h
+-    rw [if_neg (by simpa [State.set] using h), set_set]
++    rw [ite_eq_right (by simpa [State.set] using h), set_set]
+
 @@ -351,3 +351,3 @@
 
 -theorem liveR_idle {s : State H} (hs : Live s) {id : ChannelId} {c : Channel H}
@@ -116,6 +124,11 @@
 -  rw [if_pos (by simp [htop])]
 +  rw [ite_eq_left (by simp [htop])]
    unfold ChatListStore.lists
+@@ -142,3 +142,3 @@
+           · left; apply lists_writePinned
+-            simp [ChatListStore.write, ChatListStore.lists, List.contains_append]
++            simp [ChatListStore.write, ChatListStore.lists]
+           · right
 @@ -210,3 +210,3 @@
      intro q hq; rw [hlisted]; simp only [List.contains_append, Bool.or_eq_true]; exact Or.inl hq
 -  have hself : (w.moved peer).store.listed.contains peer = true := by rw [hlisted]; simp [List.contains_append]
@@ -128,6 +141,11 @@
 -        unfold CtChat.applyPushPre; rw [if_pos (by simp [hst])]
 +        unfold CtChat.applyPushPre; rw [ite_eq_left (by simp [hst])]
          exact mem_excuseAll_ids (List.mem_singleton_self _)
+@@ -361,3 +361,3 @@
+ theorem agree_readLocal {w W w' : CounterWorld} {c : CtChat} {id : Nat} {i : CounterIndex} (hm : c.MemOk w)
+-    (hi : c.index = some i) (hinv : i.Inv) (hpush : ∀ q ∈ w.pushes, q.key = c.key → q ∈ w'.pushes)
++    (hi : c.index = some i) (_ : i.Inv) (hpush : ∀ q ∈ w.pushes, q.key = c.key → q ∈ w'.pushes)
+     (hW : ∀ q ∈ W.pushes, q.key = c.key → q ∈ w'.pushes) :
 @@ -1190,3 +1190,3 @@
  theorem AgreeInv.committed {w : CounterWorld} (h : AgreeInv w) (t : Token) (r : CommitResult) :
 -    AgreeInv (w.committed t r) := h.of_chats rfl (fun q hq => hq) (fun a ha => ha)
@@ -154,9 +172,11 @@
 -  unfold prior; rw [if_pos this]
 +  unfold prior; rw [ite_eq_left this]
 
-@@ -521,3 +521,3 @@
-   · simp only [hk, if_true]
+@@ -520,4 +520,4 @@
+   by_cases hk : CounterWorld.keptOut c p
+-  · simp only [hk, if_true]
 -  · simp only [hk, Bool.false_eq_true, if_false]
++  · simp only [hk, ite_true]
 +  · simp only [hk, Bool.false_eq_true, ite_false]
      rfl
 --- a/submodules/TelegramCore/SyncCore/Proofs/Counters/Exact.lean
@@ -166,6 +186,11 @@
 -  · rw [if_pos (List.contains_iff_mem.mpr hn)] at h; cases h
 +  · rw [ite_eq_left (List.contains_iff_mem.mpr hn)] at h; cases h
 
+@@ -782,3 +782,3 @@
+       have hxm := List.contains_iff_mem.mp hmc
+-      rw [if_pos hmc] at hh
++      rw [ite_eq_left hmc] at hh
+       obtain ⟨hm, _, hrest⟩ := CounterIndex.write_facts (i.removeMember x) (i.count - 1) i.confirmed true false
 @@ -803,3 +803,3 @@
          · rename_i hih
 -          rw [if_neg hmc, if_neg hnc, if_neg hih] at hc' hh
@@ -176,6 +201,11 @@
 -            rw [if_neg hlt] at hh
 +            rw [ite_eq_right hlt] at hh
              have hz : i.count = i.members.length := by omega
+@@ -813,3 +813,3 @@
+             · refine ⟨[], 0, ?_⟩
+-              rw [if_neg hlt]
++              rw [ite_eq_right hlt]
+               refine wit_zero f hm ?_ (fun y hk => by rw [CounterIndex.known_eq hm hn' hh' y] at hk; exact hk)
 @@ -855,3 +855,3 @@
  theorem countOk_resetTo {w w' : CounterWorld} {c c' : CtChat} {a : Nat} {S : List Nat} (hS : Snap w c a S) {top : Nat}
 -    (htopS : ∀ id ∈ S, id ≤ top) (hserver : c'.server = c.server) (hnd : c.server.Nodup)
@@ -191,16 +221,26 @@
 -  ⟨fun _ h => h, fun _ => Or.inl rfl, fun i => Or.inr (Nat.lt_succ_self _)⟩
 +  ⟨fun _ h => h, fun _ => Or.inl rfl, fun _ => Or.inr (Nat.lt_succ_self _)⟩
 
-@@ -1910,3 +1910,3 @@
+@@ -1910,4 +1910,4 @@
    cases hk : CounterWorld.keptOut c p
 -  · simp only [Bool.false_eq_true, if_false]; exact applyPush_pushIdx c p hk
+-  · simp only [if_true]; exact applyPush_kept c p hk
 +  · simp only [Bool.false_eq_true, ite_false]; exact applyPush_pushIdx c p hk
-   · simp only [if_true]; exact applyPush_kept c p hk
-@@ -1968,3 +1968,3 @@
++  · simp only [ite_true]; exact applyPush_kept c p hk
+
+@@ -1954,3 +1954,3 @@
+ theorem pF_step {w w' W : CounterWorld} {i0 : Nat} {p : CtPush} (hp : w.pushes[i0]? = some p)
+-    (hw' : w'.pushes = w.pushes.eraseIdx i0) {c : CtChat} (hck : c.key = p.key) (h : c.CountOk w) (hsh : c.Shape)
++    (hw' : w'.pushes = w.pushes.eraseIdx i0) {c : CtChat} (_ : c.key = p.key) (h : c.CountOk w) (hsh : c.Shape)
+     (hok : c.Ok) (hso : c.ServerOk) (htr : c.PushTruthAt p) (hev : (c.lastEvent.map (·.1)).Nodup)
+@@ -1968,5 +1968,5 @@
      -- A kept-out push unconfirms: nothing to witness.
 -    simp only [pStep, hkept, if_true, keptStep_confirmed] at hcj
 +    simp only [pStep, hkept, ite_true, keptStep_confirmed] at hcj
      cases hcj
+-  simp only [pStep, hkept, Bool.false_eq_true, if_false] at hcj ⊢
++  simp only [pStep, hkept, Bool.false_eq_true, ite_false] at hcj ⊢
+   obtain ⟨U, e, hw⟩ := h i hi (pushIdx_confirmed hcj) (by rw [← hra]; exact hrj)
 @@ -1990,3 +1990,3 @@
      · right; apply hpre
 -      unfold CtChat.applyPushPre; rw [if_pos hpre']
@@ -211,6 +251,11 @@
 -    rw [if_pos rfl]
 +    rw [ite_eq_left rfl]
      exact List.mem_map.mpr ⟨_, List.mem_filter.mpr ⟨List.mem_append_right _ (List.mem_singleton_self _),
+@@ -2250,3 +2250,3 @@
+   have hp : i0.prior id = .member := by
+-    unfold CounterIndex.prior; rw [if_pos (List.contains_iff_mem.mpr hm0)]
++    unfold CounterIndex.prior; rw [ite_eq_left (List.contains_iff_mem.mpr hm0)]
+   have he : i0.setMember id false = (i0.removeMember id).write (i0.count - 1) i0.confirmed true false := by
 @@ -2491,3 +2491,3 @@
  /-- A chat's own reset from the server now (`resetKey`): D5, the shape, a hole step. -/
 -theorem rkF_step {w W : CounterWorld} {c : CtChat} (a : Nat) (h : c.CountOk w) (hsh : c.Shape) (hok : c.Ok)
@@ -221,6 +266,11 @@
 -  rw [if_neg (by omega)]
 +  rw [ite_eq_right (by omega)]
    dsimp only
+@@ -2830,3 +2830,3 @@
+             CounterIndex.touch).index = _
+-          rw [if_pos hcv]; simp [CtChat.withIndex, hci]
++          rw [ite_eq_left hcv]; simp [CtChat.withIndex, hci]
+         have hnh : i.holes = [] := hole_noHoles hci hinv (by
 @@ -2852,3 +2852,3 @@
              CounterIndex.touch).index = _
 -          rw [if_neg (by simp [hcv])]; rfl
@@ -236,7 +286,7 @@
 @@ -749,3 +749,3 @@
      · intro e he
 -      simp only [List.mem_cons, List.mem_singleton, List.not_mem_nil, or_false, Array.toList] at he
-+      simp only [List.mem_cons, List.mem_singleton, List.not_mem_nil, or_false] at he
++      simp only [List.mem_cons, List.not_mem_nil, or_false] at he
        rcases he with rfl | rfl
 @@ -783,3 +783,3 @@
      · intro e he
@@ -258,21 +308,41 @@
 -      rw [if_pos hc]
 +      rw [ite_eq_left hc]
        have h := (base.trans (f := fun s1 => Stepped.none (s1.putBack (.fill k lo hi))) (putBack_tr _ _)).trans
+@@ -1762,3 +1762,3 @@
+     · dsimp only
+-      rw [if_neg hc]
++      rw [ite_eq_right hc]
+       simpa [Stepped.andThen, Stepped.none, State.drop, hreq] using plain
 @@ -1939,3 +1939,3 @@
      dsimp only
 -    rw [if_neg (by simp [he])]
 +    rw [ite_eq_right (by simp [he])]
      unfold State.backOff
+@@ -2204,3 +2204,3 @@
+ theorem reqNew_same {s : State} {st : Stepped H} (h : st.state.running = s.running) :
+-    ∀ o ∈ st.state.running, o ∉ s.running → o.stage = .request := fun o ho hno => absurd (h ▸ ho) hno
++    ∀ o ∈ st.state.running, o ∉ s.running → o.stage = .request := fun _ ho hno => absurd (h ▸ ho) hno
+
 @@ -2463,3 +2463,3 @@
      dsimp only
 -    rw [if_neg (by rw [hb e rfl]; simp)]
 +    rw [ite_eq_right (by rw [hb e rfl]; simp)]
      unfold State.backOff
+@@ -2545,3 +2545,3 @@
+     dsimp only
+-    rw [if_neg (by rw [hb e rfl]; simp)]
++    rw [ite_eq_right (by rw [hb e rfl]; simp)]
+     exact backOff_gone s o _ hf
 @@ -2946,3 +2946,3 @@
              dsimp only
 -            rw [if_neg (by simp [he])]
 +            rw [ite_eq_right (by simp [he])]
              exact backOff_reqNew s o _
+@@ -3031,3 +3031,3 @@
+       rcases h with h | h
+-      · simp only [Array.toList, List.mem_singleton, Effect.send.injEq] at h
++      · simp only [List.mem_singleton, Effect.send.injEq] at h
+         obtain ⟨rfl, rfl⟩ := h
 @@ -3254,3 +3254,3 @@
            dsimp only
 -          rw [if_neg (by simp [he])]
@@ -285,28 +355,34 @@
 -    simp [CounterWorld.opToks, he, hWe, hWr, hWi, List.filterMap_cons, List.count_append, List.count_cons]
 +    simp [CounterWorld.opToks, he, hWe, hWr, hWi, List.count_append, List.count_cons]
      omega
-@@ -781,3 +781,3 @@
+@@ -781,4 +781,4 @@
      cases e with
 -    | send t r => exact (filterMap_opTok_sublist l).cons₂ _
+-    | commit t p => exact (filterMap_opTok_sublist l).cons₂ _
 +    | send t r => exact (filterMap_opTok_sublist l).cons_cons _
-     | commit t p => exact (filterMap_opTok_sublist l).cons₂ _
-@@ -2108,3 +2108,3 @@
++    | commit t p => exact (filterMap_opTok_sublist l).cons_cons _
+     | startTimer t ms => exact (filterMap_opTok_sublist l).cons _
+@@ -2108,5 +2108,5 @@
      rcases Option.eq_none_or_eq_some w.core with hcore | ⟨s, hcore⟩
 -    · rw [if_neg (by rw [hcore]; simp)] at hn; cases hn
 +    · rw [ite_eq_right (by rw [hcore]; simp)] at hn; cases hn
      · obtain ⟨hf, hs⟩ := run s hcore
+-      rw [if_pos (by rw [hcore]; rfl)] at hn
++      rw [ite_eq_left (by rw [hcore]; rfl)] at hn
+       simp only [Option.map_eq_some_iff] at hn
 --- a/submodules/TelegramCore/SyncCore/Proofs/Counters/Liveness.lean
 +++ b/submodules/TelegramCore/SyncCore/Proofs/Counters/Liveness.lean
-@@ -458,4 +458,4 @@
+@@ -458,8 +458,8 @@
      · have : isComIn x = false := by cases x <;> simp_all [isAnsIn, isComIn]
 -      rw [hk, if_pos rfl] at e1 hcm
 -      rw [this, if_neg Bool.false_ne_true] at e2
 +      rw [hk, ite_eq_left rfl] at e1 hcm
 +      rw [this, ite_eq_right Bool.false_ne_true] at e2
        omega
-@@ -463,3 +463,3 @@
-       rw [hk, if_pos rfl] at e2
+     · have : isAnsIn x = false := by cases x <;> simp_all [isAnsIn, isComIn]
+-      rw [hk, if_pos rfl] at e2
 -      rw [this, if_neg Bool.false_ne_true] at e1 hcm
++      rw [hk, ite_eq_left rfl] at e2
 +      rw [this, ite_eq_right Bool.false_ne_true] at e1 hcm
        omega
 @@ -622,3 +622,3 @@
@@ -314,21 +390,41 @@
 -  simp only [CounterWorld.move, CounterWorld.next, hsome, if_true, hx, Option.map_some]
 +  simp only [CounterWorld.move, CounterWorld.next, hsome, ite_true, hx, Option.map_some]
    rw [ct_feed_some (w := ({ w with inbox := w.inbox.eraseIdx i } : CounterWorld)) hc x]
+@@ -632,3 +632,3 @@
+     simp [hv, ht]
+-  simp only [CounterWorld.move, CounterWorld.next, hc, hco, hi, hcond, if_true, Option.map_some, CounterWorld.feed]
++  simp only [CounterWorld.move, CounterWorld.next, hc, hco, hi, hcond, ite_true, Option.map_some, CounterWorld.feed]
+   exact congrArg some (noteStats_id rfl)
 @@ -638,3 +638,3 @@
      w.move (.wantReadAll k) = some { w with core := some (s.step (H := Token) (.readAll k v)).state, effects := w.effects ++ (s.step (.readAll k v)).effects.toList } := by
 -  simp only [CounterWorld.move, CounterWorld.next, hc, hco, hra, hh, Bool.false_eq_true, if_false, Option.map_some,
 +  simp only [CounterWorld.move, CounterWorld.next, hc, hco, hra, hh, Bool.false_eq_true, ite_false, Option.map_some,
      CounterWorld.feed]
+@@ -708,3 +708,3 @@
+     rw [hn]
+-    simp [List.find?_cons, Function.comp]
++    simp [Function.comp]
+   unfold State.step
 @@ -1144,3 +1144,3 @@
    · rename_i hra
 -    rw [if_pos hra] at hag
 +    rw [ite_eq_left hra] at hag
      refine ⟨committed_ag rfl hag, fun k' _ => ?_, ?_⟩
+@@ -1149,3 +1149,3 @@
+   · rename_i hra
+-    rw [if_neg hra] at hag
++    rw [ite_eq_right hra] at hag
+     refine ⟨committed_ag (keeps_changeChat _ _ _).inbox hag, fun k' hk' => ?_, ?_⟩
 @@ -1171,3 +1171,3 @@
    · rename_i hn
 -    rw [if_pos hn] at hag
 +    rw [ite_eq_left hn] at hag
      have hnr : ∃ v', W.readAllOf k = some v' ∧ v' ≠ v := by
+@@ -1187,3 +1187,3 @@
+   · rename_i hn
+-    rw [if_neg hn] at hag
++    rw [ite_eq_right hn] at hag
+     have hnr : W.readAllOf k = none ∨ W.readAllOf k = some v := by
 @@ -1285,3 +1285,3 @@
  theorem keys_resetKey (w : CounterWorld) (k : Key) : (w.resetKey k).chats.map (·.key) = w.chats.map (·.key) :=
 -  keys_changeChat w k (fun c => writeAnswer_key ..)
@@ -346,11 +442,21 @@
 -  rw [CtChat.applyPush_eq, if_neg (by simp [hk])]
 +  rw [CtChat.applyPush_eq, ite_eq_right (by simp [hk])]
    cases kind <;> rfl
+@@ -608,3 +608,3 @@
+     CounterWorld.applyPush c p = (CtChat.applyPushPre c p).withIndex (CtChat.keptStep p) := by
+-  rw [CtChat.applyPush_eq, if_pos hk]
++  rw [CtChat.applyPush_eq, ite_eq_left hk]
+
 @@ -659,3 +659,3 @@
        have hx : p.id ∈ (CtChat.applyPushPre c p).excused := by
 -        unfold CtChat.applyPushPre; rw [if_pos (by simp [hci])]; exact mem_excuseAll_ids (List.mem_singleton_self _)
 +        unfold CtChat.applyPushPre; rw [ite_eq_left (by simp [hci])]; exact mem_excuseAll_ids (List.mem_singleton_self _)
        refine chatStep_keep htop (Or.inr ?_) hra1 hk1 hs1 he1 hr1 (fun _ i' hi' => ?_) hx1 ?_
+@@ -680,3 +680,3 @@
+     have hx : p.id ∈ (CtChat.applyPushPre c p).excused := by
+-      unfold CtChat.applyPushPre; rw [if_pos (by simp [hci])]; exact mem_excuseAll_ids (List.mem_singleton_self _)
++      unfold CtChat.applyPushPre; rw [ite_eq_left (by simp [hci])]; exact mem_excuseAll_ids (List.mem_singleton_self _)
+     refine chatStep_keep htop (Or.inr ?_) hra1 hk1 hs1 he1 hr1 (fun _ i' hi' => ?_) hx1 ?_
 @@ -709,3 +709,3 @@
            · exfalso; apply hpre
 -            unfold CtChat.applyPushPre; rw [if_pos (by simp [hst])]
@@ -359,7 +465,7 @@
 @@ -998,3 +998,3 @@
      RowsInv (w.committed t r) :=
 -  h.of_chats rfl (fun p hp => hp) (fun a ha => ha) (fun q hq => Or.inl hq)
-+  h.of_chats rfl (fun p hp => hp) (fun _ ha => ha) (fun _ hq => Or.inl hq)
++  h.of_chats rfl (fun _ hp => hp) (fun _ ha => ha) (fun _ hq => Or.inl hq)
 
 @@ -1055,3 +1055,3 @@
            · simp [CtChat.withIndex, hci] at hi'
@@ -376,6 +482,11 @@
 -        rw [if_neg (by simp [hv])]
 +        rw [ite_eq_right (by simp [hv])]
          refine chatStep_keep (Nat.le_refl _) (Or.inr ?_) (by rw [hr0]) rfl rfl rfl rfl (fun _ i' hi' => ?_)
+@@ -1364,3 +1364,3 @@
+         refine Or.inr ⟨i.version, _, by simp [CtChat.version, hci], rfl, ?_⟩
+-        simp only [hci]
++        simp only
+         exact CounterIndex.ver_zeroed i
 --- a/submodules/TelegramCore/SyncCore/Proofs/Counters/Safety.lean
 +++ b/submodules/TelegramCore/SyncCore/Proofs/Counters/Safety.lean
 @@ -282,3 +282,3 @@
@@ -426,11 +537,21 @@
 -  rw [if_neg (by omega)]
 +  rw [ite_eq_right (by omega)]
    suffices key : ∀ (hs : List (Nat × Nat)), hs.foldl (fun acc h => subtractRange acc h.1 h.2) [] = [] from key holes
+@@ -1681,3 +1681,3 @@
+     simp only [clipTo]
+-    exact List.filterMap_eq_nil_iff.mpr fun x _ => by rw [if_neg (by omega)]
++    exact List.filterMap_eq_nil_iff.mpr fun x _ => by rw [ite_eq_right (by omega)]
+   rw [this]; rfl
 @@ -1726,3 +1726,3 @@
    unfold HStore.withHolesIn at h'
 -  rw [if_neg hspf] at h'
 +  rw [ite_eq_right hspf] at h'
    simp [HStore.fillOthers] at h'
+@@ -1918,3 +1918,3 @@
+ /-- A revalidation's commit: the measure does not rise; R2's hole below its new ids comes with a server id it stores. -/
+-theorem validate_mu {w W : HistoryWorld} (h : HolesOk w) (hi : HInv w) {r : PageRec} (hrm : r ∈ w.answered)
++theorem validate_mu {w W : HistoryWorld} (_ : HolesOk w) (hi : HInv w) {r : PageRec} (hrm : r ∈ w.answered)
+     (hnx : W.nextId = w.nextId)
 @@ -2131,5 +2131,5 @@
      cases hr : content.bind w.record? with
 -    | none => simp only [hr]; exact ⟨Or.inr (mu_eq (by rfl) (by rfl) (by rfl) (by rfl) (by rfl) (by rfl)), trivial⟩
@@ -452,7 +573,7 @@
 @@ -3011,3 +3011,3 @@
      simp only [State.step, State.onWanted]
 -    rw [if_neg (by simpa using hns), if_neg (by decide)]
-+    rw [ite_eq_right (by simpa using hns), if_neg (by decide)]
++    rw [ite_eq_right (by simpa using hns), ite_eq_right (by decide)]
      -- Nothing runs, so nothing gives way to the want.
 @@ -3107,3 +3107,3 @@
          have := hids mx hmxm
@@ -464,16 +585,31 @@
 -      rw [if_neg (by
 +      rw [ite_eq_right (by
          simp only [Bool.or_eq_true, decide_eq_true_eq, Bool.and_eq_true, beq_iff_eq]
+@@ -3159,3 +3159,3 @@
+         refine ⟨z :: r', ?_⟩
+-        rw [insertByDistance.eq_2, if_pos]
++        rw [insertByDistance.eq_2, ite_eq_left]
+         simp [dist_self, dist_pos hz]
 @@ -3191,3 +3191,3 @@
        have hid := hL id List.mem_cons_self
 -      rw [if_pos hid]
 +      rw [ite_eq_left hid]
        exact ih _ (fun j hj => hL j (List.mem_cons_of_mem _ hj)) h2' (by simp; omega) (by simp; omega)
+@@ -3280,3 +3280,3 @@
+     simp only
+-    rw [if_neg]
++    rw [ite_eq_right]
+     simp only [Bool.and_eq_true, decide_eq_true_eq, not_and]
 @@ -3324,3 +3324,3 @@
      simp only
 -    rw [if_neg]
 +    rw [ite_eq_right]
      simp only [Bool.and_eq_true, decide_eq_true_eq, not_and]
+@@ -3491,3 +3491,3 @@
+     rw [feed_some _ _ rfl]
+-    simp [p2World3, hc]
++    simp [p2World3]
+   exact .step rfl h1 (.step rfl h2 (.single rfl h3))
 --- a/submodules/TelegramCore/SyncCore/Proofs/History/Machine.lean
 +++ b/submodules/TelegramCore/SyncCore/Proofs/History/Machine.lean
 @@ -618,3 +618,3 @@
@@ -491,6 +627,11 @@
 -          rw [if_neg hne]
 +          rw [ite_eq_right hne]
            refine Or.inl ⟨hw', fun h => ?_⟩
+@@ -947,3 +947,3 @@
+       · exact rowOk_none hm2 rfl (fun g hg => ⟨hg, consumes_unwanted g src e⟩) (fun p hp => ⟨hp, hx _⟩)
+-          (fun y hy _ _ => ⟨by simp only [unwantedState, List.mem_filter] at hy; exact hy.1, hx _⟩)
++          (fun y hy _ _ => ⟨by simp only [List.mem_filter] at hy; exact hy.1, hx _⟩)
+       · have hdsub : (owners (State.drop (unwantedState s src e) f.token)).Sublist (owners s) :=
 @@ -967,3 +967,3 @@
      · exact rowOk_none hm2 rfl (fun g hg => ⟨hg, consumes_unwanted g src e⟩) (fun p hp => ⟨hp, hx _⟩)
 -        (fun y hy _ _ => ⟨by simp only [unwantedState, List.mem_filter] at hy; exact hy.1, hx _⟩)
@@ -508,7 +649,7 @@
 @@ -649,3 +649,3 @@
      simp only [State.step, State.onWanted]
 -    rw [if_neg (by simpa using hns), if_neg (by decide)]
-+    rw [ite_eq_right (by simpa using hns), if_neg (by decide)]
++    rw [ite_eq_right (by simpa using hns), ite_eq_right (by decide)]
      -- Nothing runs, so nothing gives way to the want.
 --- a/submodules/TelegramCore/SyncCore/Proofs/History/Safety.lean
 +++ b/submodules/TelegramCore/SyncCore/Proofs/History/Safety.lean
@@ -517,16 +658,31 @@
 -  unfold HStore.withHolesIn; rw [if_neg h]; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 +  unfold HStore.withHolesIn; rw [ite_eq_right h]; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
+@@ -521,3 +521,3 @@
+     MainEq (s.storePageIn m Space.main page closed) (s.storePage page closed) := by
+-  unfold HStore.storePageIn; rw [if_pos rfl]; exact fillOthers_main_mainEq _ _ _ _ _
++  unfold HStore.storePageIn; rw [ite_eq_left rfl]; exact fillOthers_main_mainEq _ _ _ _ _
+
 @@ -531,3 +531,3 @@
      MainEq (s.closeFillIn m Space.main answer closed n₀) (s.closeFill answer closed n₀) := by
 -  unfold HStore.closeFillIn; rw [if_pos rfl]
 +  unfold HStore.closeFillIn; rw [ite_eq_left rfl]
    exact foldl_mainEq _ _ (fun t p _ => removeTags_mainEq t p.1 p.2) _
+@@ -589,3 +589,3 @@
+     · exact List.mem_filter.mpr ⟨hmM, by simpa using Ne.symm hsp⟩
+-    · rw [if_neg hsp]; exact h2
++    · rw [ite_eq_right hsp]; exact h2
+
 @@ -599,3 +599,3 @@
    intro X
 -  simp only [X, HStore.storePageIn, if_neg hsp]
 +  simp only [X, HStore.storePageIn, ite_eq_right hsp]
    refine ⟨?_, ?_, ?_, fun i hi => ?_⟩
+@@ -2026,3 +2026,3 @@
+     (closed : Nat × Nat) (n₀ : Nat) : MainEq (s.closeFillIn m sp answer closed n₀) s := by
+-  unfold HStore.closeFillIn; rw [if_neg hsp]; exact withHolesIn_mainEq _ hsp _
++  unfold HStore.closeFillIn; rw [ite_eq_right hsp]; exact withHolesIn_mainEq _ hsp _
+
 @@ -2096,3 +2096,3 @@
          have hnot : i ∉ r.ids := fun hm => (ok.ids i hm).elim hns (fun h => (hi.deletedOff _ _ h).2.1 his)
 -        simp [List.mem_filter, his, hsp, hin, hnot])
@@ -587,7 +743,11 @@
 -    rw [← hB1, if_neg (by simpa using hn)]
 +    rw [← hB1, ite_eq_right (by simpa using hn)]
      simp only [HStore.hole, HStore.storeOut]
-@@ -5103,3 +5103,3 @@
+@@ -5100,6 +5100,6 @@
+     | none =>
+-      simp only [hr]
++      simp only
+       exact hi.congr rfl rfl rfl rfl rfl rfl
      | some r =>
 -      simp only [hr, Option.map_some, Option.getD_some]
 +      simp only [Option.map_some, Option.getD_some]
@@ -624,9 +784,11 @@
 -  rw [if_pos (by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega)]
 +  rw [ite_eq_left (by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega)]
    exact ⟨_, _, rfl, by omega, by omega⟩
-@@ -7499,3 +7499,3 @@
- theorem AnchorOk.commitStale {w w' : HistoryWorld} (hi : HInv w) (hgo : GapsOk w) (h : AnchorOk w) {r : PageRec}
+@@ -7498,4 +7498,4 @@
+ raise to its page, the derived anchor. -/
+-theorem AnchorOk.commitStale {w w' : HistoryWorld} (hi : HInv w) (hgo : GapsOk w) (h : AnchorOk w) {r : PageRec}
 -    (hrm : r ∈ w.answered) (hgap : r.gaps ≠ w.gaps) {closed : Nat × Nat} (hok : w.staleCloseOk r closed = true) (hsp : r.entry.sp = Space.main)
++theorem AnchorOk.commitStale {w w' : HistoryWorld} (hi : HInv w) (_ : GapsOk w) (h : AnchorOk w) {r : PageRec}
 +    (hrm : r ∈ w.answered) (_ : r.gaps ≠ w.gaps) {closed : Nat × Nat} (hok : w.staleCloseOk r closed = true) (hsp : r.entry.sp = Space.main)
      (hm : HMatch w')
 @@ -8067,3 +8067,3 @@
@@ -634,6 +796,11 @@
 -  ⟨_, by unfold HStore.storePageIn; rw [if_neg hsp]⟩
 +  ⟨_, by unfold HStore.storePageIn; rw [ite_eq_right hsp]⟩
 
+@@ -8142,3 +8142,3 @@
+ `ChatOk` before the final derived anchor, the records untouched but dropped. -/
+-theorem AnchorOk.writeOther {w W' : HistoryWorld} (hi : HInv w) (h : AnchorOk w) {peer : Nat} {X : HStore}
++theorem AnchorOk.writeOther {w W' : HistoryWorld} (_ : HInv w) (h : AnchorOk w) {peer : Nat} {X : HStore}
+     (hm : HMatch W') (hchats : W'.chats = w.chats) (hnext : W'.nextId = w.nextId)
 @@ -9572,5 +9572,5 @@
      cases hr : content.bind w.record? with
 -    | none => simp only [hr]; exact same rfl rfl rfl rfl rfl rfl
@@ -663,11 +830,21 @@
 -  rw [if_pos hc]
 +  rw [ite_eq_left hc]
    simp only [HStore.hole]
+@@ -870,3 +870,3 @@
+   rw [clearAboveIf_stored] at hall
+-  unfold HStore.clearAboveIf; rw [if_pos hc]
++  unfold HStore.clearAboveIf; rw [ite_eq_left hc]
+   exact clearAbove_noHole hall h1 h2
 @@ -1012,3 +1012,3 @@
      refine ⟨(max h.1 lo, min h.2 hi), ⟨h, hh, ?_⟩, by dsimp only; omega, by dsimp only; omega⟩
 -    rw [if_pos (by omega)]
 +    rw [ite_eq_left (by omega)]
 
+@@ -1061,3 +1061,3 @@
+   have hmem : (max x.1 lo, min x.2 hi) ∈ clipTo s.holes (some (lo, hi)) := by
+-    simp only [clipTo, List.mem_filterMap]; exact ⟨x, hx, by rw [if_pos (by omega)]⟩
++    simp only [clipTo, List.mem_filterMap]; exact ⟨x, hx, by rw [ite_eq_left (by omega)]⟩
+   have hmk : ∀ t : HStore, t.marks = s.marks →
 @@ -1145,3 +1145,3 @@
      simp only [raised_stored, List.mem_append, List.mem_filter, Bool.not_eq_true', List.contains_eq_mem,
 -      decide_eq_false_iff_not, Bool.not_eq_true]
@@ -678,6 +855,16 @@
 -  refine ⟨_, _, if_pos ⟨⟨by omega, by omega⟩, by omega⟩, by omega, by omega⟩
 +  refine ⟨_, _, ite_eq_left ⟨⟨by omega, by omega⟩, by omega⟩, by omega, by omega⟩
 
+@@ -1480,3 +1480,3 @@
+     simp only [List.mem_append, List.mem_filter, fresh, Bool.not_eq_true', List.contains_eq_mem,
+-      decide_eq_false_iff_not, Bool.not_eq_true]
++      decide_eq_false_iff_not]
+     constructor
+@@ -1499,3 +1499,3 @@
+     rw [holeIn_raised, holeIn_withHolesIn_other _ _ hne, holeIn_fillOthers]
+-    simp only [if_neg hspf]
++    simp only [ite_eq_right hspf]
+     rfl
 @@ -1528,3 +1528,3 @@
    · unfold commitStoreIn HStore.storePageIn HStore.closeFillIn
 -    simp only [if_neg hspf]
@@ -693,11 +880,23 @@
 -    simp only [if_neg hspf]
 +    simp only [ite_eq_right hspf]
      rfl
-@@ -1893,3 +1893,3 @@
+@@ -1866,3 +1866,3 @@
+   · unfold staleStoreIn HStore.storePageIn HStore.closeFillIn
+-    simp only [if_neg hspf]
++    simp only [ite_eq_right hspf]
+     rfl
+@@ -1893,4 +1893,4 @@
    by_cases hp : c'.peer = peer
 -  · rw [if_pos hp]; exact hpeer c' hc' hp
+-  · rw [if_neg hp]; exact h c' (hchats c' hc' hp)
 +  · rw [ite_eq_left hp]; exact hpeer c' hc' hp
-   · rw [if_neg hp]; exact h c' (hchats c' hc' hp)
++  · rw [ite_eq_right hp]; exact h c' (hchats c' hc' hp)
+
+@@ -2016,3 +2016,3 @@
+
+-theorem SpacesOk.delete {w w' : HistoryWorld} (hi : HInv w) (ha' : AnchorOk w') (hi' : HInv w') (h : SpacesOk w)
++theorem SpacesOk.delete {w w' : HistoryWorld} (_ : HInv w) (ha' : AnchorOk w') (hi' : HInv w') (h : SpacesOk w)
+     {peer id : Nat} (hn : w.next (.delete peer id) = some w') : SpacesOk w' := by
 @@ -2031,3 +2031,3 @@
      rw [hdp] at hcs
 -    have hFr1 := post_r1 ha' hc' hp ((hst peer).trans (if_pos rfl))
@@ -708,14 +907,26 @@
 -    have hFr1 := post_r1 ha' hc' hp ((hst peer).trans (if_pos rfl))
 +    have hFr1 := post_r1 ha' hc' hp ((hst peer).trans (ite_eq_left rfl))
      have hme := storeOutAll_mainEq (w.store peer) w.spacesOf id
+@@ -2169,3 +2169,3 @@
+     rw [hdp] at hcs
+-    have hFr1 := post_r1 ha' hc' hp ((hst peer).trans (if_pos rfl))
++    have hFr1 := post_r1 ha' hc' hp ((hst peer).trans (ite_eq_left rfl))
+     have hS : ∀ i ∈ d.server.filter (!drop.contains ·), i ∈ d.server := fun i h' => (List.mem_filter.mp h').1
 @@ -2193,3 +2193,3 @@
      rw [hdp] at hcs
 -    have hFr1 := post_r1 ha' hc' hp ((hst peer).trans (if_pos rfl))
 +    have hFr1 := post_r1 ha' hc' hp ((hst peer).trans (ite_eq_left rfl))
      have hS : ∀ i ∈ d.server.filter (!drop.contains ·), i ∈ d.server := fun i h' => (List.mem_filter.mp h').1
-@@ -2410,3 +2410,3 @@
-                 unfold HStore.clearTagsAboveIf at hj; rw [if_pos hcl] at hj
+@@ -2377,3 +2377,3 @@
+       refine ⟨POther.raisedOf (fun i h' => hi'.pos _ hc' i h') hFr1 (fun sp hsp i hiS hspi hs hh => ?_),
+-        MarkOk.step hmk0 (by simp [t]) (fun i _ h'' => by rw [raised_stored]; exact (hXst i).mpr (Or.inl h''))
++        MarkOk.step hmk0 (by simp) (fun i _ h'' => by rw [raised_stored]; exact (hXst i).mpr (Or.inl h''))
+           (fun i h' => Or.inl h'), fun _ hn => by
+@@ -2409,4 +2409,4 @@
+               have := List.all_eq_true.mp hall j (by
+-                unfold HStore.clearTagsAboveIf at hj; rw [if_pos hcl] at hj
 -                unfold HStore.clearTagsAbove at hj; rw [if_pos hall] at hj
++                unfold HStore.clearTagsAboveIf at hj; rw [ite_eq_left hcl] at hj
 +                unfold HStore.clearTagsAbove at hj; rw [ite_eq_left hall] at hj
                  rwa [(removeTags_mainEq _ _ _).stored] at hj)
 @@ -2633,3 +2633,3 @@
@@ -723,21 +934,41 @@
 -  rw [hp, hst, if_pos rfl] at hFr
 +  rw [hp, hst, ite_eq_left rfl] at hFr
    -- a confirming chat without an anchor lacks no id of the fill's space in the closed range
+@@ -2736,3 +2736,3 @@
+   have hFr := main_facts hi' ha' hc'
+-  rw [hp, hst, if_pos rfl] at hFr
++  rw [hp, hst, ite_eq_left rfl] at hFr
+   have hconf : ∀ X : HStore, ConfOk w.spacesOf c' X := fun X hr => by
 @@ -2788,3 +2788,3 @@
      | some g => rw [hgo] at hg; exact (okR.gone g hgo i hg).1 (by rw [hsrv]; exact hi1)
 -  have hFr1 := post_r1 ha' hc' hp ((hst _).trans (if_pos rfl))
 +  have hFr1 := post_r1 ha' hc' hp ((hst _).trans (ite_eq_left rfl))
    have hme := validateStoreAll_mainEq w.spacesOf (w.store r.entry.key.peer) page (r.gone.getD []) found
+@@ -2861,3 +2861,3 @@
+     fun hn hm i h1 h2 => by
+-      rw [← hA1, if_neg (by simpa using hn)]
++      rw [← hA1, ite_eq_right (by simpa using hn)]
+       unfold HStore.storeOutAll
 @@ -2955,3 +2955,3 @@
    rw [hp] at hcs
 -  have hFr1 := post_r1 ha' hc' hp ((hst peer).trans (if_pos rfl))
 +  have hFr1 := post_r1 ha' hc' hp ((hst peer).trans (ite_eq_left rfl))
    have hme := dialogTopAll_mainEq (w.store peer) w.spacesOf c'.reconciles top
+@@ -3037,3 +3037,3 @@
+     rw [hp] at hcs
+-    have hFr1 := post_r1 ha' hc' hp ((hst peer).trans (if_pos rfl))
++    have hFr1 := post_r1 ha' hc' hp ((hst peer).trans (ite_eq_left rfl))
+     obtain ⟨xs, _, _, xy, _⟩ := accountResetPast_facts w.spacesOf (w.store peer) top
 @@ -3088,3 +3088,3 @@
      rw [hp] at hcs
 -    have hFr1 := post_r1 ha' hc' hp ((hst peer).trans (if_pos rfl))
 +    have hFr1 := post_r1 ha' hc' hp ((hst peer).trans (ite_eq_left rfl))
      obtain ⟨xs, _, _, _, _⟩ := accountResetPastNoTop_facts (w.store peer)
+@@ -3120,3 +3120,3 @@
+     rw [hp] at hcs
+-    have hFr1 := post_r1 ha' hc' hp ((hst peer).trans (if_pos rfl))
++    have hFr1 := post_r1 ha' hc' hp ((hst peer).trans (ite_eq_left rfl))
+     have hpos : ∀ i ∈ c'.server, 0 < i := fun i h' => hi'.pos _ hc' i h'
 --- a/submodules/TelegramCore/SyncCore/Proofs/History/Window.lean
 +++ b/submodules/TelegramCore/SyncCore/Proofs/History/Window.lean
 @@ -369,3 +369,3 @@
@@ -771,7 +1002,7 @@
 @@ -127,3 +127,3 @@
    · simp [h]
 -  · rw [if_neg h, if_neg (by simpa using h)]
-+  · rw [ite_eq_right h, if_neg (by simpa using h)]
++  · rw [ite_eq_right h, ite_eq_right (by simpa using h)]
 
 @@ -149,3 +149,3 @@
    unfold State.onChainStarted
@@ -783,6 +1014,11 @@
 -    rw [if_pos hc]
 +    rw [ite_eq_left hc]
      exact ⟨hc.2, (release_fields _ _).2.1⟩
+@@ -278,3 +278,3 @@
+     simp only [State.current] at hc ⊢; simp_all
+-  rw [settle_eq, if_neg (by simp [hp])]
++  rw [settle_eq, ite_eq_right (by simp [hp])]
+   exact ⟨hp, hc'⟩
 --- a/submodules/TelegramCore/SyncCore/Proofs/Refresh/Live.lean
 +++ b/submodules/TelegramCore/SyncCore/Proofs/Refresh/Live.lean
 @@ -260,3 +260,3 @@
@@ -790,16 +1026,25 @@
 -        · rw [hof, if_pos rfl, h]
 +        · rw [hof, ite_eq_left rfl, h]
        · exfalso
-@@ -275,3 +275,3 @@
+@@ -264,3 +264,3 @@
+         rw [hx0', hx0d] at this; cases this
+-    · have hsame : (acc.state.startOne e').state.of e = acc.state.of e := by rw [hof, if_neg he]
++    · have hsame : (acc.state.startOne e').state.of e = acc.state.of e := by rw [hof, ite_eq_right he]
+       exact ((I.sent e).mono (fun x hx => List.mem_append_left _ hx)).congr hsame
+@@ -275,4 +275,4 @@
        · rw [hc]; exact Nat.lt_succ_of_lt h2
 -      · rw [hof, if_neg hne]; exact h3
+-      · rw [hof, if_neg hne]; exact h4
 +      · rw [hof, ite_eq_right hne]; exact h3
-       · rw [hof, if_neg hne]; exact h4
-@@ -281,3 +281,3 @@
++      · rw [hof, ite_eq_right hne]; exact h4
+     · rcases hmemNew _ heff with heq | heq
+@@ -281,4 +281,4 @@
          · rw [hc]; exact Nat.lt_succ_self _
 -        · rw [hof, if_pos rfl]
+-        · rw [hof, if_pos rfl]
 +        · rw [hof, ite_eq_left rfl]
-         · rw [hof, if_pos rfl]
++        · rw [hof, ite_eq_left rfl]
+       · cases heq
 @@ -540,3 +540,3 @@
      · rename_i hne
 -      rw [if_neg hne] at h'
@@ -812,16 +1057,20 @@
 +    · rw [ite_eq_left hc] at h h'; exact P.lease e t h h'
 +    · rw [ite_eq_right hc] at h h'; exact P.lease e t h h'
    · intro e T h
-@@ -705,3 +705,3 @@
-           · rw [if_pos he] at h'; cases h'
+@@ -704,4 +704,4 @@
+           by_cases he : e = e0
+-          · rw [if_pos he] at h'; cases h'
 -          · rw [if_neg he] at h h'
++          · rw [ite_eq_left he] at h'; cases h'
 +          · rw [ite_eq_right he] at h h'
              refine ⟨h, h', fun hc => ?_⟩
-@@ -1271,3 +1271,3 @@
+@@ -1271,4 +1271,4 @@
      by_cases he : e = e0
 -    · subst he; rw [if_pos rfl]; exact .inr ⟨rfl, he0⟩
+-    · rw [if_neg he]; exact .inl rfl
 +    · subst he; rw [ite_eq_left rfl]; exact .inr ⟨rfl, he0⟩
-     · rw [if_neg he]; exact .inl rfl
++    · rw [ite_eq_right he]; exact .inl rfl
+   · exact .inl rfl
 @@ -1432,3 +1432,3 @@
        · refine rx_perm_count fun a => ?_
 -        simp [rx_flight_count, List.filterMap_append, List.count_append, List.filterMap_cons, RxMsg.flightToken]
@@ -837,11 +1086,11 @@
 @@ -604,6 +604,6 @@
    have h5owed : (rx5.entry e).owed = none := by
 -    rw [h5entry, if_pos rfl, h2entry, if_pos rfl]
-+    rw [h5entry, ite_eq_left rfl, h2entry, if_pos rfl]
++    rw [h5entry, ite_eq_left rfl, h2entry, ite_eq_left rfl]
      simp [RxEntryWorld.storeAt, RxEntryWorld.trigger, hsv]
    have h5other : ∀ e', e' ≠ e → (rx5.entry e').owed = (W.rx.entry e').owed := by
 -    intro e' hne; rw [h5entry, if_neg hne, h2entry, if_neg hne]
-+    intro e' hne; rw [h5entry, ite_eq_right hne, h2entry, if_neg hne]
++    intro e' hne; rw [h5entry, ite_eq_right hne, h2entry, ite_eq_right hne]
    -- the run so far
 @@ -745,3 +745,3 @@
        · exact .inr (by simp only; omega)
@@ -879,16 +1128,29 @@
 -  · rw [if_pos h]
 +  · rw [ite_eq_left h]
      rw [List.find?_eq_none.mpr]; · rfl
-@@ -141,3 +141,3 @@
+@@ -123,3 +123,3 @@
+     exact absurd (h.trans this.symm) (by intro e; exact (by simpa [e] using ‹¬p.1 = (c, id)›))
+-  · rw [if_neg h, List.find?_filter]
++  · rw [ite_eq_right h, List.find?_filter]
+     congr 2
+@@ -141,5 +141,5 @@
    · have : ((c, r.key.id) == (c', x)) = false := by simpa using h
 -    simp only [this, if_neg h]
 +    simp only [this, ite_eq_right h]
      have := cs_message_erase cs c r.key.id c' x
+-    rw [if_neg h] at this
++    rw [ite_eq_right h] at this
+     exact this
 @@ -305,3 +305,3 @@
    have hc := clause_of_agrees hagree id
 -  rw [← Array.foldl_toList, update_fold, vstore_message, if_pos rfl] at hc
 +  rw [← Array.foldl_toList, update_fold, vstore_message, ite_eq_left rfl] at hc
    exact hc
+@@ -431,3 +431,3 @@
+     · have hgt : t < id := by omega
+-      rw [cs_writeHole_message, if_pos (by simpa using hgt)]
++      rw [cs_writeHole_message, ite_eq_left (by simpa using hgt)]
+       rw [fold_put_none puts id (fun p hp hpx => by
 @@ -476,5 +476,5 @@
      apply ih <;> unfold addD Gathered.add <;> cases hev : e.event with
 -      | newMessage m => all_goals (simp only [hev]; cases cur m.id <;> simp [h1, h2, h3])
@@ -914,11 +1176,21 @@
 -  rw [if_pos (by simp [hp, hreach, hx])]
 +  rw [ite_eq_left (by simp [hp, hreach, hx])]
    exact pot_poll E F s id c hp hrs
+@@ -110,3 +110,3 @@
+   unfold State.pollOrWait
+-  rw [if_neg (by rw [hw]; simpa using hc)]
++  rw [ite_eq_right (by rw [hw]; simpa using hc)]
+   rw [pot_viewTimer E F s id { c with wantPoll := false, viewWant := false } hw (c.timeout * 1000)]
 @@ -423,3 +423,3 @@
        · rename_i hlt
 -        rw [if_pos hlt] at hcs
 +        rw [ite_eq_left hlt] at hcs
          rw [pot_commit E F s id _ _ _ hca (hcs _ (by simp [State.commit, State.run]))]
+@@ -716,3 +716,3 @@
+     ((id, c) :: l.filter (·.1 != id)).filter (·.1 != id) = l.filter (·.1 != id) := by
+-  simp [List.filter_cons, List.filter_filter]
++  simp [List.filter_filter]
+
 --- a/submodules/TelegramCore/SyncCore/Proofs/World/ChannelDecrease.lean
 +++ b/submodules/TelegramCore/SyncCore/Proofs/World/ChannelDecrease.lean
 @@ -57,3 +57,3 @@
@@ -939,7 +1211,7 @@
 @@ -587,3 +587,3 @@
      simp only [World.facts, readStale, commitStale, commitApplied, hWin, hWef, hs, List.any_append, List.any_cons,
 -      List.any_nil, Bool.or_false, hτ', Bool.false_and]
-+      List.any_nil, Bool.or_false, hτ']
++      List.any_nil, Bool.or_false]
      rw [any_eraseIdx he _ (by simp [hτ'])]
 @@ -680,3 +680,3 @@
      simp only [hSW, hSw, hEstW, hstw, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, Bool.true_or,
@@ -988,6 +1260,11 @@
 -    · rw [if_pos hp]
 +    · rw [ite_eq_left hp]
        obtain ⟨h1, h2⟩ := fedOk_storeChanged h (f d) (g d)
+@@ -295,3 +295,3 @@
+       omega
+-    · rw [if_neg hp]
++    · rw [ite_eq_right hp]
+       obtain ⟨s', h3, h4⟩ := ih h
 @@ -625,4 +625,3 @@
      | exact .inl rfl
 -    | (apply Or.inl; simp only [mutated_pages, chFeed_bp, launched_bp, chPerformEffect_bp, channelsStarted_bp,
@@ -1024,28 +1301,34 @@
 @@ -815,3 +815,3 @@
    · have : (c == ch) = false := by simpa using hc
 -    simp only [this, Bool.false_eq_true, ↓reduceIte, if_neg hc]
-+    simp only [this, Bool.false_eq_true, ite_eq_right hc]
++    simp only [this, ite_eq_right hc]
      induction cs.states with
 @@ -860,4 +860,4 @@
      · have : ((ch, id) == (c, x)) = false := by simpa using hcx
 -      simp only [this, Bool.false_eq_true, ↓reduceIte]
 -      rw [he, if_neg hcx]
-+      simp only [this, Bool.false_eq_true]
++      simp only [this]
 +      rw [he, ite_eq_right hcx]
        by_cases h1 : c = ch
-@@ -943,3 +943,3 @@
+@@ -943,5 +943,5 @@
    · obtain ⟨c₀, ⟨gc₀, hid0, more, hmore⟩, hpts, htop, hmsg⟩ := hd c hc hcid
 -    refine .inr ⟨_, by rw [hcid, hstate, if_pos rfl], by rw [hpts]; exact Earlier.pts_le ⟨gc₀, hid0, more, hmore⟩ gc,
 +    refine .inr ⟨_, by rw [hcid, hstate, ite_eq_left rfl], by rw [hpts]; exact Earlier.pts_le ⟨gc₀, hid0, more, hmore⟩ gc,
        fun id => ?_⟩
-@@ -981,5 +981,5 @@
+-    rw [hcid, hholes, hmsgs, if_pos rfl]
++    rw [hcid, hholes, hmsgs, ite_eq_left rfl]
+     cases hin : (cs.writeHole d.1 d.2.2.top).inHole d.1 id
+@@ -981,6 +981,6 @@
      rcases hs c hc with ⟨hn, hm⟩ | ⟨st, hst, hle, hagree⟩
 -    · refine .inl ⟨by rw [hstate, if_neg hcid]; exact hn, fun id => ?_⟩
-+    · refine .inl ⟨by rw [hstate, ite_eq_right hcid]; exact hn, fun id => ?_⟩
-       rw [hmsgs, if_neg hcid, cs_writeHole_other_message cs hcid]; exact hm id
+-      rw [hmsgs, if_neg hcid, cs_writeHole_other_message cs hcid]; exact hm id
 -    · refine .inr ⟨st, by rw [hstate, if_neg hcid]; exact hst, hle, fun id => ?_⟩
+-      rw [hholes, hmsgs, if_neg hcid, cs_writeHole_other_inHole cs hcid, cs_writeHole_other_message cs hcid]
++    · refine .inl ⟨by rw [hstate, ite_eq_right hcid]; exact hn, fun id => ?_⟩
++      rw [hmsgs, ite_eq_right hcid, cs_writeHole_other_message cs hcid]; exact hm id
 +    · refine .inr ⟨st, by rw [hstate, ite_eq_right hcid]; exact hst, hle, fun id => ?_⟩
-       rw [hholes, hmsgs, if_neg hcid, cs_writeHole_other_inHole cs hcid, cs_writeHole_other_message cs hcid]
++      rw [hholes, hmsgs, ite_eq_right hcid, cs_writeHole_other_inHole cs hcid, cs_writeHole_other_message cs hcid]
+       exact hagree id
 @@ -1556,3 +1556,3 @@
          obtain ⟨rfl, -⟩ := hgs
 -        simp only [Channels.ChannelGroup.records, List.mem_toArray, List.mem_singleton, Array.mem_singleton] at hu
@@ -1073,13 +1356,21 @@
 -        rw [if_neg hn]
 +        rw [ite_eq_right hn]
          exact addCase _ _ (Option.isSome_iff_ne_none.mpr (by simpa using hn)) he
-@@ -677,5 +677,5 @@
+@@ -674,11 +674,11 @@
+       · rename_i hn
+-        rw [if_neg hn]
++        rw [ite_eq_right hn]
+         split at he
          · rename_i hb
 -          rw [if_pos hb]
 +          rw [ite_eq_left hb]
            unfold Server.receive at he ⊢
 -          rw [if_neg hn] at he ⊢
 +          rw [ite_eq_right hn] at he ⊢
+           exact addCase _ _ (Option.isSome_iff_ne_none.mpr (by simpa using hn)) he
+         · rename_i hb
+-          rw [if_neg hb]
++          rw [ite_eq_right hb]
            exact addCase _ _ (Option.isSome_iff_ne_none.mpr (by simpa using hn)) he
 --- a/submodules/TelegramCore/SyncCore/Proofs/World/ChannelLiveness.lean
 +++ b/submodules/TelegramCore/SyncCore/Proofs/World/ChannelLiveness.lean
@@ -1095,6 +1386,11 @@
 -    · rw [if_pos hp]
 +    · rw [ite_eq_left hp]
        obtain ⟨L', M', hok'⟩ := all_plain L M hok (.storeChanged (f d) (g d)) rfl (fun _ h => by cases h)
+@@ -521,3 +521,3 @@
+       exact ih _ L' M' hok'
+-    · rw [if_neg hp]; exact ih _ L M hok
++    · rw [ite_eq_right hp]; exact ih _ L M hok
+
 @@ -785,3 +785,3 @@
        have h1 := (filterMap_erase_perm he Channels.Effect.item?).count_eq a
 -      simp only [World.chItems, World.chPerformEffect, List.filterMap_append, List.map_append, List.map_cons,
@@ -1127,11 +1423,21 @@
 -      rw [if_neg hn]
 +      rw [ite_eq_right hn]
        cases hchat : s.chat? c with
+@@ -407,3 +407,3 @@
+     · rename_i hn
+-      rw [if_neg hn]
++      rw [ite_eq_right hn]
+       cases hchat : s.chat? c with
 @@ -413,3 +413,3 @@
          · rename_i hb
 -          rw [if_pos hb]
 +          rw [ite_eq_left hb]
            unfold Server.receive at he ⊢
+@@ -418,3 +418,3 @@
+         · rename_i hb
+-          rw [if_neg hb]
++          rw [ite_eq_right hb]
+           exact addCase hchat hc _ _ he
 @@ -600,3 +600,3 @@
 
 -theorem clearedTrue_mutate {shape : Shape} {s : Server} (g : Good shape s) (hct : ChatsTrue s) (h : ClearedTrue s)
@@ -1161,6 +1467,11 @@
 -        rw [if_pos hadv] at hg
 +        rw [ite_eq_left hadv] at hg
          simp [StateGuard.holds, hn] at hg
+@@ -271,3 +271,3 @@
+     · exfalso
+-      rw [if_pos hc] at hn'
++      rw [ite_eq_left hc] at hn'
+       revert hn'
 @@ -277,3 +277,3 @@
        · exact channelsStarted_keeps (fun v : World => v.store.state ≠ none) (fun _ _ h => h) (fun h => by cases h)
 -    · rw [if_neg hc]; exact hs
@@ -1168,21 +1479,26 @@
    | chDeliverPush _ | chDeliver _ | watch _ | openChannel _ =>
 --- a/submodules/TelegramCore/SyncCore/Proofs/World/Holes.lean
 +++ b/submodules/TelegramCore/SyncCore/Proofs/World/Holes.lean
-@@ -216,3 +216,3 @@
+@@ -216,5 +216,5 @@
    by_cases hh : hiddenB store s id = true
 -  · rw [if_pos hh]
 +  · rw [ite_eq_left hh]
      exact ⟨fun _ => rfl, fun hr _ => hr⟩
+-  · rw [if_neg hh]
++  · rw [ite_eq_right hh]
+     rcases hids id with h | h
 @@ -234,3 +234,3 @@
  /-- What the shadow agrees with after a plan, the store agrees with outside the holes. -/
 -theorem agreesH_apply {store : Store} {s : Server} (ha : AgreesH store s) (p : WritePlan Unit)
 +theorem agreesH_apply {store : Store} {s : Server} (_ : AgreesH store s) (p : WritePlan Unit)
      (ht : AgreesStrict ((shadow store s).apply p) s) : AgreesH (store.apply p) s := by
-@@ -383,3 +383,3 @@
+@@ -383,4 +383,4 @@
    by_cases hq : (touchedBy more id && !createdAfter s₀.accountLog S.pts id) = true
 -  · rw [if_pos hq]; exact ⟨fun _ => rfl, fun hr _ => hr⟩
+-  · rw [if_neg hq]
 +  · rw [ite_eq_left hq]; exact ⟨fun _ => rfl, fun hr _ => hr⟩
-   · rw [if_neg hq]
++  · rw [ite_eq_right hq]
+     simp only [Bool.and_eq_true, Bool.not_eq_true', not_and, Bool.not_eq_false] at hq
 @@ -434,3 +434,3 @@
    · rw [ite_true_of hge] at hans
 -    simp only [WireAnswer.toAnswer, accountUpdates_difference, Option.some.injEq] at hans
@@ -1210,16 +1526,18 @@
 -          · rw [if_neg hk]; exact ⟨m, hD, hmp⟩
 +          · rw [ite_eq_right hk]; exact ⟨m, hD, hmp⟩
          | some v =>
-@@ -1959,3 +1959,3 @@
-           · rw [if_pos hk]; exact ⟨v, rfl, hpeer t (List.mem_cons_self ..) v (by rw [htop, hk]) hmsg⟩
+@@ -1958,4 +1958,4 @@
+           by_cases hk : k = id
+-          · rw [if_pos hk]; exact ⟨v, rfl, hpeer t (List.mem_cons_self ..) v (by rw [htop, hk]) hmsg⟩
 -          · rw [if_neg hk]; exact ⟨m, hD, hmp⟩
++          · rw [ite_eq_left hk]; exact ⟨v, rfl, hpeer t (List.mem_cons_self ..) v (by rw [htop, hk]) hmsg⟩
 +          · rw [ite_eq_right hk]; exact ⟨m, hD, hmp⟩
      obtain ⟨m', h1, h2⟩ := hX1
 @@ -2452,4 +2452,4 @@
      Proc s l core (E.eraseIdx i) R I T :=
 -  proc_perform pr he R I T (fun r h => .inl h) (fun y h => .inl h) (fun t h => .inl h) (Nat.le_add_right _ _)
 -    (fun t r h => .inl h)
-+  proc_perform pr he R I T (fun r h => .inl h) (fun _ h => .inl h) (fun _ h => .inl h) (Nat.le_add_right _ _)
++  proc_perform pr he R I T (fun _ h => .inl h) (fun _ h => .inl h) (fun _ h => .inl h) (Nat.le_add_right _ _)
 +    (fun _ _ h => .inl h)
 
 @@ -3561,3 +3561,3 @@
@@ -1236,16 +1554,20 @@
      | exact pts_answerOf ‹_›
 --- a/submodules/TelegramCore/SyncCore/Proofs/World/LivenessCover.lean
 +++ b/submodules/TelegramCore/SyncCore/Proofs/World/LivenessCover.lean
-@@ -151,3 +151,3 @@
+@@ -151,4 +151,4 @@
      by_cases htl : isTooLong (s₀.pts - b) l = true
 -    · rw [if_pos htl] at h; simp [WireAnswer.toAnswer] at h
+-    · rw [if_neg htl] at h
 +    · rw [ite_eq_left htl] at h; simp [WireAnswer.toAnswer] at h
-     · rw [if_neg htl] at h
-@@ -182,3 +182,3 @@
++    · rw [ite_eq_right htl] at h
+       dsimp only at h
+@@ -182,4 +182,4 @@
      by_cases htl : isTooLong (s₀.pts - b) l = true
 -    · rw [if_pos htl] at h; simp [WireAnswer.toAnswer] at h
+-    · rw [if_neg htl] at h
 +    · rw [ite_eq_left htl] at h; simp [WireAnswer.toAnswer] at h
-     · rw [if_neg htl] at h
++    · rw [ite_eq_right htl] at h
+       dsimp only at h
 @@ -503,4 +503,4 @@
      simp only [List.filterMap_append, List.filterMap_cons, List.filterMap_nil,
 -      List.map_append, List.map_cons, List.map_nil, List.mem_append, List.mem_cons, List.not_mem_nil, or_false,
@@ -1370,8 +1692,8 @@
          by_cases hs : some b = store
 -        · rw [staleOf, if_pos hs, if_pos (holds_state_iff.mpr hs)]; omega
 -        · rw [staleOf, if_neg hs, if_neg (fun h => hs (holds_state_iff.mp h))]; omega
-+        · rw [staleOf, ite_eq_left hs, if_pos (holds_state_iff.mpr hs)]; omega
-+        · rw [staleOf, ite_eq_right hs, if_neg (fun h => hs (holds_state_iff.mp h))]; omega
++        · rw [staleOf, ite_eq_left hs, ite_eq_left (holds_state_iff.mpr hs)]; omega
++        · rw [staleOf, ite_eq_right hs, ite_eq_right (fun h => hs (holds_state_iff.mp h))]; omega
        | none =>
 @@ -1678,3 +1678,3 @@
        refine rowc_effect hq rfl hidle _ _ rfl X spts store _ ?_
@@ -1388,11 +1710,14 @@
 -        | none => exact ⟨b, by simp [State.pop, hb]⟩
 +        | none => exact ⟨b, by simp [hb]⟩
        have heq : c.onApplied (.batch fu st0) ev fp = s1.afterBatch (fu.orPoll fp) := by rw [hs1]; rfl
-@@ -1856,3 +1856,3 @@
+@@ -1856,5 +1856,5 @@
      by_cases htl : isTooLong (s₀.pts - b.pts) l = true
 -    · rw [if_pos htl] at h; simp only [WireAnswer.toAnswer, Option.some.injEq] at h; subst h
 +    · rw [ite_eq_left htl] at h; simp only [WireAnswer.toAnswer, Option.some.injEq] at h; subst h
        left; exact ⟨_, rfl, by omega, rfl⟩
+-    · rw [if_neg htl] at h; dsimp only at h
++    · rw [ite_eq_right htl] at h; dsimp only at h
+       split at h <;> simp only [WireAnswer.toAnswer, Option.some.injEq] at h <;> subst h <;> right <;>
 @@ -2438,3 +2438,3 @@
  /-- The replies after an effect is erased and its item moves to another list keeping its reply pts. -/
 -theorem replies_perform {w : World} {i : Nat} {e : Effect Unit} (he : w.effects[i]? = some e) {W : World}
@@ -1564,6 +1889,11 @@
 -        rw [if_pos rfl, hk]
 +        rw [ite_eq_left rfl, hk]
          by_cases hki : k = id
+@@ -193,3 +193,3 @@
+         · have hlt : k < id := Nat.lt_of_le_of_ne hle hki
+-          rw [if_neg hki]
++          rw [ite_eq_right hki]
+           cases hm : t.message with
 @@ -199,3 +199,3 @@
              | none => rfl
 -            | some x => simp [hX x hx, hk, hlt]
@@ -1576,18 +1906,26 @@
 +            | some x => simp [hX x hx, hlt]
 +      · rw [ite_eq_right hp]
          have hdrop : (match X.message id with
-@@ -238,4 +238,4 @@
+@@ -236,6 +236,6 @@
+     · have hne : t ≠ tq := fun h => hp (h ▸ rfl)
+-      rw [if_neg hp]
++      rw [ite_eq_right hp]
        by_cases hmem : tq ∈ rest
 -      · rw [if_pos hmem, if_pos (List.mem_cons_of_mem t hmem)]
 -      · rw [if_neg hmem, if_neg (by simp [List.mem_cons, Ne.symm hne, hmem])]
-+      · rw [ite_eq_left hmem, if_pos (List.mem_cons_of_mem t hmem)]
-+      · rw [ite_eq_right hmem, if_neg (by simp [List.mem_cons, Ne.symm hne, hmem])]
++      · rw [ite_eq_left hmem, ite_eq_left (List.mem_cons_of_mem t hmem)]
++      · rw [ite_eq_right hmem, ite_eq_right (by simp [List.mem_cons, Ne.symm hne, hmem])]
 
 @@ -686,3 +686,3 @@
                rw [← hpeer]; rfl)
 -          rw [if_pos htq] at hfold
 +          rw [ite_eq_left htq] at hfold
            rw [hfold]
+@@ -697,3 +697,3 @@
+             by_cases hki : k = id
+-            · rw [if_pos hki, htqmsg]
++            · rw [ite_eq_left hki, htqmsg]
+               refine ⟨fun hun => ?_, fun _ _ => rfl⟩
 @@ -713,3 +713,3 @@
                unfold Server.record; rw [← hki, ← hTk, hTid, hm']; rfl
 -            · rw [if_neg hki]
