@@ -558,19 +558,19 @@ private final class AorusVideoOnlyLoopRenderer {
         self.timebase = timebase
         self.duration = initialTime.seconds + resolvedDuration
 
-        let layer = self.layer
         let renderQueue = self.queue
         // Configure the UIView-backed CALayer on main (async — never main.sync) to avoid
         // CoreAnimation lock contention/deadlocks on iOS 18/26, then pump samples on queue.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            layer.stopRequestingMediaData()
-            layer.flush()
-            layer.controlTimebase = timebase
+            self.layer.stopRequestingMediaData()
+            self.layer.flush()
+            self.layer.controlTimebase = timebase
             renderQueue.async { [weak self] in
                 guard let self, generation == self.generation, self.timebase === timebase else { return }
                 CMTimebaseSetTime(timebase, time: initialTime)
                 CMTimebaseSetRate(timebase, rate: self.wantsPlayback ? 1.0 : 0.0)
+                let layer = self.layer
                 guard layer.status != .failed, !layer.requiresFlushToResumeDecoding else {
                     self.scheduleRetry(url: url, generation: generation)
                     return
@@ -582,8 +582,9 @@ private final class AorusVideoOnlyLoopRenderer {
                         self?.firstFrameEnqueued?()
                     }
                 }
-                layer.requestMediaDataWhenReady(on: renderQueue) { [weak self, weak layer] in
-                    guard let self, let layer, generation == self.generation, self.timebase === timebase else { return }
+                layer.requestMediaDataWhenReady(on: renderQueue) { [weak self] in
+                    guard let self, generation == self.generation, self.timebase === timebase else { return }
+                    let layer = self.layer
                     if layer.status == .failed || layer.requiresFlushToResumeDecoding {
                         layer.stopRequestingMediaData()
                         self.scheduleRetry(url: url, generation: generation)

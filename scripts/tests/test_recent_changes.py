@@ -160,6 +160,40 @@ for value: String? in [nil, "", "one.ton", "bad", nil] {
 }
 """)
 
+    def test_ornament_sheet_rotation(self):
+        ai = ROOT / "patches/submodules/AorusGramUI/Sources/Features/AI"
+        winter = (ai / "AorusAIWinter.swift").read_text()
+        self.assertIn("AorusAILandscapeSheet.present(sheet, from: self)", (ai / "AorusAIControllers.swift").read_text())
+        self.assertIn("AorusAIToyLayout.sheet(in: bounds", (ai / "AorusAIWorkTrailSheet.swift").read_text())
+        self.assertIn("closeButton.addTarget(self, action: #selector(closeSheet)", winter)
+        self.assertIn("override func accessibilityPerformEscape()", winter)
+        self.run_swift("import Foundation\n" + block(winter, "enum AorusAIToyLayout") + """
+let cases: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
+    (568, 320, 0, 0), (844, 390, 47, 21), (932, 430, 59, 21), (1024, 768, 0, 20)
+]
+for (w, h, inset, bottom) in cases {
+    for expanded in [false, true] {
+        for landscape in [false, true, false] {
+            let bounds = CGRect(x: 2, y: 3, width: landscape ? w : h, height: landscape ? h : w)
+            let frame = AorusAIToyLayout.sheet(in: bounds, topInset: 44, expanded: expanded)
+            precondition(frame.minX == bounds.minX && frame.width == bounds.width && frame.maxY == bounds.maxY)
+            precondition(frame.height == (landscape || !expanded ? floor(bounds.height / 2) : bounds.height - 52))
+            for lift in [CGFloat(35), 1000] {
+                let pulled = AorusAIToyLayout.sheet(in: bounds, topInset: 44, expanded: expanded, lift: lift)
+                precondition(pulled.maxY == frame.maxY && pulled.minY >= bounds.minY + 52)
+                precondition(landscape || expanded ? pulled == frame : pulled.height > frame.height)
+            }
+            let width = frame.width - 30 - (landscape ? 2 * inset : 0)
+            let height = frame.height - bottom - (landscape ? 62 : 82)
+            let side = AorusAIToyLayout.side(width: width, height: height, landscape: landscape)
+            let columns = floor((width + 5) / (side + 5))
+            precondition(side >= 56 && side <= height && columns >= 3)
+            precondition(width - (columns * (side + 5) - 5) < columns)
+        }
+    }
+}
+""")
+
     def test_companion_winter(self):
         ai = ROOT / "patches/submodules/AorusGramUI/Sources/Features/AI"
         winter = (ai / "AorusAIWinter.swift").read_text()

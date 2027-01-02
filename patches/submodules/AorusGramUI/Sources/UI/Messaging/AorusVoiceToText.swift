@@ -316,7 +316,12 @@ struct AorusDictationTranscript {
     func finalizedText(locale: Locale) -> String {
         let text = self.text
         guard let last = text.last, last.isLetter || last.isNumber else { return text }
-        let language = locale.languageCode
+        let language: String?
+        if #available(iOS 16.0, macOS 13.0, *) {
+            language = locale.language.languageCode?.identifier
+        } else {
+            language = locale.languageCode
+        }
         if (language == "zh" || language == "ja") && Self.isCJK(last), text.prefix(4).count >= 4 {
             return text + "。"
         }

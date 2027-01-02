@@ -167,8 +167,8 @@ final class VoiceTranscriptionManager {
             guard let result, result.isFinal else { return }
             finish(.success(result.bestTranscription.formattedString))
         }
-        queue.async {
-            guard self.running[key]?.generation == generation else {
+        queue.async { [weak self] in
+            guard let self, self.running[key]?.generation == generation else {
                 // Finished already, before its task was even handed back.
                 task.cancel()
                 return

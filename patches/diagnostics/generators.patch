@@ -1,0 +1,41 @@
+--- a/build-system/GenerateStrings/GenerateStrings.py
++++ b/build-system/GenerateStrings/GenerateStrings.py
+@@ -227,11 +227,7 @@
+
+         formatted_accessors = ''
+-        max_format_argument_count = 0
+-        for entry in entries:
+-            num_arguments = len(entry.positional_arguments)
+-            if num_arguments > max_format_argument_count:
+-                max_format_argument_count = num_arguments
+-        if max_format_argument_count != 0:
+-            for num_arguments in range(1, max_format_argument_count + 1):
++        format_counts = {len(entry.positional_arguments) for entry in entries if not entry.is_pluralized and entry.positional_arguments}
++        if format_counts:
++            for num_arguments in sorted(format_counts):
+                 arguments_string = ''
+                 arguments_array = ''
+--- a/build-system/SwiftTL/Sources/SwiftTL/Parser/Parsers/Many.swift
++++ b/build-system/SwiftTL/Sources/SwiftTL/Parser/Parsers/Many.swift
+@@ -74,4 +74,5 @@
+ public struct Many<Element: Parser, Result, Separator: Parser, Terminator: Parser>: Parser
+ where
++  Element.Input: Collection,
+   Separator.Input == Element.Input,
+   Terminator.Input == Element.Input
+@@ -150,5 +151,5 @@
+         break
+       }
+-      if memcmp(&input, &previous, MemoryLayout<Element.Input>.size) == 0 {
++      if input.startIndex == previous.startIndex && input.endIndex == previous.endIndex {
+         throw ParsingError.failed(
+           "expected input to be consumed",
+--- a/build-system/SwiftTL/Sources/SwiftTL/main.swift
++++ b/build-system/SwiftTL/Sources/SwiftTL/main.swift
+@@ -33,5 +33,5 @@
+ }
+
+-guard let data = try? String(contentsOfFile: schemeFilePath) else {
++guard let data = try? String(contentsOfFile: schemeFilePath, encoding: .utf8) else {
+     print("Could not open scheme file \(schemeFilePath)")
+     exit(1)

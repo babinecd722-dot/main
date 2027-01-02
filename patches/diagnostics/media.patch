@@ -1,0 +1,336 @@
+--- a/submodules/AnimationCompression/DctHuffman/Sources/DctHuffman.mm
++++ b/submodules/AnimationCompression/DctHuffman/Sources/DctHuffman.mm
+@@ -50,16 +50,4 @@
+     0xB7,0xB8,0xB9,0xBA,0xC2,0xC3,0xC4,0xC5,0xC6,0xC7,0xC8,0xC9,0xCA,0xD2,0xD3,0xD4,0xD5,0xD6,0xD7,0xD8,0xD9,0xDA,0xE1,0xE2,
+     0xE3,0xE4,0xE5,0xE6,0xE7,0xE8,0xE9,0xEA,0xF1,0xF2,0xF3,0xF4,0xF5,0xF6,0xF7,0xF8,0xF9,0xFA };
+-// Huffman definitions for second DC/AC tables (chrominance / Cb and Cr channels)
+-const uint8_t DcChrominanceCodesPerBitsize[16] = { 0,3,1,1,1,1,1,1,1,1,1,0,0,0,0,0 };   // sum = 12
+-const uint8_t DcChrominanceValues         [12] = { 0,1,2,3,4,5,6,7,8,9,10,11 };         // => 12 codes (identical to DcLuminanceValues)
+-const uint8_t AcChrominanceCodesPerBitsize[16] = { 0,2,1,2,4,4,3,4,7,5,4,4,0,1,2,119 }; // sum = 162
+-const uint8_t AcChrominanceValues        [162] =                                        // => 162 codes
+-{ 0x00,0x01,0x02,0x03,0x11,0x04,0x05,0x21,0x31,0x06,0x12,0x41,0x51,0x07,0x61,0x71,0x13,0x22,0x32,0x81,0x08,0x14,0x42,0x91, // same number of symbol, just different order
+-    0xA1,0xB1,0xC1,0x09,0x23,0x33,0x52,0xF0,0x15,0x62,0x72,0xD1,0x0A,0x16,0x24,0x34,0xE1,0x25,0xF1,0x17,0x18,0x19,0x1A,0x26, // (which is more efficient for AC coding)
+-    0x27,0x28,0x29,0x2A,0x35,0x36,0x37,0x38,0x39,0x3A,0x43,0x44,0x45,0x46,0x47,0x48,0x49,0x4A,0x53,0x54,0x55,0x56,0x57,0x58,
+-    0x59,0x5A,0x63,0x64,0x65,0x66,0x67,0x68,0x69,0x6A,0x73,0x74,0x75,0x76,0x77,0x78,0x79,0x7A,0x82,0x83,0x84,0x85,0x86,0x87,
+-    0x88,0x89,0x8A,0x92,0x93,0x94,0x95,0x96,0x97,0x98,0x99,0x9A,0xA2,0xA3,0xA4,0xA5,0xA6,0xA7,0xA8,0xA9,0xAA,0xB2,0xB3,0xB4,
+-    0xB5,0xB6,0xB7,0xB8,0xB9,0xBA,0xC2,0xC3,0xC4,0xC5,0xC6,0xC7,0xC8,0xC9,0xCA,0xD2,0xD3,0xD4,0xD5,0xD6,0xD7,0xD8,0xD9,0xDA,
+-    0xE2,0xE3,0xE4,0xE5,0xE6,0xE7,0xE8,0xE9,0xEA,0xF2,0xF3,0xF4,0xF5,0xF6,0xF7,0xF8,0xF9,0xFA };
+ const int16_t CodeWordLimit = 2048; // +/-2^11, maximum value after DCT
+
+--- a/submodules/CompanionRenderer/ThirdParty/opensubdiv/far/patchBuilder.cpp
++++ b/submodules/CompanionRenderer/ThirdParty/opensubdiv/far/patchBuilder.cpp
+@@ -1192,4 +1192,5 @@
+                 corner, patchRingPoints);
+         assert(patchRingSize == sourceRingSize);
++        if (patchRingSize != sourceRingSize) return 0;
+
+         //  Identify source points for corresponding local patch points of ring:
+--- a/submodules/MonotonicTime/Sources/DeviceUptime.m
++++ b/submodules/MonotonicTime/Sources/DeviceUptime.m
+@@ -15,8 +15,8 @@
+         uptime = now - boottime.tv_sec;
+         if (bootTime != NULL) {
+-            *bootTime = boottime.tv_sec;
++            *bootTime = boottime.tv_sec >= 0 && boottime.tv_sec <= INT32_MAX ? (int32_t)boottime.tv_sec : -1;
+         }
+     }
+
+-    return uptime;
++    return uptime >= 0 && uptime <= INT32_MAX ? (int32_t)uptime : -1;
+ }
+--- a/submodules/MozjpegBinding/Sources/MozjpegBinding.mm
++++ b/submodules/MozjpegBinding/Sources/MozjpegBinding.mm
+@@ -22,14 +22,4 @@
+ #include <string>
+ #include <vector>
+-
+-static inline float JXLGetDistance(int32_t quality) {
+-    if (quality == 0) {
+-        return 1.0f;
+-    } else if (quality >= 30) {
+-        return 0.1f + (float)(100 - MIN(100, quality)) * 0.09f;
+-    } else {
+-        return 6.24f + (float)pow(2.5f, (30.0 - quality) / 5.0) / 6.25f;
+-    }
+-}
+
+ NSData * _Nullable compressJPEGXLData(UIImage * _Nonnull sourceImage, int quality) {
+--- a/submodules/OpusBinding/Sources/opusfile/opusfile.c
++++ b/submodules/OpusBinding/Sources/opusfile/opusfile.c
+@@ -3003,5 +3003,5 @@
+ # define OP_GAIN (32753.0F)
+
+-# define OP_PRNG_GAIN (1.0F/0xFFFFFFFF)
++# define OP_PRNG_GAIN 0x1p-32f
+
+ /*48 kHz noise shaping filter, sd=2.34.*/
+--- a/submodules/Sunrise/Sources/EDSunriseSet.m
++++ b/submodules/Sunrise/Sources/EDSunriseSet.m
+@@ -148,5 +148,5 @@
+ {
+     double lon, obl_ecl;
+-    double xs, ys, zs;
++    double xs, ys;
+     double xe, ye, ze;
+
+@@ -158,5 +158,4 @@
+     xs = *r * cosd(lon);
+     ys = *r * sind(lon);
+-    zs = 0; /* because the Sun is always in the ecliptic plane! */
+
+     /* Compute obliquity of ecliptic (inclination of Earth's axis) */
+--- a/submodules/Utils/LokiRng/Sources/LokiRng.mm
++++ b/submodules/Utils/LokiRng/Sources/LokiRng.mm
+@@ -49,5 +49,5 @@
+
+ - (float)next {
+-    uint32_t hashed_seed = _seed * 1099087573U;
++    uint32_t hashed_seed = (uint32_t)(_seed * (float)1099087573U);
+
+     uint32_t z1 = tausStep(hashed_seed,13,19,12,429496729U);
+--- a/submodules/ffmpeg/Sources/FFMpeg/ffmpeg-8.1.2/libavcodec/audiotoolboxdec.c
++++ b/submodules/ffmpeg/Sources/FFMpeg/ffmpeg-8.1.2/libavcodec/audiotoolboxdec.c
+@@ -37,5 +37,5 @@
+ #include "libavutil/log.h"
+
+-#if __MAC_OS_X_VERSION_MIN_REQUIRED < 101100
++#if defined(__MAC_OS_X_VERSION_MIN_REQUIRED) && __MAC_OS_X_VERSION_MIN_REQUIRED < 101100
+ #define kAudioFormatEnhancedAC3 'ec-3'
+ #endif
+--- a/submodules/ffmpeg/Sources/FFMpeg/ffmpeg-8.1.2/libavformat/mov.c
++++ b/submodules/ffmpeg/Sources/FFMpeg/ffmpeg-8.1.2/libavformat/mov.c
+@@ -1244,5 +1244,5 @@
+     }
+
+-    ff_mov_read_chnl(c->fc, pb, st);
++    ret = ff_mov_read_chnl(c->fc, pb, st);
+
+     if (avio_tell(pb) != end) {
+--- a/submodules/ffmpeg/Sources/FFMpeg/ffmpeg-8.1.2/libavformat/rawdec.c
++++ b/submodules/ffmpeg/Sources/FFMpeg/ffmpeg-8.1.2/libavformat/rawdec.c
+@@ -104,4 +104,5 @@
+ }
+
++#if CONFIG_DATA_DEMUXER
+ static int raw_data_read_header(AVFormatContext *s)
+ {
+@@ -114,4 +115,5 @@
+     return 0;
+ }
++#endif
+
+ /* Note: Do not forget to add new entries to the Makefile as well. */
+--- a/third-party/ZipArchive/Sources/SSZipArchive.m
++++ b/third-party/ZipArchive/Sources/SSZipArchive.m
+@@ -307,5 +307,4 @@
+
+     NSInteger currentFileNumber = -1;
+-    NSError *unzippingError;
+     do {
+         currentFileNumber++;
+@@ -317,5 +316,4 @@
+
+             if (ret != UNZ_OK) {
+-                unzippingError = [NSError errorWithDomain:@"SSZipArchiveErrorDomain" code:SSZipArchiveErrorCodeFailedOpenFileInZip userInfo:@{NSLocalizedDescriptionKey: @"failed to open file in zip file"}];
+                 success = NO;
+                 break;
+@@ -328,5 +326,4 @@
+             ret = unzGetCurrentFileInfo(zip, &fileInfo, NULL, 0, NULL, 0, NULL, 0);
+             if (ret != UNZ_OK) {
+-                unzippingError = [NSError errorWithDomain:@"SSZipArchiveErrorDomain" code:SSZipArchiveErrorCodeFileInfoNotLoadable userInfo:@{NSLocalizedDescriptionKey: @"failed to retrieve info for file"}];
+                 success = NO;
+                 unzCloseCurrentFile(zip);
+@@ -357,9 +354,4 @@
+             }
+
+-            // Check if it contains directory
+-            BOOL isDirectory = NO;
+-            if (filename[fileInfo.size_filename-1] == '/' || filename[fileInfo.size_filename-1] == '\\') {
+-                isDirectory = YES;
+-            }
+             free(filename);
+
+@@ -411,9 +403,7 @@
+
+     BOOL success = YES;
+-    BOOL canceled = NO;
+     int crc_ret = 0;
+     unsigned char buffer[4096] = {0};
+     NSFileManager *fileManager = [NSFileManager defaultManager];
+-    NSMutableArray<NSDictionary *> *directoriesModificationDates = [[NSMutableArray alloc] init];
+
+     NSInteger currentFileNumber = -1;
+@@ -455,5 +445,4 @@
+             filename[fileInfo.size_filename] = '\0';
+
+-            BOOL fileIsSymbolicLink = _fileIsSymbolicLink(&fileInfo);
+
+             NSString * strPath = [SSZipArchive _filenameStringWithCString:filename
+@@ -469,9 +458,4 @@
+             }
+
+-            // Check if it contains directory
+-            BOOL isDirectory = NO;
+-            if (filename[fileInfo.size_filename-1] == '/' || filename[fileInfo.size_filename-1] == '\\') {
+-                isDirectory = YES;
+-            }
+             free(filename);
+
+@@ -490,6 +474,4 @@
+
+             NSString *fullPath = toPath;
+-            NSError *err = nil;
+-            NSDictionary *directoryAttr;
+
+             if ([fileManager fileExistsAtPath:fullPath]) {
+@@ -594,11 +576,4 @@
+     // Close
+     unzClose(zip);
+-
+-    NSError *retErr = nil;
+-    if (crc_ret == MZ_CRC_ERROR)
+-    {
+-        NSDictionary *userInfo = @{NSLocalizedDescriptionKey: @"crc check failed for file"};
+-        retErr = [NSError errorWithDomain:SSZipArchiveErrorDomain code:SSZipArchiveErrorCodeFileInfoNotLoadable userInfo:userInfo];
+-    }
+
+     return success;
+--- a/third-party/ZipArchive/Sources/minizip/mz_strm_zlib.c
++++ b/third-party/ZipArchive/Sources/minizip/mz_strm_zlib.c
+@@ -143,5 +143,4 @@
+     uint64_t total_out_before = 0;
+     uint64_t total_out_after = 0;
+-    uint32_t total_in = 0;
+     uint32_t total_out = 0;
+     uint32_t in_bytes = 0;
+@@ -190,5 +189,4 @@
+         out_bytes = (uint32_t)(total_out_after - total_out_before);
+
+-        total_in += in_bytes;
+         total_out += out_bytes;
+
+--- a/third-party/openh264/third_party/openh264/src/codec/encoder/core/src/encoder_ext.cpp
++++ b/third-party/openh264/third_party/openh264/src/codec/encoder/core/src/encoder_ext.cpp
+@@ -2337,5 +2337,5 @@
+     return iRet;
+   }
+-  memcpy (pCtx->pSvcParam, pCodingParam, sizeof (SWelsSvcCodingParam)); // confirmed_safe_unsafe_usage
++  *pCtx->pSvcParam = *pCodingParam;
+
+   pCtx->pFuncList = (SWelsFuncPtrList*)pCtx->pMemAlign->WelsMallocz (sizeof (SWelsFuncPtrList), "SWelsFuncPtrList");
+@@ -4464,5 +4464,5 @@
+   int32_t iNumRefFrame = 1;
+   int32_t iRet = 0;
+-  memcpy (&sConfig, (*ppCtx)->pSvcParam, sizeof (SWelsSvcCodingParam));
++  sConfig = *(*ppCtx)->pSvcParam;
+   sConfig.bEnableLongTermReference = pLTRValue->bEnableLongTermReference;
+   sConfig.iLTRRefNum = pLTRValue->iLTRRefNum;
+--- a/third-party/openh264/third_party/openh264/src/codec/encoder/plus/src/welsEncoderExt.cpp
++++ b/third-party/openh264/third_party/openh264/src/codec/encoder/plus/src/welsEncoderExt.cpp
+@@ -1057,5 +1057,5 @@
+     }
+     SWelsSvcCodingParam sConfig;
+-    memcpy (&sConfig, m_pEncContext->pSvcParam, sizeof (SWelsSvcCodingParam));
++    sConfig = *m_pEncContext->pSvcParam;
+     sConfig.eSpsPpsIdStrategy = eNewStrategy;
+     WelsLog (&m_pWelsTrace->m_sLogCtx, WELS_LOG_INFO, " CWelsH264SVCEncoder::SetOption eSpsPpsIdStrategy = %d ",
+--- a/third-party/subcodec/third_party/h264bitstream/bs.h
++++ b/third-party/subcodec/third_party/h264bitstream/bs.h
+@@ -25,4 +25,6 @@
+
+ #include <stdint.h>
++#include <limits.h>
++#include <stddef.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -118,7 +120,16 @@
+ static inline int bs_overrun(bs_t* b) { if (b->p > b->end) { return 1; } else { return 0; } }
+
+-static inline int bs_pos(bs_t* b) { if (b->p > b->end) { return (b->end - b->start); } else { return (b->p - b->start); } }
+-
+-static inline int bs_bytes_left(bs_t* b) { return (b->end - b->p); }
++static inline int bs_pos(bs_t* b)
++{
++    ptrdiff_t pos = (b->p > b->end ? b->end : b->p) - b->start;
++    return pos > INT_MAX ? INT_MAX : (int)pos;
++}
++
++static inline int bs_bytes_left(bs_t* b)
++{
++    if (b->p >= b->end) return 0;
++    ptrdiff_t left = b->end - b->p;
++    return left > INT_MAX ? INT_MAX : (int)left;
++}
+
+ static inline uint32_t bs_read_u1(bs_t* b)
+@@ -332,5 +343,5 @@
+ {
+     int actual_len = len;
+-    if (b->end - b->p < actual_len) { actual_len = b->end - b->p; }
++    if (actual_len > bs_bytes_left(b)) { actual_len = bs_bytes_left(b); }
+     if (actual_len < 0) { actual_len = 0; }
+     memcpy(buf, b->p, actual_len);
+@@ -343,5 +354,5 @@
+ {
+     int actual_len = len;
+-    if (b->end - b->p < actual_len) { actual_len = b->end - b->p; }
++    if (actual_len > bs_bytes_left(b)) { actual_len = bs_bytes_left(b); }
+     if (actual_len < 0) { actual_len = 0; }
+     memcpy(b->p, buf, actual_len);
+@@ -354,5 +365,5 @@
+ {
+     int actual_len = len;
+-    if (b->end - b->p < actual_len) { actual_len = b->end - b->p; }
++    if (actual_len > bs_bytes_left(b)) { actual_len = bs_bytes_left(b); }
+     if (actual_len < 0) { actual_len = 0; }
+     if (len < 0) { len = 0; }
+--- a/third-party/svt-av1/SVT-AV1/Source/Lib/Codec/cdef_process.c
++++ b/third-party/svt-av1/SVT-AV1/Source/Lib/Codec/cdef_process.c
+@@ -400,6 +400,8 @@
+             int32_t (*var)[CDEF_NBLOCKS][CDEF_NBLOCKS] = &pcs->cdef_dir_data[fb_idx].var;
+             for (int pli = 0; pli < num_planes; pli++) {
++#if !CDEF_8BITS_PATH || CONFIG_ENABLE_HIGH_BIT_DEPTH
+                 int32_t ysize = (nvb << mi_high_l2[pli]) + boff + toff;
+                 int32_t xsize = (nhb << mi_wide_l2[pli]) + roff + loff;
++#endif
+ #if CDEF_8BITS_PATH
+                 // 8-bit content (RTC): filter via the boundary-aware hybrid. Build the 8-bit in8
+--- a/third-party/yasm/yasm-1.3.0/tools/genperf/perfect.c
++++ b/third-party/yasm/yasm-1.3.0/tools/genperf/perfect.c
+@@ -63,6 +63,5 @@
+
+ /* return the ceiling of the log (base 2) of val */
+-ub4  phash_log2(val)
+-ub4  val;
++ub4 phash_log2(ub4 val)
+ {
+   ub4 i;
+--- a/third-party/yasm/yasm-1.3.0/tools/re2c/actions.c
++++ b/third-party/yasm/yasm-1.3.0/tools/re2c/actions.c
+@@ -320,10 +320,17 @@
+-	    break;
++            break;
+-	case CATOP:
++        case CATOP:
+-	    RegExp_display(re->d.AltCatOp.exp1, o);
++            RegExp_display(re->d.AltCatOp.exp1, o);
+-	    RegExp_display(re->d.AltCatOp.exp2, o);
++            RegExp_display(re->d.AltCatOp.exp2, o);
+-	    break;
++            break;
++        case CLOSEVOP:
++            RegExp_display(re->d.CloseVOp.exp, o);
++            fprintf(o, "{%d,", (int)re->d.CloseVOp.min);
++            if (re->d.CloseVOp.max >= 0)
++                fprintf(o, "%d", (int)re->d.CloseVOp.max);
++            fputc('}', o);
++            break;
+-	case CLOSEOP:
++        case CLOSEOP:
+-	    RegExp_display(re->d.exp, o);
++            RegExp_display(re->d.exp, o);
+-	    fputc('+', o);
++            fputc('+', o);
+-	    break;
++            break;
+     }

@@ -712,7 +712,7 @@ enum AorusAISheetLayout {
 /// at the top as a sheet has. The dimmed strip above closes it with a tap, and it swipes down —
 /// from anywhere its list is already at the top. What it shows keeps inside the safe area by
 /// itself, clear of the notch and the rounded corners. Turned to portrait while open, it keeps
-/// the same shape.
+/// the same shape. The ornament picker uses a half-height panel that can expand in portrait.
 enum AorusAILandscapeSheet {
     static func present(_ controller: UIViewController, from presenter: UIViewController) {
         let transitioning = TransitioningDelegate()
@@ -733,6 +733,9 @@ enum AorusAILandscapeSheet {
 
     private final class PresentationController: UIPresentationController, UIGestureRecognizerDelegate {
         private static let heightFraction: CGFloat = 0.74
+        private var expanded = false
+        private var lift: CGFloat = 0
+        private var isGarland: Bool { presentedViewController is AorusAIGarlandSheet }
         private static let cornerRadius: CGFloat = 16.0
         private let dimmingView = UIView()
         private let grabber = UIView()
@@ -742,11 +745,18 @@ enum AorusAILandscapeSheet {
         /// Where the list's drag stood when the list reached its top and the sheet took over.
         private var listDragStart: CGFloat?
 
+        override var shouldRemovePresentersView: Bool {
+            isGarland ? false : super.shouldRemovePresentersView
+        }
+
         override var frameOfPresentedViewInContainerView: CGRect {
             guard let containerView else {
                 return .zero
             }
             let bounds = containerView.bounds
+            if isGarland {
+                return AorusAIToyLayout.sheet(in: bounds, topInset: containerView.safeAreaInsets.top, expanded: expanded, lift: lift)
+            }
             let height = floor(bounds.height * Self.heightFraction)
             return CGRect(x: 0.0, y: bounds.height - height, width: bounds.width, height: height)
         }
@@ -867,9 +877,14 @@ enum AorusAILandscapeSheet {
             guard let presentedView else {
                 return
             }
-            let distance = max(0.0, distance)
-            presentedView.transform = CGAffineTransform(translationX: 0.0, y: distance)
-            dimmingView.alpha = 1.0 - min(1.0, distance / max(1.0, presentedView.bounds.height))
+            if isGarland && (distance < 0 || lift > 0) {
+                // Keep the lower edge anchored while pulling the header up.
+                lift = max(0, -distance)
+                presentedView.transform = .identity
+                presentedView.frame = frameOfPresentedViewInContainerView
+            }
+            presentedView.transform = CGAffineTransform(translationX: 0.0, y: max(0, distance))
+            dimmingView.alpha = 1.0 - min(1.0, max(0, distance) / max(1.0, presentedView.bounds.height))
         }
 
         /// Lets the sheet go: closed when it was pulled far or fast enough, back in place if not.
@@ -877,9 +892,22 @@ enum AorusAILandscapeSheet {
             guard let presentedView else {
                 return
             }
-            let height = max(1.0, presentedView.bounds.height)
-            let distance = presentedView.transform.ty
-            if ended && (distance > height * 0.3 || velocity > 900.0) {
+            let distance = presentedView.transform.ty - lift
+            lift = 0
+            let height = max(1.0, frameOfPresentedViewInContainerView.height)
+            let portrait = containerView.map { $0.bounds.height >= $0.bounds.width } ?? false
+            let resize = expanded ? (distance > height * 0.12 || velocity > 700) : (distance < -height * 0.12 || velocity < -700)
+            if isGarland && (distance < 0 || (ended && portrait && resize)) {
+                if ended && portrait && resize {
+                    expanded.toggle()
+                }
+                UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
+                    presentedView.transform = .identity
+                    presentedView.frame = self.frameOfPresentedViewInContainerView
+                    self.dimmingView.alpha = 1
+                    presentedView.layoutIfNeeded()
+                }
+            } else if ended && (distance > height * 0.3 || velocity > 900.0) {
                 UIView.animate(withDuration: 0.22, delay: 0.0, options: [.curveEaseIn], animations: {
                     presentedView.transform = CGAffineTransform(translationX: 0.0, y: height)
                     self.dimmingView.alpha = 0.0
@@ -941,13 +969,14 @@ enum AorusAILandscapeSheet {
             }
         }
 
-        /// The sheet's own drag starts only outside the lists, and only downwards.
+        /// The sheet handles the header drag. Only the portrait ornament picker expands.
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let presentedView else {
                 return false
             }
             let velocity = pan.velocity(in: presentedView)
-            guard velocity.y > abs(velocity.x) else {
+            let canLift = isGarland && !expanded && (containerView.map { $0.bounds.height >= $0.bounds.width } ?? false)
+            guard velocity.y > abs(velocity.x) || (canLift && -velocity.y > abs(velocity.x)) else {
                 return false
             }
             var view = presentedView.hitTest(pan.location(in: presentedView), with: nil)

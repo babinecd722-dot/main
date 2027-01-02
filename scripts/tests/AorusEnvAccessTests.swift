@@ -25,7 +25,7 @@ let observer = NotificationCenter.default.addObserver(forName: NSNotification.Na
 defer { NotificationCenter.default.removeObserver(observer) }
 precondition(AorusEnvGuard.enforceFeatureAccess(), "clean test process allows license evaluation")
 precondition(NSClassFromString("FLEXManager") == nil, "test requires an initially absent inspector")
-let injected = objc_allocateClassPair(NSObject.self, "FLEXManager", 0)!
+let injected: AnyClass = objc_allocateClassPair(NSObject.self, "FLEXManager", 0)!
 objc_registerClassPair(injected)
 Thread.sleep(forTimeInterval: 1.1)
 precondition(!AorusEnvGuard.enforceFeatureAccess(), "an inspector introduced after startup is detected")

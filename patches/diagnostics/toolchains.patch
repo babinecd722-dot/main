@@ -1,0 +1,188 @@
+--- a/build-system/BUILD
++++ b/build-system/BUILD
+@@ -2,5 +2,9 @@
+ config_setting(
+-	name = "ios_sim_arm64",
++    name = "ios_sim_arm64",
+-	values = {"cpu": "ios_sim_arm64"},
++    constraint_values = [
++        "@platforms//os:ios",
++        "@platforms//cpu:aarch64",
++        "@build_bazel_apple_support//constraints:simulator",
++    ],
+ )
+
+--- a/submodules/TelegramCore/SyncCore/Bindings/Generator.lean
++++ b/submodules/TelegramCore/SyncCore/Bindings/Generator.lean
+@@ -405,5 +405,5 @@
+         let f := c.fields[i]!
+         let s := s!"get_{shortName n}_{shortName c.name}_{f.name}"
+-        let pattern := " ".intercalate ((List.range c.fields.size).map fun j => s!"f{j}")
++        let pattern := " ".intercalate ((List.range c.fields.size).map fun j => if j == i then s!"f{j}" else "_")
+         out := out ++ s!"@[export {leanExportName m s}]\ndef {s} (x : {m.appliedName n}) : {abiLeanType f.ty} :=\n  match x with\n"
+         out := out ++ s!"  | {c.name} {pattern} => {if f.list then s!"f{i}.toArray" else toAbi f.ty s!"f{i}"}\n"
+--- a/submodules/tlottie/tlottie/src/composition/model.rs
++++ b/submodules/tlottie/tlottie/src/composition/model.rs
+@@ -145,7 +145,4 @@
+   /// 3 luma, 4 luma-inv).
+   pub matte: Option<u8>,
+-  /// `td`: authored matte-source marker. Rendering uses adjacent `tt`
+-  /// consumers to determine matte-only layers, matching rlottie.
+-  pub matte_src: bool,
+   /// Solid layer (ty=1): width, height, color.
+   pub solid: Option<(f32, f32, Color)>,
+--- a/submodules/tlottie/tlottie/src/composition/parse.rs
++++ b/submodules/tlottie/tlottie/src/composition/parse.rs
+@@ -1560,5 +1560,4 @@
+   let mut paint_count = 0usize;
+   let mut matte: Option<u8> = None;
+-  let mut matte_src = false;
+   let mut solid_w = 0.0f32;
+   let mut solid_h = 0.0f32;
+@@ -1636,5 +1635,6 @@
+       }
+       b"td" => {
+-        matte_src = parse_f32(c)? != 0.0;
++        // Validate td. Only the adjacent consumer's tt determines masking.
++        parse_f32(c)?;
+       }
+       b"ao" => {
+@@ -1737,5 +1737,4 @@
+     masks,
+     matte,
+-    matte_src,
+     solid,
+     time_remap,
+--- a/submodules/tlottie/tlottie/src/pixel.rs
++++ b/submodules/tlottie/tlottie/src/pixel.rs
+@@ -12,4 +12,5 @@
+ /// Converts one premultiplied RGBA8 word to straight-alpha RGBA8.
+ #[inline]
++#[cfg(any(feature = "cli", all(target_arch = "wasm32", feature = "wasm"), test))]
+ pub(crate) fn premultiplied_rgba_to_straight(pixel: u32) -> [u8; 4] {
+   let alpha = pixel >> 24;
+@@ -31,4 +32,5 @@
+ /// scalar oracle because simd128 has no integer division instruction for
+ /// the un-premultiplication step.
++#[cfg(any(all(target_arch = "wasm32", feature = "wasm"), test))]
+ pub(crate) fn premultiplied_rgba_to_straight_slice(src: &[u32], dst: &mut [u8]) {
+   #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+@@ -38,4 +40,5 @@
+ }
+
++#[cfg(any(all(target_arch = "wasm32", feature = "wasm"), test))]
+ pub(crate) fn premultiplied_rgba_to_straight_slice_scalar(src: &[u32], dst: &mut [u8]) {
+   for (&pixel, rgba) in src.iter().zip(dst.chunks_exact_mut(4)) {
+@@ -46,4 +49,5 @@
+ /// Expands Alpha8 pixels into straight-alpha RGBA8 using one constant RGB
+ /// color encoded as `0x00RRGGBB`.
++#[cfg(any(all(target_arch = "wasm32", feature = "wasm"), test))]
+ pub(crate) fn alpha8_to_rgba_slice(src: &[u8], dst: &mut [u8], color: u32) {
+   #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+@@ -53,4 +57,5 @@
+ }
+
++#[cfg(any(all(target_arch = "wasm32", feature = "wasm"), test))]
+ pub(crate) fn alpha8_to_rgba_slice_scalar(src: &[u8], dst: &mut [u8], color: u32) {
+   let red = (color >> 16) as u8;
+--- a/submodules/tlottie/tlottie/src/renderer/cpu/tests/mask_bounds.rs
++++ b/submodules/tlottie/tlottie/src/renderer/cpu/tests/mask_bounds.rs
+@@ -57,5 +57,4 @@
+     masks,
+     matte: None,
+-    matte_src: false,
+     solid: None,
+     time_remap: None,
+--- a/third-party/libvpx/0001-Support-arm64-simulator.patch
++++ b/third-party/libvpx/0001-Support-arm64-simulator.patch
+@@ -8,4 +8,14 @@
+ --- a/build/make/configure.sh
+ +++ b/build/make/configure.sh
++@@ -917,7 +917,7 @@
++   if enabled shared; then
++     IOS_VERSION_OPTIONS="--enable-shared"
++-    IOS_VERSION_MIN="8.0"
+++    IOS_VERSION_MIN="15.0"
++   else
++     IOS_VERSION_OPTIONS=""
++-    IOS_VERSION_MIN="7.0"
+++    IOS_VERSION_MIN="15.0"
++   fi
+ @@ -1181,9 +1181,14 @@ EOF
+            esac
+@@ -31,6 +41,6 @@
+ -            alt_libc="$(show_darwin_sdk_path iphoneos)"
+ +            if [ "${tgt_os}" == "iphonesimulator" ]; then
+-+              add_cflags --target=arm64-apple-ios7.0-simulator
+-+              add_ldflags --target=arm64-apple-ios7.0-simulator
+++              add_cflags --target=arm64-apple-ios15.0-simulator
+++              add_ldflags --target=arm64-apple-ios15.0-simulator
+ +            fi
+ +
+--- a/third-party/td/build-td-bazel.sh
++++ b/third-party/td/build-td-bazel.sh
+@@ -16,5 +16,4 @@
+ options="$options -DOPENSSL_INCLUDE_DIR=${OPENSSL_DIR}/src/include"
+ options="$options -DCMAKE_BUILD_TYPE=Release"
+-options="$options -DIOS_DEPLOYMENT_TARGET=13.0"
+
+ cd "$BUILD_DIR"
+@@ -24,5 +23,6 @@
+ cd native-build
+ cmake -DTD_GENERATE_SOURCE_FILES=ON ../td
+-cmake --build . -- -j$(sysctl -n hw.ncpu)
++jobs=$(/usr/sbin/sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN || echo 2)
++cmake --build . --parallel "$jobs"
+ cd ..
+
+@@ -55,3 +55,3 @@
+
+ cmake -G"Unix Makefiles" -DCMAKE_TOOLCHAIN_FILE=toolchain.cmake -DCMAKE_OSX_SYSROOT=${IOS_SYSROOT[0]} ../td $options
+-make tde2e -j$(sysctl -n hw.ncpu)
++make tde2e -j"$jobs"
+--- a/third-party/td/td/td/generate/CMakeLists.txt
++++ b/third-party/td/td/td/generate/CMakeLists.txt
+@@ -159,5 +159,5 @@
+
+   add_executable(generate_mtproto ${TL_GENERATE_MTPROTO_SOURCE})
+-  target_link_libraries(generate_mtproto PRIVATE tdtl tl_writer_cpp)
++  target_link_libraries(generate_mtproto PRIVATE tl_writer_cpp tdtl)
+   add_custom_target(tl_generate_mtproto
+     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/auto
+@@ -168,5 +168,5 @@
+
+   add_executable(generate_common ${TL_GENERATE_COMMON_SOURCE})
+-  target_link_libraries(generate_common PRIVATE tdtl tl_writer_cpp)
++  target_link_libraries(generate_common PRIVATE tl_writer_cpp tdtl)
+   add_custom_target(tl_generate_common
+     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/auto
+--- a/third-party/opus/build-opus-bazel.sh
++++ b/third-party/opus/build-opus-bazel.sh
+@@ -7,5 +7,5 @@
+ SOURCE_CODE_ARCHIVE="$3"
+
+-MINIOSVERSION="13.0"
++MINIOSVERSION="15.0"
+
+ # USE_WEIGHTS_FILE: no neural weights in the library (about 2 MB); DRED and the deep concealment load them from the
+@@ -68,5 +68,13 @@
+ fi
+
+-SDK_PATH="$(xcrun --sdk $PLATFORM --show-sdk-path 2>/dev/null)"
++SDK_PATH="$(xcrun --sdk "$PLATFORM" --show-sdk-path)"
++# Autoconf cannot infer the iOS tools from a Darwin host prefix.
++CC="$(xcrun --sdk "$PLATFORM" --find clang)"
++CXX="$(xcrun --sdk "$PLATFORM" --find clang++)"
++AR="$(xcrun --sdk "$PLATFORM" --find ar)"
++NM="$(xcrun --sdk "$PLATFORM" --find nm)"
++RANLIB="$(xcrun --sdk "$PLATFORM" --find ranlib)"
++STRIP="$(xcrun --sdk "$PLATFORM" --find strip)"
++export CC CXX AR NM RANLIB STRIP
+
+ mkdir -p "${INTERDIR}"
+@@ -77,4 +85,4 @@
+   CFLAGS="$CFLAGS ${EXTRA_CFLAGS} ${OPT_CFLAGS} -fPIE -miphoneos-version-min=${MINIOSVERSION} -I${OUTPUTDIR}/include -isysroot ${SDK_PATH}" \
+
+-make -j
++make -j"$(/usr/sbin/sysctl -n hw.ncpu || echo 2)"
+ make install

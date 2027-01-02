@@ -228,7 +228,7 @@ NAVIGATION_TESTS = r'''
     expect(navigationBarBackArrowImage(color: .red) === legacy, "native legacy arrow uses its colour cache")
     expect(aorusGlassBackArrowImage === glass, "inactive glass styling preserves its native source")
     var panel: DictationPanelProbe? = DictationPanelProbe()
-    weak var weakPanel = panel
+    let released = { [weak panel] in panel == nil }
     let nativeWave = displayed(panel!.icon)
     let before = panel!.layouts
     look(["look": "pixel", "amount": 1.5])
@@ -262,7 +262,7 @@ NAVIGATION_TESTS = r'''
     expect(navigationBarBackArrowImage(color: .red)!.pngData() == legacy.pngData(), "disabling Pixel restores the native cached arrow")
     expect(aorusGlassBackArrowImage === glass, "glass source remains untouched after style round trips")
     panel = nil
-    expect(weakPanel == nil, "composer notification subscription does not retain the panel")
+    expect(released(), "composer notification subscription does not retain the panel")
     look(["look": "pixel", "amount": 1.5])
     try? await Task.sleep(nanoseconds: 20_000_000)
     return checks

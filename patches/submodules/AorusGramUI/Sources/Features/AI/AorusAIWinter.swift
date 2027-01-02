@@ -619,14 +619,33 @@ private final class AorusAIToyHeader: UICollectionReusableView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        title.frame = CGRect(x: 8, y: 16, width: bounds.width - 16, height: 30)
-        detail.frame = CGRect(x: 8, y: 48, width: bounds.width - 16, height: 20)
+        let compact = bounds.height <= 62
+        let width = max(0, bounds.width - 16)
+        title.frame = CGRect(x: 8, y: compact ? 12 : 16, width: width, height: compact ? 25 : 30)
+        detail.frame = CGRect(x: 8, y: compact ? 37 : 48, width: width, height: 20)
+    }
+}
+
+enum AorusAIToyLayout {
+    static func sheet(in bounds: CGRect, topInset: CGFloat, expanded: Bool, lift: CGFloat = 0) -> CGRect {
+        let half = floor(bounds.height * 0.5)
+        let maximum = max(half, bounds.height - topInset - 8)
+        let height = bounds.width > bounds.height ? half : (expanded ? maximum : min(maximum, half + max(0, lift)))
+        return CGRect(x: bounds.minX, y: bounds.maxY - height, width: bounds.width, height: height)
+    }
+
+    static func side(width: CGFloat, height: CGFloat, landscape: Bool) -> CGFloat {
+        let target = landscape ? min(110, max(68, height - 8)) : 146
+        let columns = max(3, Int(ceil((width + 5) / (target + 5))))
+        return max(1, floor((width + 5) / CGFloat(columns)) - 5)
     }
 }
 
 final class AorusAIGarlandSheet: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
     private let context: AccountContext
     private let originals = AorusAIOrnament.originals
+    private let closeButton = UIButton(type: .close)
+    private let heading = AorusAIToyHeader(frame: .zero)
     private var received: [AorusAIOrnament] = []
     private var local: [AorusAIOrnament] = []
     private var selection: AorusAIWinterSelection
@@ -646,11 +665,6 @@ final class AorusAIGarlandSheet: UIViewController, UICollectionViewDataSource, U
         self.changed = changed
         super.init(nibName: nil, bundle: nil)
         overrideUserInterfaceStyle = .dark
-        modalPresentationStyle = .pageSheet
-        if #available(iOS 15.0, *) {
-            sheetPresentationController?.detents = [.medium(), .large()]
-            sheetPresentationController?.prefersGrabberVisible = true
-        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -669,6 +683,12 @@ final class AorusAIGarlandSheet: UIViewController, UICollectionViewDataSource, U
         grid.register(AorusAIToyCell.self, forCellWithReuseIdentifier: "toy")
         grid.register(AorusAIToyHeader.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader, withReuseIdentifier: "header")
         view.addSubview(grid)
+        heading.title.text = aorusAILocalized("На гирлянде", "On the garland")
+        heading.detail.text = aorusAILocalized("Можно повесить до 4 украшений", "Choose up to 4 decorations")
+        view.addSubview(heading)
+        closeButton.accessibilityLabel = aorusAILocalized("Закрыть", "Close")
+        closeButton.addTarget(self, action: #selector(closeSheet), for: .touchUpInside)
+        view.addSubview(closeButton)
 
         let gifts = ProfileGiftsContext(account: context.account, peerId: context.account.peerId)
         self.gifts = gifts
@@ -700,6 +720,15 @@ final class AorusAIGarlandSheet: UIViewController, UICollectionViewDataSource, U
         }
     }
 
+    @objc private func closeSheet() {
+        dismiss(animated: true)
+    }
+
+    override func accessibilityPerformEscape() -> Bool {
+        closeSheet()
+        return true
+    }
+
     private func refreshGifts() {
         // Cached data can arrive before the first collection layout. Avoid a
         // section batch update with counts that UIKit has not yet recorded.
@@ -709,10 +738,16 @@ final class AorusAIGarlandSheet: UIViewController, UICollectionViewDataSource, U
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let available = view.bounds.inset(by: view.safeAreaInsets)
-        let width = min(540, max(0, available.width - 30))
-        grid.frame = CGRect(x: available.midX - width / 2, y: available.minY + 14, width: width, height: max(0, available.height - 14))
-        let side = floor((width - 10) / 3)
-        if side > 0, flow.itemSize.width != side {
+        let container = presentationController?.containerView?.bounds ?? view.window?.bounds ?? view.bounds
+        let landscape = container.width > container.height
+        let headerHeight: CGFloat = landscape ? 62 : 82
+        let width = max(0, available.width - 30)
+        let height = max(0, available.height - headerHeight)
+        closeButton.frame = CGRect(x: available.maxX - 52, y: available.minY + 10, width: 44, height: 44)
+        heading.frame = CGRect(x: available.minX + 52, y: available.minY, width: max(0, available.width - 104), height: headerHeight)
+        grid.frame = CGRect(x: available.minX + 15, y: available.minY + headerHeight, width: width, height: height)
+        let side = AorusAIToyLayout.side(width: width, height: height, landscape: landscape)
+        if flow.itemSize.width != side {
             flow.itemSize = CGSize(width: side, height: side)
         }
     }
@@ -756,18 +791,13 @@ final class AorusAIGarlandSheet: UIViewController, UICollectionViewDataSource, U
     }
 
     func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, referenceSizeForHeaderInSection section: Int) -> CGSize {
-        CGSize(width: collectionView.bounds.width, height: section == 0 || giftCount == 0 ? 84 : 58)
+        section == 0 ? .zero : CGSize(width: collectionView.bounds.width, height: giftCount == 0 ? 84 : 58)
     }
 
     func collectionView(_ collectionView: UICollectionView, viewForSupplementaryElementOfKind kind: String, at indexPath: IndexPath) -> UICollectionReusableView {
         let header = collectionView.dequeueReusableSupplementaryView(ofKind: kind, withReuseIdentifier: "header", for: indexPath) as! AorusAIToyHeader
-        if indexPath.section == 0 {
-            header.title.text = aorusAILocalized("На гирлянде", "On the garland")
-            header.detail.text = aorusAILocalized("Можно повесить до 4 украшений", "Choose up to 4 decorations")
-        } else {
-            header.title.text = aorusAILocalized("Мои подарки", "My gifts")
-            header.detail.text = giftCount > 0 ? nil : (loading || !localReady ? aorusAILocalized("Загрузка…", "Loading…") : aorusAILocalized("Пока нет подарков", "No gifts yet"))
-        }
+        header.title.text = aorusAILocalized("Мои подарки", "My gifts")
+        header.detail.text = giftCount > 0 ? nil : (loading || !localReady ? aorusAILocalized("Загрузка…", "Loading…") : aorusAILocalized("Пока нет подарков", "No gifts yet"))
         return header
     }
 }

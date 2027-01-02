@@ -122,8 +122,13 @@ private class ItemListController: UIViewController {
     expect(!tap.cancelsTouchesInView, "dismissal does not cancel native row selection or deletion")
     expect(!tap.delaysTouchesBegan && !tap.delaysTouchesEnded, "background dismissal adds no delay to native touches")
     expect(controller.gestureRecognizer(tap, shouldRecognizeSimultaneouslyWith: UIPanGestureRecognizer()), "native scrolling and swipe remain available")
-    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-    let previous = UIApplication.shared.windows.first { $0.isKeyWindow }
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else {
+        preconditionFailure("Username test requires the host application's window scene")
+    }
+    let previous = scene.windows.first { $0.isKeyWindow }
+    let window = UIWindow(windowScene: scene)
+    window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
     window.rootViewController = controller
     window.makeKeyAndVisible()
     await Task.yield()

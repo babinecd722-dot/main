@@ -1,0 +1,313 @@
+--- a/submodules/TelegramUI/Components/LensTransition/Bridge/Sources/LensTransitionRuntime.m
++++ b/submodules/TelegramUI/Components/LensTransition/Bridge/Sources/LensTransitionRuntime.m
+@@ -218,5 +218,5 @@
+ }
+
+-static NSMapTable<UIView *, LTTransitionDriver *> *LTActiveTransitions;
++static NSMapTable<UIView *, LTTransitionDriver *> *LTActiveTransitions API_AVAILABLE(ios(26.0));
+
+ @implementation LTTransitionDriver {
+--- a/submodules/TelegramUI/Components/MessageWidget/WidgetRuntimeIOS/Sources/CanvasBitmap.mm
++++ b/submodules/TelegramUI/Components/MessageWidget/WidgetRuntimeIOS/Sources/CanvasBitmap.mm
+@@ -113,5 +113,5 @@
+     // No buffer: CoreGraphics allocates it zeroed, the transparent bitmap a new canvas starts as.
+     CGContextRef context = CGBitmapContextCreate(nullptr, size_t(width), size_t(height), 8, 0, space,
+-                                                 kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
++                                                 (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+     CGColorSpaceRelease(space);
+     if (!context) {
+--- a/submodules/TelegramUI/Components/MessageWidget/WidgetRuntimeIOS/Sources/CoreTextRenderHost.mm
++++ b/submodules/TelegramUI/Components/MessageWidget/WidgetRuntimeIOS/Sources/CoreTextRenderHost.mm
+@@ -164,5 +164,5 @@
+     pixels.assign(w * h * 4, 0);
+     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+-    CGContextRef context = CGBitmapContextCreate(pixels.data(), w, h, 8, w * 4, space, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
++    CGContextRef context = CGBitmapContextCreate(pixels.data(), w, h, 8, w * 4, space, (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+     CGColorSpaceRelease(space);
+     if (!context) {
+@@ -193,5 +193,5 @@
+     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+     CGImageRef image = CGImageCreate(size_t(width), size_t(height), 8, 32, size_t(width) * 4, space,
+-                                     kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little, provider, nullptr, false,
++                                     (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little, provider, nullptr, false,
+                                      kCGRenderingIntentDefault);
+     CGColorSpaceRelease(space);
+--- a/submodules/TelegramUI/Components/MessageWidget/WidgetRuntimeIOS/Sources/LayerTreePainter.mm
++++ b/submodules/TelegramUI/Components/MessageWidget/WidgetRuntimeIOS/Sources/LayerTreePainter.mm
+@@ -24,5 +24,5 @@
+     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+     CGContextRef context = CGBitmapContextCreate(nullptr, width, height, 8, 0, space,
+-                                                 kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
++                                                 (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+     CGColorSpaceRelease(space);
+     return context;
+@@ -34,6 +34,6 @@
+ class Walk {
+ public:
+-    Walk(const LayerTree& tree, LHHostContainer& host, const PaintItem* stopAt, bool effects)
+-        : m_tree(tree), m_host(host), m_container(host.container()), m_stopAt(stopAt), m_effects(effects) {}
++    Walk(LHHostContainer& host, const PaintItem* stopAt, bool effects)
++        : m_host(host), m_container(host.container()), m_stopAt(stopAt), m_effects(effects) {}
+
+     bool stopped() const { return m_stopped; }
+@@ -239,5 +239,4 @@
+     }
+
+-    const LayerTree& m_tree;
+     LHHostContainer& m_host;
+     litehtml::document_container& m_container;
+@@ -316,5 +315,5 @@
+     CGContextSaveGState(context);
+     host.beginPaint(context);
+-    Walk walk(tree, host, stopAt, drawsEffects);
++    Walk walk(host, stopAt, drawsEffects);
+     walk.layer(tree.root(), context);
+     host.endPaint();
+--- a/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextEditorCore/Model/ButtonRef.swift
++++ b/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextEditorCore/Model/ButtonRef.swift
+@@ -128,5 +128,5 @@
+     /// PUBLIC because the engine editor's clipboard is a second consumer of this rule — a pasted
+     /// button must not carry an opaque action there either.
+-    public func convertingUnsupportedButtonActions() -> Document {
++    func convertingUnsupportedButtonActions() -> Document {
+         Document(schemaVersion: schemaVersion, blocks: convertUnsupportedButtonActions(blocks))
+     }
+--- a/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextEditorUIKit/Canvas/DocumentCanvasView+UITextInput.swift
++++ b/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextEditorUIKit/Canvas/DocumentCanvasView+UITextInput.swift
+@@ -1179,5 +1179,5 @@
+         // `BlockQuoteBox` container structure.
+         if selFrom == selTo, isInsideBlockQuote(head),
+-           let active = activeStack(at: head), let child = active.box as? BlockBox,
++           let active = activeStack(at: head), active.box is BlockBox,
+            active.local == 0,
+            active.stack.boxes.count == 1 {
+--- a/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextEditorUIKit/InputBackend/InputDec/IDTextEditorBackendClientBridge.swift
++++ b/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextEditorUIKit/InputBackend/InputDec/IDTextEditorBackendClientBridge.swift
+@@ -120,5 +120,5 @@
+     /// uninvestigated contributor to some of R1's other ~17 still-open failures.
+     @objc(documentPlainTextInRange:)
+-    func documentPlainText(inRange range: NSRange) -> String? {
++    func documentPlainText(in range: NSRange) -> String? {
+         host?.documentClient.plainText(in: range)
+     }
+@@ -189,5 +189,5 @@
+     /// the same runtime introspection.
+     @objc(selectionRectsForRange:visibleRect:revision:)
+-    func selectionRects(forRange range: NSRange,
++    func selectionRects(for range: NSRange,
+                         visibleRect: CGRect,
+                         revision: UInt64) -> [TGRichTextInputDecSelectionRect] {
+@@ -222,6 +222,6 @@
+     /// absence, same audit, same fix shape.
+     @objc(closestOffsetToPoint:withinRange:revision:outOffset:)
+-    func closestOffset(toPoint point: CGPoint,
+-                       withinRange range: NSRange,
++    func closestOffset(to point: CGPoint,
++                       within range: NSRange,
+                        revision: UInt64,
+                        outOffset: UnsafeMutablePointer<Int>) -> Bool {
+@@ -432,5 +432,5 @@
+     /// absence, same audit, same fix shape.
+     @objc(annotatedSubstringForRange:revision:)
+-    func annotatedSubstring(forRange range: NSRange, revision: UInt64) -> NSAttributedString? {
++    func annotatedSubstring(for range: NSRange, revision: UInt64) -> NSAttributedString? {
+         host?.annotationClient.annotatedSubstring(in: range, revision: revision)
+     }
+@@ -480,5 +480,5 @@
+     /// absence, same audit, same fix shape.
+     @objc(invalidateTemporaryAttributesInRange:revision:)
+-    func invalidateTemporaryAttributes(inRange range: NSRange, revision: UInt64) {
++    func invalidateTemporaryAttributes(in range: NSRange, revision: UInt64) {
+         host?.annotationClient.invalidateTemporaryAttributes(in: range, revision: revision)
+     }
+--- a/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextInputDecHost/TGIDObservingBlockTextView.m
++++ b/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextInputDecHost/TGIDObservingBlockTextView.m
+@@ -15,4 +15,17 @@
+ #import "TGPrivateRuntimeNames.h"
+ #import "TGPrivateMethodAliases.h"
++
++@interface TGIDObservingBlockTextView (TGIDTextAlternatives)
++- (void)tgpn_replaceRange:(UITextRange *)range
++    withAnnotatedString:(NSAttributedString *)annotatedString
++    relativeReplacementRange:(NSRange)relativeReplacementRange;
++- (void)tgpn_addTextAlternativesDisplayStyle:(NSInteger)style toRange:(UITextRange *)range;
++- (nullable UITextRange *)tgpn_rangeWithTextAlternatives:(id _Nullable * _Nullable)alternatives
++                                          atPosition:(UITextPosition *)position;
++- (NSAttributedString *)tgpn_annotatedSubstringForRange:(UITextRange *)range;
++- (void)tgpn_removeAllTextAlternatives;
++- (void)tgpn_removeAlternativesForCurrentWord;
++- (void)tgpn_removeEmojiAlternatives;
++@end
+
+ /// UIKit's private input-delegate callback, implemented by the engine's `+PrivateInputDelegate`
+--- a/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextInputDecObjC/include/TGRichTextInputDecClientBridge.h
++++ b/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextInputDecObjC/include/TGRichTextInputDecClientBridge.h
+@@ -72,4 +72,5 @@
+ /// directly (`IDTextEditorBackend.commitMarkedTextStateIfComposing()`), never through this protocol.
+ /// See `DIVERGENCES.md` entry 9.
++NS_SWIFT_UI_ACTOR
+ @protocol TGRichTextInputDecClientBridging <NSObject>
+
+--- a/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextInputDecUpstream/Internal/IDRichTextLayoutControllerInternal.h
++++ b/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextInputDecUpstream/Internal/IDRichTextLayoutControllerInternal.h
+@@ -74,5 +74,5 @@
+ - (NSArray *)id_selectionRectsForRange:(UITextRange *)range
+                               fromView:(UIView *)view
+-               forContainerPassingTest:(BOOL (^)(id container))predicate;
++               forContainerPassingTest:(nullable BOOL (^)(id container))predicate;
+ - (nullable NSArray<IDRichTextSelectionRect *> *)
+     id_exactSelectionRectsForRange:(UITextRange *)range
+--- a/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextInputDecUpstream/PrivateUIKit/IDBlockTextView+PrivateInputDelegate.m
++++ b/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextInputDecUpstream/PrivateUIKit/IDBlockTextView+PrivateInputDelegate.m
+@@ -12,4 +12,5 @@
+ #import "IDUIKitInputControllerCapability.h"
+
++API_AVAILABLE(ios(18.4))
+ static BOOL IDBlockAllowsKeyboardReplacement(IDBlockTextView *view) {
+     return view.isEditable;
+--- a/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextInputDecUpstream/PrivateUIKit/IDBlockTextView+PrivateInteractionCallbacks.m
++++ b/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextInputDecUpstream/PrivateUIKit/IDBlockTextView+PrivateInteractionCallbacks.m
+@@ -17,4 +17,5 @@
+ #include <math.h>
+
++API_AVAILABLE(ios(18.4))
+ static BOOL IDBlockTextViewHasActiveBehaviorCapability(
+     IDBlockTextView *view,
+--- a/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextInputDecUpstream/PrivateUIKit/IDPrivateUIKit.m
++++ b/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextInputDecUpstream/PrivateUIKit/IDPrivateUIKit.m
+@@ -1629,7 +1629,11 @@
+     ID_SET_INTEGER_TRAIT("SmartDashesType", source.smartDashesType);
+     ID_SET_INTEGER_TRAIT("SmartInsertDeleteType", source.smartInsertDeleteType);
+-    ID_SET_INTEGER_TRAIT("InlinePredictionType", source.inlinePredictionType);
+-    ID_SET_INTEGER_TRAIT("MathExpressionCompletionType",
+-                         source.mathExpressionCompletionType);
++    if (@available(iOS 17.0, *)) {
++        ID_SET_INTEGER_TRAIT("InlinePredictionType", source.inlinePredictionType);
++    }
++    if (@available(iOS 18.0, *)) {
++        ID_SET_INTEGER_TRAIT("MathExpressionCompletionType",
++                             source.mathExpressionCompletionType);
++    }
+     ID_SET_INTEGER_TRAIT("KeyboardType", source.keyboardType);
+     ID_SET_INTEGER_TRAIT("KeyboardAppearance", source.keyboardAppearance);
+@@ -1640,13 +1644,19 @@
+     ID_SET_OBJECT_TRAIT("TextContentType", source.textContentType);
+     ID_SET_OBJECT_TRAIT("PasswordRules", source.passwordRules);
+-    ID_SET_INTEGER_TRAIT("WritingToolsBehavior", source.writingToolsBehavior);
+-    ((void (*)(id, SEL, NSUInteger))objc_msgSend)(
+-        traits,
+-        @selector(setAllowedWritingToolsResultOptions:),
+-        source.allowedWritingToolsResultOptions);
++    if (@available(iOS 18.0, *)) {
++        ID_SET_INTEGER_TRAIT("WritingToolsBehavior", source.writingToolsBehavior);
++        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(
++            traits,
++            @selector(setAllowedWritingToolsResultOptions:),
++            source.allowedWritingToolsResultOptions);
++    }
+ #if !TARGET_OS_MACCATALYST   // the trait is API_UNAVAILABLE(macCatalyst)
+-    ID_SET_OBJECT_TRAIT("ConversationContext", source.conversationContext);
++    if (@available(iOS 18.4, *)) {
++        ID_SET_OBJECT_TRAIT("ConversationContext", source.conversationContext);
++    }
+ #endif
+-    ID_SET_BOOL_TRAIT("AllowsNumberPadPopover", source.allowsNumberPadPopover);
++    if (@available(iOS 26.0, *)) {
++        ID_SET_BOOL_TRAIT("AllowsNumberPadPopover", source.allowsNumberPadPopover);
++    }
+
+ #undef ID_SET_INTEGER_TRAIT
+--- a/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextInputDecUpstream/TextView/IDBlockLayout.m
++++ b/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextInputDecUpstream/TextView/IDBlockLayout.m
+@@ -457,10 +457,22 @@
+     id<NSTextLocation> location = [self locationForLocalOffset:offset];
+     NSTextLayoutFragment *fragment = [self.layoutManager textLayoutFragmentForLocation:location];
+-    NSTextLineFragment *line = [fragment textLineFragmentForTextLocation:location
+-                                                       isUpstreamAffinity:
+-        resolved == UITextStorageDirectionBackward];
+-    if (line == nil && offset == length) {
+-        resolved = UITextStorageDirectionBackward;
+-        line = [fragment textLineFragmentForTextLocation:location isUpstreamAffinity:YES];
++    NSTextLineFragment *line = nil;
++    if (@available(iOS 17.0, *)) {
++        line = [fragment textLineFragmentForTextLocation:location
++                                                           isUpstreamAffinity:
++            resolved == UITextStorageDirectionBackward];
++        if (line == nil && offset == length) {
++            resolved = UITextStorageDirectionBackward;
++            line = [fragment textLineFragmentForTextLocation:location isUpstreamAffinity:YES];
++        }
++    } else {
++        if (offset == length) resolved = UITextStorageDirectionBackward;
++        NSUInteger index = offset > 0 && resolved == UITextStorageDirectionBackward ? offset - 1 : offset;
++        for (NSTextLineFragment *candidate in fragment.textLineFragments) {
++            if (NSLocationInRange(index, candidate.characterRange)) {
++                line = candidate;
++                break;
++            }
++        }
+     }
+     if (affinity != NULL) *affinity = resolved;
+--- a/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextInputDecUpstream/TextView/IDBlockTextView.m
++++ b/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextInputDecUpstream/TextView/IDBlockTextView.m
+@@ -3,4 +3,5 @@
+
+ #import "IDBlockTextView.h"
++#import "IDTextLayoutCanvasView.h"
+
+ #import "IDBlockDocument.h"
+--- a/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextInputDecUpstream/TextView/IDTextLayoutCanvasView.m
++++ b/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextInputDecUpstream/TextView/IDTextLayoutCanvasView.m
+@@ -742,13 +742,15 @@
+         if (range.location != NSNotFound && range.location <= textStorage.length &&
+             range.length <= textStorage.length - range.location) {
+-            [textStorage enumerateAttribute:NSTextHighlightStyleAttributeName
+-                                    inRange:range
+-                                    options:0
+-                                 usingBlock:^(id value, NSRange attributeRange, BOOL *stop) {
+-                if (value != nil) {
+-                    hasHighlight = YES;
+-                    *stop = YES;
+-                }
+-            }];
++            if (@available(iOS 18.0, *)) {
++                [textStorage enumerateAttribute:NSTextHighlightStyleAttributeName
++                                        inRange:range
++                                        options:0
++                                     usingBlock:^(id value, NSRange attributeRange, BOOL *stop) {
++                    if (value != nil) {
++                        hasHighlight = YES;
++                        *stop = YES;
++                    }
++                }];
++            }
+         }
+     }
+--- a/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextInputDecUpstream/TextView/IDTextRenderingSurfaceView.m
++++ b/submodules/TelegramUI/Components/RichTextEditor/Sources/RichTextInputDecUpstream/TextView/IDTextRenderingSurfaceView.m
+@@ -37,10 +37,12 @@
+     self.opaque = NO;
+     self.contentMode = UIViewContentModeRedraw;
+-    __weak IDTextRenderingSurfaceView *weakSelf = self;
+-    [self registerForTraitChanges:@[UITraitDisplayScale.class]
+-                     withHandler:^(__kindof id<UITraitEnvironment> environment,
+-                                   UITraitCollection *previousCollection) {
+-        [weakSelf id_geometryDidChange];
+-    }];
++    if (@available(iOS 17.0, *)) {
++        __weak IDTextRenderingSurfaceView *weakSelf = self;
++        [self registerForTraitChanges:@[UITraitDisplayScale.class]
++                         withHandler:^(__kindof id<UITraitEnvironment> environment,
++                                       UITraitCollection *previousCollection) {
++            [weakSelf id_geometryDidChange];
++        }];
++    }
+     [self id_updateGeometry];
+     return self;
+--- a/submodules/WebPBinding/Sources/UIImage+WebP.m
++++ b/submodules/WebPBinding/Sources/UIImage+WebP.m
+@@ -86,3 +86,3 @@
+     NSUInteger bitsPerComponent = 8;
+-    CGContextRef context = CGBitmapContextCreate(rawData, width, height, bitsPerComponent, bytesPerRow, colorSpace, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
++    CGContextRef context = CGBitmapContextCreate(rawData, width, height, bitsPerComponent, bytesPerRow, colorSpace, (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+     CGColorSpaceRelease(colorSpace);

@@ -58,10 +58,7 @@ final class AorusUIKitSurfaceView: UIView {
     }
 }
 
-/// A button with room around its content, and an image that can sit a little off its title, the
-/// way `contentEdgeInsets` and `imageEdgeInsets` placed them before iOS 15 deprecated both. It
-/// answers the content and image rectangles UIButton still asks a subclass for, so the title,
-/// colour and font the button is given stay its own; a configuration would take them over.
+/// Insets the title and applies a fixed image offset after UIButton lays out its content.
 class AorusInsetButton: UIButton {
     var aorusContentInsets: UIEdgeInsets = .zero {
         didSet {
@@ -84,11 +81,21 @@ class AorusInsetButton: UIButton {
         return CGSize(width: size.width + aorusContentInsets.left + aorusContentInsets.right, height: size.height + aorusContentInsets.top + aorusContentInsets.bottom)
     }
 
-    override func contentRect(forBounds bounds: CGRect) -> CGRect {
-        return super.contentRect(forBounds: bounds.inset(by: aorusContentInsets))
-    }
-
-    override func imageRect(forContentRect contentRect: CGRect) -> CGRect {
-        return super.imageRect(forContentRect: contentRect).offsetBy(dx: aorusImageOffset, dy: 0.0)
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let content = bounds.inset(by: aorusContentInsets)
+        if let title = titleLabel, currentTitle != nil || currentAttributedTitle != nil {
+            let width = min(title.bounds.width, max(0, content.width))
+            let height = min(title.bounds.height, max(0, content.height))
+            let x = min(max(title.frame.minX, content.minX), content.maxX - width)
+            let y = min(max(title.frame.minY, content.minY), content.maxY - height)
+            title.frame = CGRect(x: x, y: y, width: width, height: height)
+        }
+        if let image = imageView, currentImage != nil {
+            if currentTitle == nil && currentAttributedTitle == nil {
+                image.center = CGPoint(x: content.midX, y: content.midY)
+            }
+            image.transform = CGAffineTransform(translationX: aorusImageOffset, y: 0)
+        }
     }
 }

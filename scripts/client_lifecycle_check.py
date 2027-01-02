@@ -623,6 +623,10 @@ def main():
         self.nativeWindow = window
         
         hostView.containerView.layer.addSublayer(MetalEngine.shared.rootLayer)
+        guard let appGroupUrl = maybeAppGroupUrl else {
+            self.mainWindow?.presentNative(UIAlertController(title: nil, message: "Error 2", preferredStyle: .alert))
+            return true
+        }
         self.mainWindow?.hostView.containerView.backgroundColor = presentationData.theme.chatList.backgroundColor
 ''')
         branding.patch_app_delegate_launch_fixes(work)
@@ -631,6 +635,7 @@ def main():
         assert "window.backgroundColor = aorusLaunchColor" in value and "hostView.containerView.backgroundColor = aorusLaunchColor" in value
         assert "UIColor.white" not in value and "self.window?.makeKeyAndVisible()" in value
         assert "presentationData.theme.chatList.backgroundColor" in value
+        assert value.count("AorusgramGroupFallback") == 1 and "Error 2" not in value
         branding.patch_app_delegate_launch_fixes(work); assert delegate.read_text() == value
         print("Launch colours and console/toolbar integration passed", flush=True)
         methods = "\n".join(declaration(runtime, marker) for marker in ["private struct PreparedAutostart", "public func reloadAutostart(", "private func applyAutostart("])

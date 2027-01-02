@@ -1031,8 +1031,8 @@ private final class AorusAIConversationListController: ViewController, UITableVi
             self.garland.show(choice.items, context: self.context)
         }
         self.view.endEditing(true)
-        // A page sheet leaves the home screen visible. Keep its existing field alive.
-        self.present(sheet, animated: true)
+        // Use the same presentation across rotation, including compact-height phones.
+        AorusAILandscapeSheet.present(sheet, from: self)
     }
 
     override func viewWillDisappear(_ animated: Bool) {

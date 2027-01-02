@@ -21,7 +21,7 @@ from collections import Counter
 from pathlib import Path
 
 # A path may hold spaces ("Privacy and Security"), so it runs to the first colon.
-WARNING = re.compile(r"(?P<path>[^:]*?\.(?:swift|m|mm|c|h)):(?P<line>\d+):(?P<column>\d+): warning: (?P<message>.+)$")
+WARNING = re.compile(r"(?P<path>[^:]*?\.(?:swift|m|mm|c|cc|cpp|cxx|h|hpp)):(?P<line>\d+):(?P<column>\d+): warning: (?P<message>.+)$")
 
 
 def _relative(path: str) -> str:
@@ -72,15 +72,26 @@ def report(log: Path, tree: Path | None, pristine: Path | None = None) -> str:
     if not log.is_file():
         return "(build log not available)"
     seen: dict[tuple[str, int, str], None] = {}
+    other = Counter()
     for raw in log.read_text(encoding="utf-8", errors="replace").splitlines():
-        match = WARNING.search(raw)
+        if "warning:" not in raw.lower() and "command not found" not in raw:
+            continue
+        match = WARNING.search(raw) if ": warning: " in raw else None
         if not match:
+            # Count tooling separately. Swift repeats a diagnostic in the source
+            # excerpt, and Rust emits a count after the actual warnings.
+            line = raw.strip()
+            if line == "warning:" or line.startswith(("Hint:", "|")) or re.match(r"^warning: \d+ warnings? emitted$", line):
+                continue
+            if re.search(r"\bwarning:", line, re.IGNORECASE) or "command not found" in line:
+                kind = "Lean" if ".lean:" in line else "FlatBuffers" if ".fbs:" in line else "Build tools"
+                other[kind] += 1
             continue
         key = (_relative(match["path"].strip()), int(match["line"]), match["message"].strip())
         seen.setdefault(key, None)
     ours = [key for key in seen if _is_ours(key[0], key[1], tree, pristine)]
     kinds = Counter(_kind(message) for _, _, message in ours)
-    out = [f"Warnings in the log: {len(seen)} unique; in AorusGram's code: {len(ours)}"]
+    out = [f"Swift and Clang warnings in the log: {len(seen)} unique; in AorusGram's code: {len(ours)}"]
     if kinds:
         out.append("By kind:")
         out.extend(f"  {count:4d}  {kind}" for kind, count in kinds.most_common(40))
@@ -93,6 +104,9 @@ def report(log: Path, tree: Path | None, pristine: Path | None = None) -> str:
     if theirs:
         out.append("Telegram's own, by kind:")
         out.extend(f"  {count:4d}  {kind}" for kind, count in theirs.most_common(15))
+    if other:
+        out.append("Additional diagnostic lines (including repeated builds and architectures):")
+        out.extend(f"  {count:4d}  {kind}" for kind, count in sorted(other.items()))
     return "\n".join(out)
 
 
